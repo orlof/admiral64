@@ -20,7 +20,18 @@ from test_int_add import (
 
 
 def place_str(h, addr: int, payload: list[int]) -> int:
-    """Hand-place a string handle+object pair at `addr`. Returns handle address."""
+    """Hand-place a string handle+object pair at `addr`. Returns handle address.
+
+    `addr` must sit above the assembled kernel (`kernel_end`) and the whole
+    object below the frame stack ($9000 — FS_BEGIN in stacks.asm): tests use
+    the free gap between the two as scratch, and a kernel that has grown past
+    the scratch address would otherwise be silently overwritten.
+    """
+    kernel_end = h.sym.get("kernel_end", 0)
+    end = addr + SIZEOF_HANDLE + O_HEADER + len(payload)
+    assert kernel_end <= addr and end <= 0x9000, (
+        f"place_str scratch ${addr:04X}-${end:04X} collides with the kernel "
+        f"(ends ${kernel_end:04X}) or the frame stack ($9000)")
     handle_addr = addr
     object_addr = addr + SIZEOF_HANDLE
 
@@ -139,6 +150,6 @@ def test_str_and_int_coexist_across_gc(h):
 # --- place_str helper round-trips --------------------------------------------
 
 def test_place_str_round_trip(h):
-    handle = place_str(h, 0x8A00, [0x41, 0x42, 0x43])
+    handle = place_str(h, 0x8C00, [0x41, 0x42, 0x43])
     assert h.mpu.memory[handle + H_TYPE] == TYPE_STR
     assert read_str(h, handle) == [0x41, 0x42, 0x43]

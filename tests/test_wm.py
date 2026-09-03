@@ -21,7 +21,7 @@ def scr(h, col, row):
 
 def run(h, src, max_steps=8_000_000):
     payload = list(src.encode("ascii"))
-    handle = place_str(h, 0x8A00, payload)
+    handle = place_str(h, 0x8C00, payload)
     h.rs_push(handle)
     h.call("parser_eval", max_steps=max_steps)
     return h.read_word(RV)
@@ -64,7 +64,7 @@ def test_bad_geometry_panics(h):
                 'WINDOW(0, 0, 2, 5, "T")',       # bordered w < 3
                 'WINDOW(0, 0, 0, 5)'):           # w == 0
         payload = list(src.encode("ascii"))
-        handle = place_str(h, 0x8A00, payload)
+        handle = place_str(h, 0x8C00, payload)
         h.rs_push(handle)
         with pytest.raises(Exception):
             h.call("parser_eval", max_steps=8_000_000)
@@ -132,7 +132,7 @@ def test_at_moves_cursor_of_current_window(h):
 
 def test_close_root_panics(h):
     payload = list('P = WINDOW(0,0,5,3)\nCLOSE(ROOT)'.encode("ascii"))
-    handle = place_str(h, 0x8A00, payload)
+    handle = place_str(h, 0x8C00, payload)
     h.rs_push(handle)
     with pytest.raises(Exception):
         h.call("parser_eval", max_steps=8_000_000)
@@ -265,13 +265,13 @@ def test_focus_change_recolors(h):
            'YIELD()\n'
            'A = WINDOW(2, 3, 10, 5, "A")')
     from test_str import place_str
-    handle = place_str(h, 0x8A00, list(src.encode("ascii")))
+    handle = place_str(h, 0x8C00, list(src.encode("ascii")))
     h.rs_push(handle)
     h.call("parser_eval", max_steps=20_000_000)
     assert col(h, 3, 4) == 0x01 and col(h, 21, 4) == 0x0D    # A white, B green
     # Hand focus to the task (index 1) and repaint via REFRESH().
     h.mpu.memory[h.sym["TASK_FOCUS"]] = 1
-    r2 = place_str(h, 0x8A00, list(b"REFRESH()"))
+    r2 = place_str(h, 0x8C00, list(b"REFRESH()"))
     h.rs_push(r2)
     h.call("parser_eval", max_steps=8_000_000)
     assert col(h, 21, 4) == 0x01       # B now white (task focused)

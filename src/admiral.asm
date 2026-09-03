@@ -826,7 +826,10 @@ _nmi_nib:
 // -----------------------------------------------------------------------------
 // Code-segment cap: must end strictly below FS_BEGIN so it doesn't collide
 // with the frame stack. KickAss errors out if `*` (current PC) ≥ FS_BEGIN.
+// `kernel_end` is exported for the test harness, which hand-places scratch
+// objects above the code (tests/test_str.py place_str asserts against it).
 // -----------------------------------------------------------------------------
+kernel_end:
 .if (* > FS_BEGIN) {
     .error "Code segment overran FS_BEGIN — stacks/heap area corrupted (current end = " + toHexString(*) + ")"
 }
