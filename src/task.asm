@@ -156,6 +156,16 @@ _tpn_done:
 // writes — WM_SCR_PTR, transient scratch).
 // -----------------------------------------------------------------------------
 ts_save_cur_zp:
+    // The four LEX_* payload pointers are absolute addresses into the source
+    // string. Another task's compaction may move that string while this one
+    // sleeps, so they are saved as OFFSETS (same trick gc_collect uses for
+    // the running task) and rebased from the handle on restore.
+    lda LEX_SRC_HANDLE
+    ora LEX_SRC_HANDLE+1
+    beq !+
+    jsr _lex_load_base
+    jsr _lex_to_offsets
+!:
     ldx ts_cur
     lda t_zpsave_lo,x
     sta $08
@@ -247,6 +257,14 @@ _tltz_r2:
     iny
     cpx #ZPS_R2_HI
     bne _tltz_r2
+    // LEX_* were saved as offsets: rebase against the source's CURRENT
+    // payload address (it may have been compacted while we slept).
+    lda LEX_SRC_HANDLE
+    ora LEX_SRC_HANDLE+1
+    beq !+
+    jsr _lex_load_base
+    jsr _lex_from_offsets
+!:
     // t_indent[target] -> indent_stack(16)+indent_depth(1)
     ldx ts_target
     lda t_indent_lo,x

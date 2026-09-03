@@ -367,3 +367,21 @@ def test_panic_in_windowed_task_keeps_its_window(hd):
     assert 0x3F in inside                   # '?'
     assert 0x1A in inside                   # 'Z'
     assert scr(hd, 0, 0) in (0x00, 0x20)     # nothing spilled into ROOT's corner
+
+
+# --- suspended task vs. another task's GC compaction ---------------------------
+
+def test_suspended_task_lexer_survives_compaction(h):
+    """Task 1 sleeps mid-program. Main drops garbage that sits BELOW the
+    task's source string, forces a full GC (MEM() compacts), then allocates
+    new data over the source's old location. The task must resume lexing
+    from the moved payload: its saved LEX_* are offsets, rebased on switch-in."""
+    src = ('J = "x" * 600\n'                       # garbage-to-be, below the body
+           'SPAWN("A = 1\\nYIELD()\\nCURSOR(0, 21)\\nPRINT \\"Q\\"")\n'
+           'J = 0\n'
+           'YIELD()\n'                              # task runs to its YIELD
+           'MEM()\n'                                # mark/sweep/COMPACT: body slides down
+           'K = "z" * 700\n'                        # overwrite the old bytes
+           'YIELD()')                               # resume the task
+    run(h, src, max_steps=30_000_000)
+    assert scr(h, 0, 21) == 0x11        # 'Q' — parsed from the moved source
