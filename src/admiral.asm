@@ -487,13 +487,16 @@ irq_handler:
     and #$80                          // keep only bit 7 → $80 if pressed
     sta STOP_REQUESTED
 
-    // C= (Commodore) key tap cycles keyboard focus between tasks. Edge-
-    // detected (rising) and gated on the screen lock being clear (so EDIT,
-    // which is modal, isn't disturbed). bit 5 of the row-7 read = C= key.
+    // CTRL+C= chord cycles keyboard focus between tasks. Both keys sit in
+    // matrix row 7 (bit 2 = CTRL, bit 5 = C=), so the read above covers it,
+    // and two modifiers alone produce no PETSCII — nothing lands in the key
+    // buffer. (A bare C= tap was the hotkey before; every C=+key graphics
+    // combination then switched tasks.) Edge-detected (rising) and gated on
+    // the screen lock being clear (so EDIT, which is modal, isn't disturbed).
     txa
-    and #$20                          // C= pressed now?
-    tax
-    beq _irq_cbm_up
+    and #$24
+    cmp #$24                          // both down?
+    bne _irq_cbm_up
     lda CBM_LAST
     bne _irq_cbm_done                 // still held → no repeat
     lda WM_FLAGS
@@ -511,11 +514,17 @@ _irq_cbm_up:
     sta CBM_LAST
 _irq_cbm_done:
 
-    // Preemptive multitasking time-slice: request a task switch at the next
-    // statement boundary. task_switch no-ops when task 0 is the only active
-    // task, so this is harmless in the single-task REPL. ~60 Hz granularity.
+    // Preemptive multitasking time-slice: every TASK_SLICE_TICKS ticks,
+    // request a task switch at the next statement boundary. task_switch
+    // no-ops when task 0 is the only active task, so this is harmless in
+    // the single-task REPL.
+    dec TASK_TICKS
+    bne _irq_no_slice
+    lda #TASK_SLICE_TICKS
+    sta TASK_TICKS
     lda #1
     sta TASK_SWITCH_PENDING
+_irq_no_slice:
 
     jsr KERNAL_SCNKEY                 // populate $0277 buffer for kbd_getchar
 

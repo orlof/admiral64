@@ -82,10 +82,12 @@ t_wmcur_hi:   .fill MAX_TASKS, 0
 
 // Preemption flag: set by the IRQ, checked (and cleared) at parser_stmt.
 TASK_SWITCH_PENDING: .byte 0
+// Ticks left in the current slice (defs.asm TASK_SLICE_TICKS; IRQ counts down).
+TASK_TICKS:          .byte 0
 
 // Keyboard focus: the task index whose kbd_getchar/GETC may read keys. Other
-// tasks' input waits (yields) until focused. Cycled by the C= (Commodore)
-// key via the IRQ. CBM_LAST latches the key level for edge detection.
+// tasks' input waits (yields) until focused. Cycled by the CTRL+C= chord
+// via the IRQ. CBM_LAST latches the chord level for edge detection.
 TASK_FOCUS: .byte 0
 CBM_LAST:   .byte 0
 WM_REFRESH_PENDING: .byte 0          // focus changed -> repaint colors
@@ -100,6 +102,8 @@ task_init:
     sta TASK_FOCUS
     sta CBM_LAST
     sta WM_REFRESH_PENDING
+    lda #TASK_SLICE_TICKS
+    sta TASK_TICKS
     ldx #MAX_TASKS-1
     lda #0
 _ti_clear:

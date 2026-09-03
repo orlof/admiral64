@@ -438,3 +438,61 @@ def test_shell_retry_guard_is_per_task(hd):
     hd.call("parser_eval", max_steps=10_000_000)
     assert hd.mpu.memory[guard + 0] == 1               # untouched by task 1
     assert hd.mpu.memory[guard + 1] == 0
+
+
+# --- IRQ: focus chord + time slice --------------------------------------------
+
+def _irq(h):
+    """Run irq_handler once as the hardware would (RTI frame), with KERNAL
+    SCNKEY stubbed to RTS (py65 has no keyboard)."""
+    h.mpu.memory[0xEA87] = 0x60                       # KERNAL_SCNKEY → rts
+    sentinel = 0xFFFE
+    for b in ((sentinel >> 8) & 0xFF, sentinel & 0xFF, 0x00):   # PC hi, PC lo, P
+        h.mpu.memory[0x0100 + h.mpu.sp] = b
+        h.mpu.sp = (h.mpu.sp - 1) & 0xFF
+    h.mpu.pc = h.sym["irq_handler"]
+    for _ in range(5_000):
+        if h.mpu.pc == sentinel:
+            return
+        h.mpu.step()
+    raise TimeoutError
+
+
+def _keys_row7(h, pressed_bits):
+    # irq_handler selects row 7, reads PRB, inverts: a pressed key is a 0 bit.
+    h.mpu.memory[0xDC01] = (~pressed_bits) & 0xFF
+
+
+def test_focus_cycles_on_ctrl_cbm_chord_only(h):
+    h.mpu.memory[h.sym["t_state"] + 1] = 1            # a second task to focus
+    focus = h.sym["TASK_FOCUS"]
+    _keys_row7(h, 0x20)                               # bare C=
+    _irq(h)
+    assert h.mpu.memory[focus] == 0                   # no longer a hotkey
+    _keys_row7(h, 0x24)                               # CTRL + C=
+    _irq(h)
+    assert h.mpu.memory[focus] == 1
+    assert h.mpu.memory[h.sym["WM_REFRESH_PENDING"]] == 1
+    _irq(h)                                           # still held: no repeat
+    assert h.mpu.memory[focus] == 1
+    _keys_row7(h, 0x00)                               # released
+    _irq(h)
+    _keys_row7(h, 0x24)
+    _irq(h)                                           # pressed again → wraps
+    assert h.mpu.memory[focus] == 0
+
+
+def test_time_slice_requests_switch_every_n_ticks(h):
+    _keys_row7(h, 0x00)
+    pend = h.sym["TASK_SWITCH_PENDING"]
+    for _ in range(5):
+        _irq(h)
+        assert h.mpu.memory[pend] == 0
+    _irq(h)
+    assert h.mpu.memory[pend] == 1                    # 6th tick
+    h.mpu.memory[pend] = 0
+    for _ in range(5):
+        _irq(h)
+    assert h.mpu.memory[pend] == 0
+    _irq(h)
+    assert h.mpu.memory[pend] == 1

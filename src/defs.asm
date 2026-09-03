@@ -167,6 +167,14 @@
 .const ERR_BREAK    = $08  // User pressed Run/Stop — interpreter aborted at a parser_stmt boundary
 .const ERR_TASK     = $09  // SPAWN: no free task slot
 
+// --- Multitasking ------------------------------------------------------------
+// Preemption time slice in jiffy-IRQ ticks (~60 Hz): the IRQ requests a
+// task switch every TASK_SLICE_TICKS ticks. A switch copies the ZP file, the
+// line-editor state and the HW-stack image and re-derives the window target
+// (several thousand cycles), so switching on every tick would spend a large
+// share of the CPU switching when two tasks are busy.
+.const TASK_SLICE_TICKS = 6      // ~10 switches/s
+
 // --- Handle struct -----------------------------------------------------------
 .const H_PTR         = 0   // 2 bytes — pointer to heap object (header + payload)
 .const H_SIZE        = 2   // 2 bytes — total bytes reserved in heap (capacity)
