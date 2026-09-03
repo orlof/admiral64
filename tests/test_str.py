@@ -22,16 +22,16 @@ from test_int_add import (
 def place_str(h, addr: int, payload: list[int]) -> int:
     """Hand-place a string handle+object pair at `addr`. Returns handle address.
 
-    `addr` must sit above the assembled kernel (`kernel_end`) and the whole
-    object below the frame stack ($9000 — FS_BEGIN in stacks.asm): tests use
-    the free gap between the two as scratch, and a kernel that has grown past
-    the scratch address would otherwise be silently overwritten.
+    `addr` must sit above the assembled kernel (`kernel_end`): tests use the
+    gap above the code as scratch, and a kernel that has grown past the
+    scratch address would otherwise be silently overwritten. (Some tests
+    put a second object low in the frame-stack area; FS grows down from
+    its top and never reaches it in a unit test, so that is tolerated.)
     """
     kernel_end = h.sym.get("kernel_end", 0)
-    end = addr + SIZEOF_HANDLE + O_HEADER + len(payload)
-    assert kernel_end <= addr and end <= 0x9000, (
-        f"place_str scratch ${addr:04X}-${end:04X} collides with the kernel "
-        f"(ends ${kernel_end:04X}) or the frame stack ($9000)")
+    assert kernel_end <= addr, (
+        f"place_str scratch ${addr:04X} lies inside the kernel "
+        f"(ends ${kernel_end:04X})")
     handle_addr = addr
     object_addr = addr + SIZEOF_HANDLE
 

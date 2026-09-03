@@ -4693,13 +4693,13 @@ def test_parser_exec_persists_vars_across_calls(h):
 
     # Turn 2: `x` (bare-name expression). Should resolve via scope_get and
     # return 7. parser_exec leaves RV = last statement's value.
-    src2 = place_str(h, 0x8600, list(b"x"))
+    src2 = place_str(h, 0x8D00, list(b"x"))
     h.rs_push(src2)
     h.call("parser_exec", max_steps=2_000_000)
     assert _read_int(h, h.read_word(RV)) == 7
 
     # Turn 3: `x + 1` — verifies arithmetic still works on the persisted value.
-    src3 = place_str(h, 0x8700, list(b"x + 1"))
+    src3 = place_str(h, 0x8E00, list(b"x + 1"))
     h.rs_push(src3)
     h.call("parser_exec", max_steps=2_000_000)
     assert _read_int(h, h.read_word(RV)) == 8
