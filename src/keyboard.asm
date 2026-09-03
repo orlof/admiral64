@@ -22,9 +22,10 @@
 //   out: A = PETSCII byte (never zero).
 // -----------------------------------------------------------------------------
 kbd_getchar:
+    ldx ts_cur
     lda #0
-    sta repl_shell_retry             // interactive wait reached → a shell
-                                     // restart (if any) succeeded
+    sta t_shell_retry,x              // interactive wait reached → this task's
+                                     // shell restart (if any) succeeded
     preamble_args(0, 0)
 kbd_getchar_spin:
     // A focus change (C= key) requests a color repaint — do it here, at a

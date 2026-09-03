@@ -2091,9 +2091,10 @@ _bdir_disk_err:
 builtin_getc:
     preamble_call(0, 0)
 _bgc_spin:
-    // Interactive wait → any pending shell-restart guard is satisfied.
+    // Interactive wait → this task's shell-restart guard is satisfied.
+    ldx ts_cur
     lda #0
-    sta repl_shell_retry
+    sta t_shell_retry,x
     // Only the focused task reads the keyboard; others yield and wait.
     lda ts_cur
     cmp TASK_FOCUS
@@ -2123,9 +2124,10 @@ _bgc_got:
 // =============================================================================
 builtin_key:
     preamble_call(0, 0)
-    // Interactive wait → any pending shell-restart guard is satisfied.
+    // Interactive wait → this task's shell-restart guard is satisfied.
+    ldx ts_cur
     lda #0
-    sta repl_shell_retry
+    sta t_shell_retry,x
     inc $01                            // $34 → $36 (KERNAL+I/O in)
     inc $01
     jsr KERNAL_GETIN

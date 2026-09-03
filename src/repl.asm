@@ -223,17 +223,19 @@ _rbp_skip:
 
 // -----------------------------------------------------------------------------
 // repl_try_shell — panic-recovery hook: if the global SHELL exists, restart
-// it by executing the constant source "SHELL()". Guarded by
-// repl_shell_retry: set before the attempt, cleared by kbd_getchar once the
+// it by executing the constant source "SHELL()". Guarded per task by
+// t_shell_retry: set before the attempt, cleared by kbd_getchar once the
 // shell reaches an interactive wait — a shell that panics BEFORE reading a
 // key is broken, and a second panic falls through to the kernel REPL
-// instead of looping.
+// instead of looping. (SHELL is looked up in ROOT_SCOPE, which is the
+// panicking task's own scope.)
 //   Called from error_handler with freshly reset stacks; returns to caller
 //   (which falls into repl_loop) when there is no shell / the guard trips /
 //   the shell RETURNs deliberately.
 // -----------------------------------------------------------------------------
 repl_try_shell:
-    lda repl_shell_retry
+    ldx ts_cur
+    lda t_shell_retry,x
     bne _rts_give_up                 // previous restart never got to a key
     // SHELL bound in ROOT_SCOPE?
     lda ROOT_SCOPE
@@ -250,17 +252,17 @@ repl_try_shell:
     cmp #>NONE
     beq _rts_no_shell
 !have:
+    ldx ts_cur
     lda #1
-    sta repl_shell_retry
+    sta t_shell_retry,x
     rs_push_const(STR_SHELL_CALL)
     jsr parser_exec                  // runs "SHELL()"; returns if it RETURNs
 _rts_no_shell:
 _rts_give_up:
+    ldx ts_cur
     lda #0
-    sta repl_shell_retry
+    sta t_shell_retry,x
     rts
-
-repl_shell_retry: .byte 0
 
 // "SHELL" (the global name) and "SHELL()" (the restart source).
 STR_SHELL_NAME:

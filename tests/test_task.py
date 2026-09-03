@@ -420,3 +420,21 @@ def test_switch_sets_sp_before_restoring_stack_image(h):
     else:
         raise TimeoutError
     assert stores > 0                               # both loops were exercised
+
+
+# --- shell-restart guard is per task ------------------------------------------
+
+def test_shell_retry_guard_is_per_task(hd):
+    """Task 0's pending shell-restart guard must survive another task
+    reaching a key wait (which clears only that task's own guard)."""
+    from test_parser import _stub_getin_queue
+    from test_str import place_str
+    _stub_getin_queue(hd, bytes([0, 0, 0]))
+    guard = hd.sym["t_shell_retry"]
+    hd.mpu.memory[guard + 0] = 1                       # task 0: restart pending
+    src = 'SPAWN("K = GETC()")\nYIELD()'          # task 1 enters GETC (unfocused → yields)
+    handle = place_str(hd, 0x8C00, list(src.encode("ascii")))
+    hd.rs_push(handle)
+    hd.call("parser_eval", max_steps=10_000_000)
+    assert hd.mpu.memory[guard + 0] == 1               # untouched by task 1
+    assert hd.mpu.memory[guard + 1] == 0

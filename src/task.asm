@@ -50,6 +50,10 @@ t_state:     .fill MAX_TASKS, 0      // 0 = free, 1 = active
 t_hwsp:      .fill MAX_TASKS, 0
 t_func_lo:   .fill MAX_TASKS, 0
 t_func_hi:   .fill MAX_TASKS, 0
+// Shell-restart guard, per task (see repl_try_shell): set when a panic
+// restarts SHELL, cleared when THAT task reaches an interactive key wait.
+// A single global byte let any other task's key wait defeat the guard.
+t_shell_retry: .fill MAX_TASKS, 0
 
 // Address tables (indexed by task).
 t_hwbuf_hi:   .byte $C0, $C1, $C2, $C3           // hwbuf page (lo = $00)
@@ -100,6 +104,7 @@ task_init:
     lda #0
 _ti_clear:
     sta t_state,x
+    sta t_shell_retry,x
     dex
     bpl _ti_clear
     lda #1
