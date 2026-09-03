@@ -312,9 +312,38 @@ _bedit_save:
     jsr SYS_STR_ALLOC                      // RV = result handle
     jsr SYS_RS_PUSH_RV                 // RS: [arg?, buf, result]
 
-    // Copy logical content into result. RS-rooted source pointers (gap
-    // pointers) survive — and the buffer alloc happened before the loop
-    // (no further allocations from here), so static pointers are stable.
+    // That alloc may have run a GC compaction and MOVED the buffer: every
+    // edit_* pointer is an absolute address into its payload. Re-derive
+    // them from the handle (delta = current base - remembered base; the
+    // seven pointer words are contiguous from edit_buf_start).
+    lda edit_buf_handle
+    sta W0
+    lda edit_buf_handle+1
+    sta W0+1
+    jsr SYS_DEREF_W0_TO_W2             // W2 = current payload base
+    sec
+    lda W2
+    sbc edit_buf_start
+    sta B0
+    lda W2+1
+    sbc edit_buf_start+1
+    sta B1                             // B0:B1 = delta (0 if it didn't move)
+    ldx #0
+_bsv_rebase:
+    clc
+    lda edit_buf_start,x
+    adc B0
+    sta edit_buf_start,x
+    inx
+    lda edit_buf_start,x
+    adc B1
+    sta edit_buf_start,x
+    inx
+    cpx #14                            // buf_start .. view_start = 7 words
+    bne _bsv_rebase
+
+    // Copy logical content into result. No further allocations from here,
+    // so the pointers are stable for the loop.
     jsr SYS_RS_PEEK_W0
     jsr SYS_DEREF_W0_TO_W2             // W2 = result payload
     lda W2
@@ -419,6 +448,8 @@ edit_argc: .byte 0                    // 0 or 1 (B6 at entry)
 // session; not part of any V4' frame.
 edit_buf_handle:   .word 0     // the TYPE_STR handle (stable across GC; re-deref
                                 //  through this to refresh payload pointers).
+// The seven pointer words below are rebased as a block by _bedit_save
+// (`cpx #14`): keep them contiguous and in this order.
 edit_buf_start:    .word 0
 edit_buf_end:      .word 0
 edit_gap_start:    .word 0

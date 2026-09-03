@@ -126,3 +126,69 @@ def test_edit_yank_with_no_clip_is_noop(he):
     assert _eval_to_str(he, LOADE + 'E("X")') == b'X'
 
 
+
+
+# --- GC compaction between the result alloc and the save copy ----------------
+
+def test_edit_save_survives_buffer_move(he):
+    """F1 allocates the result string; if that alloc has to run a GC, the
+    compaction can move the editor buffer (there is dead data below it),
+    and the save copy must read from the NEW location. Simulate the OOM-
+    path GC exactly at the result alloc: at str_alloc entry run gc_collect,
+    check the buffer moved, poison the vacated bytes, and let EDIT go on."""
+    from test_str import place_str, read_str
+    from conftest import RV
+    _stub_getin_queue(he, bytes([F1_SAVE]))
+    text = "0123456789" * 40                       # 400 chars, 10-periodic
+    src = LOADE + 'J = "x" * 600\nJ = 0\nS = "' + text + '"\nE(S)'
+    handle = place_str(he, 0x8C00, list(src.encode("ascii")))
+    he.rs_push(handle)
+    sentinel = 0xFFFE
+    he.mpu.memory[0x0100 + he.mpu.sp] = (sentinel >> 8) & 0xFF
+    he.mpu.sp = (he.mpu.sp - 1) & 0xFF
+    he.mpu.memory[0x0100 + he.mpu.sp] = sentinel & 0xFF
+    he.mpu.sp = (he.mpu.sp - 1) & 0xFF
+    he.mpu.pc = he.sym["parser_eval"]
+    in_plugin = False
+    allocs = 0
+    moved = False
+    for _ in range(40_000_000):
+        if he.kernal_mock.step_hook():
+            continue
+        pc = he.mpu.pc
+        if pc == sentinel + 1:
+            break
+        if pc == he.sym["_llcc_jsr"]:
+            in_plugin = True
+        if in_plugin and pc == he.sym["str_alloc"]:
+            allocs += 1
+            if allocs == 2:                     # the F1 result alloc
+                # find the 1024-byte editor buffer on the reserved list
+                hd = he.read_word(0x2B)         # RESERVED_HEAD
+                buf = None
+                while hd:
+                    if he.mpu.memory[hd + 6] == 0x21 and he.read_word(hd + 2) == 1026:
+                        buf = hd
+                    hd = he.read_word(hd + 4)   # H_NEXT
+                assert buf is not None
+                old = he.read_word(buf)         # H_PTR
+                m = he.mpu
+                # keep the register file ($02-$1F, $31-$47) as the interrupted
+                # code left it; the allocator state ($20-$30) must keep the
+                # GC's results.
+                saved = (m.a, m.x, m.y, m.p, m.sp, m.pc,
+                         bytes(m.memory[0x02:0x20]), bytes(m.memory[0x31:0x48]))
+                he.call("gc_collect", max_steps=2_000_000)
+                m.a, m.x, m.y, m.p, m.sp, m.pc = saved[:6]
+                m.memory[0x02:0x20] = list(saved[6])
+                m.memory[0x31:0x48] = list(saved[7])
+                new = he.read_word(buf)
+                moved = new < old
+                # poison the vacated tail of the old block (beyond the new one)
+                for a in range(max(old, new + 1026), old + 1026):
+                    m.memory[a] = 0xEE
+        he.mpu.step()
+    else:
+        raise TimeoutError
+    assert moved                                # the setup did move the buffer
+    assert bytes(read_str(he, he.read_word(RV))) == text.encode("ascii")
