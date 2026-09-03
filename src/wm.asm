@@ -1455,6 +1455,34 @@ wm_panic_reset:
 !:
     rts
 
+// -----------------------------------------------------------------------------
+// wm_panic_reset_task — error_handler hook for a spawned task: drop a stale
+// screen lock, reattach to the task's current window (ROOT if it vanished)
+// and clamp the cursor into it — a panic mid-wm_use can leave the old
+// window's cursor against the new window's geometry.
+// -----------------------------------------------------------------------------
+wm_panic_reset_task:
+    lda WM_FLAGS
+    and #$FF-2
+    sta WM_FLAGS
+    lsr
+    bcc _wprt_done
+    jsr wm_reactivate
+    lda SCREEN_ROW
+    cmp wm_h
+    bcc !+
+    ldx wm_h
+    dex
+    stx SCREEN_ROW
+!:
+    lda SCREEN_COL
+    cmp wm_w
+    bcc _wprt_done
+    lda #0
+    sta SCREEN_COL
+_wprt_done:
+    rts
+
 // =============================================================================
 // Builtins.
 // =============================================================================

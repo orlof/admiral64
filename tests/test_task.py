@@ -23,7 +23,7 @@ def scr(h, col, row):
 
 def run(h, src, max_steps=15_000_000):
     from test_str import place_str
-    handle = place_str(h, 0x8A00, list(src.encode("ascii")))
+    handle = place_str(h, 0x8C00, list(src.encode("ascii")))
     h.rs_push(handle)
     h.call("parser_eval", max_steps=max_steps)
 
@@ -112,7 +112,7 @@ def test_spawn_all_slots_then_full_errors(h):
     from conftest import ERROR_CODE_ZP
     body = 'WHILE 1:\\n  YIELD()'          # never exits → keeps its slot
     src = (f'SPAWN("{body}")\nSPAWN("{body}")\nSPAWN("{body}")\nSPAWN("{body}")')
-    handle = place_str(h, 0x8A00, list(src.encode("ascii")))
+    handle = place_str(h, 0x8C00, list(src.encode("ascii")))
     h.rs_push(handle)
     with _pt.raises(Exception):
         h.call("parser_eval", max_steps=8_000_000)
@@ -126,7 +126,7 @@ def test_preemption_switches_at_statement_boundary(h):
     from test_str import place_str
     src = ('SPAWN("CURSOR(0,13)\\nPRINT \\"P\\"")\n'
            'i = 0\nWHILE i < 150:\n  i = i + 1')
-    handle = place_str(h, 0x8A00, list(src.encode("ascii")))
+    handle = place_str(h, 0x8C00, list(src.encode("ascii")))
     h.rs_push(handle)
     pend = h.sym["TASK_SWITCH_PENDING"]
     sentinel = 0xFFFE
@@ -155,7 +155,7 @@ def test_getc_yields_to_task_while_waiting(hd):
     _stub_getin_queue(hd, bytes([0, 0, 0, 0, 0, ord("X")]))
     src = ('SPAWN("CURSOR(0,14)\\nPRINT \\"Y\\"")\n'
            'GETC()')
-    handle = place_str(hd, 0x8A00, list(src.encode("ascii")))
+    handle = place_str(hd, 0x8C00, list(src.encode("ascii")))
     hd.rs_push(handle)
     hd.call("parser_eval", max_steps=15_000_000)
     assert scr(hd, 0, 14) == 0x19       # 'Y' — task ran during the GETC wait
@@ -192,7 +192,7 @@ def test_only_focused_task_reads_keyboard(hd):
     src = ('SPAWN("K = GETC()\\nCURSOR(0,15)\\nPRINT K")\n'
            'A = GETC()\nB = GETC()\nC = GETC()\n'
            'CURSOR(0,16)\nPRINT A')
-    handle = place_str(hd, 0x8A00, list(src.encode("ascii")))
+    handle = place_str(hd, 0x8C00, list(src.encode("ascii")))
     hd.rs_push(handle)
     hd.call("parser_eval", max_steps=20_000_000)
     # Main (focused) got 'A'; the task never read (row 15 still blank).
@@ -207,7 +207,7 @@ def test_focus_cycle_hands_keyboard_to_task(h):
     from test_str import place_str
     _stub_getin_queue(h, bytes([ord("Z"), 0, 0]))
     src = 'SPAWN("K = GETC()\\nCURSOR(0,17)\\nPRINT K")\nYIELD()'
-    handle = place_str(h, 0x8A00, list(src.encode("ascii")))
+    handle = place_str(h, 0x8C00, list(src.encode("ascii")))
     h.rs_push(handle)
     # Simulate a C= tap: hand focus to task 1 before running.
     h.mpu.memory[h.sym["TASK_FOCUS"]] = 1
@@ -292,3 +292,78 @@ def test_task_exit_closes_its_window(h):
     assert h.mpu.memory[h.sym["t_state"] + 1] == 0     # task exited
     assert _windows_len(h) == 1                        # only ROOT left
     assert scr(h, 2, 2) != 0x70                        # frame corner repainted
+
+
+# --- panics inside a spawned task --------------------------------------------
+
+def _q(src: str) -> str:
+    """Quote Admiral source for embedding inside a "..." string literal."""
+    return src.replace('\\', '\\\\').replace('"', '\\"').replace('\n', '\\n')
+
+
+def _run_through_panics(h, src, max_steps=20_000_000):
+    """Like run(), but does not stop at error_handler: the kernel's own
+    recovery path runs and the program continues until parser_eval returns.
+    Needs the `hd` fixture — error_handler closes disk channels through the
+    KERNAL mock."""
+    from test_str import place_str
+    handle = place_str(h, 0x8C00, list(src.encode("ascii")))
+    h.rs_push(handle)
+    sentinel = 0xFFFE
+    h.mpu.memory[0x0100 + h.mpu.sp] = (sentinel >> 8) & 0xFF
+    h.mpu.sp = (h.mpu.sp - 1) & 0xFF
+    h.mpu.memory[0x0100 + h.mpu.sp] = sentinel & 0xFF
+    h.mpu.sp = (h.mpu.sp - 1) & 0xFF
+    h.mpu.pc = h.sym["parser_eval"]
+    for _ in range(max_steps):
+        if h.mpu.pc == sentinel + 1:
+            return
+        if h.kernal_mock is not None and h.kernal_mock.step_hook():
+            continue
+        h.mpu.step()
+    raise TimeoutError(f"pc=${h.mpu.pc:04X}")
+
+
+def test_panic_in_task_leaves_main_intact(hd):
+    """A spawned task hits an unknown name. error_handler must unwind THAT
+    task's stacks (not task 0's snapshot, which task 0 is suspended on),
+    end the task, and hand control back: main's variables and stacks are
+    untouched and the slot is free again."""
+    src = ('X = 5\n'
+           'SPAWN("FOO")\n'
+           'YIELD()\n'
+           'CURSOR(0, 18)\nPRINT STR(X)')
+    _run_through_panics(hd, src)
+    assert scr(hd, 0, 18) == 0x35            # '5' — main resumed correctly
+    assert hd.mpu.memory[hd.sym["t_state"] + 1] == 0   # task slot freed
+    assert hd.mpu.memory[hd.sym["ts_cur"]] == 0
+
+
+def test_panic_in_task_restarts_task_shell(hd):
+    """A task that bound SHELL in its own scope gets it restarted after a
+    panic, in the task (ROOT_SCOPE is per task)."""
+    body = ('SHELL = "CURSOR(0, 19)\\nPRINT \\"R\\"\\nYIELD()"\n'
+            'FOO')
+    src = ('SPAWN("' + _q(body) + '")\n'
+           'YIELD()\n'
+           'CURSOR(0, 18)\nPRINT "M"')
+    _run_through_panics(hd, src)
+    assert scr(hd, 0, 19) == 0x12            # 'R' — the task's SHELL ran after the panic
+    assert scr(hd, 0, 18) == 0x0D            # 'M' — main resumed
+    assert hd.mpu.memory[hd.sym["t_state"] + 1] == 1   # task parked in its shell
+
+
+def test_panic_in_windowed_task_keeps_its_window(hd):
+    """The task's output target after a panic is its own window, not ROOT."""
+    body = ('W = WINDOW(2, 2, 12, 6, "A")\n'
+            'SHELL = "PRINT \\"Z\\"\\nYIELD()"\n'
+            'FOO')
+    src = ('SPAWN("' + _q(body) + '")\n'
+           'YIELD()')
+    _run_through_panics(hd, src)
+    # The error text and the 'Z' both landed inside A's interior (cols 3..12,
+    # rows 3..6): the '?' of "?ERR" is the first cell written.
+    inside = [scr(hd, c, r) for r in range(3, 7) for c in range(3, 13)]
+    assert 0x3F in inside                   # '?'
+    assert 0x1A in inside                   # 'Z'
+    assert scr(hd, 0, 0) in (0x00, 0x20)     # nothing spilled into ROOT's corner

@@ -219,6 +219,30 @@ panic_type:
 // are rare and would point at a misconfiguration.
 // -----------------------------------------------------------------------------
 error_handler:
+    ldx ts_cur
+    beq _eh_task0
+    // A spawned task panicked: unwind to ITS OWN stack bases, never task 0's
+    // snapshot (task 0 is suspended on those). Page 1 holds only this task's
+    // image, so the HW stack restarts at $FF; FS at fs_end; RS at rs_end-4
+    // so [body, scope] stay rooted for the shell restart below.
+    ldx #$FF
+    txs
+    ldx ts_cur
+    lda t_fs_end_lo,x
+    sta FSP
+    sta FP
+    lda t_fs_end_hi,x
+    sta FSP+1
+    sta FP+1
+    lda t_rs_end_lo,x
+    sec
+    sbc #4
+    sta RSP
+    lda t_rs_end_hi,x
+    sbc #0
+    sta RSP+1
+    jmp _eh_unwound
+_eh_task0:
     ldx repl_rec_s
     txs
     lda repl_rec_rsp
@@ -233,6 +257,7 @@ error_handler:
     sta FP
     lda repl_rec_fp+1
     sta FP+1
+_eh_unwound:
 
     // Close any disk channels left open by an aborted save/load/dir/format/rm.
     // KERNAL CLOSE on an unopened lfn is a harmless no-op; calling both
@@ -262,8 +287,15 @@ error_handler:
     // WM recovery: drop a stale EDIT screen lock and route the error output
     // to ROOT — a panic mid-program may have left an arbitrary window (or
     // the locked fullscreen) as the target. wm_use/wm_refresh are V4' and
-    // the stacks were just reset, so calling them here is safe.
+    // the stacks were just reset, so calling them here is safe. A spawned
+    // task keeps its own window instead (re-derived; ROOT if it is gone).
+    lda ts_cur
+    beq _eh_wm0
+    jsr wm_panic_reset_task
+    jmp _eh_wm_done
+_eh_wm0:
     jsr wm_panic_reset
+_eh_wm_done:
 
     // Newline so the message starts on a fresh row regardless of how far
     // the panicking print got.
@@ -304,8 +336,14 @@ error_handler:
     // User shell: if the global SHELL is bound, restart it (retry-guarded).
     // Falls through to the kernel REPL when there is no shell, the shell
     // RETURNed deliberately, or it crashed before reaching a key wait.
+    // In a spawned task ROOT_SCOPE is the task's scope, so a task that
+    // bound SHELL restarts it in its own window; otherwise the task ends.
     jsr repl_try_shell
 
+    lda ts_cur
+    beq _eh_repl
+    jmp task_exit
+_eh_repl:
     jmp repl_loop
 
 _err_nibble:
