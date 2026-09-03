@@ -666,7 +666,16 @@ _wra_windowed:
     sta W0
     lda wm_cur_h+1
     sta W0+1
-    jsr wm_find_idx
+    jsr wm_find_idx_c
+    bcs _wra_have_idx
+    // The window is no longer in WINDOWS (another task closed it while this
+    // one was suspended): fall back to ROOT, which is immortal.
+    lda wm_root_h
+    sta wm_cur_h
+    lda wm_root_h+1
+    sta wm_cur_h+1
+    jmp wm_reactivate
+_wra_have_idx:
     sta wm_idx
     lda wm_cur_h
     sta W0
@@ -701,6 +710,59 @@ _wra_windowed:
     rts
 
 // -----------------------------------------------------------------------------
+// wm_task_release — the running task is exiting. If its current window is a
+// real window other than ROOT, remove it from WINDOWS (the handle dies with
+// the task's scope, so nobody could ever CLOSE it) and repaint; ROOT becomes
+// current. No-op while the WM is off. Plain subroutine (V4' sub-calls).
+// -----------------------------------------------------------------------------
+wm_task_release:
+    lda WM_FLAGS
+    lsr
+    bcc _wtr_done
+    lda wm_cur_h
+    ora wm_cur_h+1
+    beq _wtr_done
+    lda wm_cur_h
+    cmp wm_root_h
+    bne !+
+    lda wm_cur_h+1
+    cmp wm_root_h+1
+    beq _wtr_done
+!:
+    lda wm_cur_h
+    sta W0
+    lda wm_cur_h+1
+    sta W0+1
+    jsr wm_find_idx_c
+    bcc _wtr_to_root                 // already gone: nothing to remove
+    pha
+    lda wm_windows
+    sta W1
+    lda wm_windows+1
+    sta W1+1
+    rs_push(W1)
+    pla
+    sta W2
+    lda #0
+    sta W2+1
+    fs_push(W2)
+    jsr list_del                     // WINDOWS.del(idx)
+_wtr_to_root:
+    // Make ROOT current without the cursor writeback (the old window is
+    // dead; wm_use skips the writeback when wm_cur_h is 0).
+    lda #0
+    sta wm_cur_h
+    sta wm_cur_h+1
+    lda wm_root_h
+    sta W0
+    lda wm_root_h+1
+    sta W0+1
+    jsr wm_use
+    jmp wm_refresh                   // (rts from there)
+_wtr_done:
+    rts
+
+// -----------------------------------------------------------------------------
 // wm_start_set_others_root — when the WM first starts, every OTHER active
 // task (which was fullscreen, wm_cur_h saved as 0) defaults to the ROOT
 // console. Sets their saved wm_cur_h to wm_root_h. Called from wm_start.
@@ -714,6 +776,18 @@ wm_start_set_others_root:
 //   in: W0 = window dict.  clobbers: A,X,Y,W1-W3 (via list_get); W0 preserved.
 // -----------------------------------------------------------------------------
 wm_find_idx:
+    jsr wm_find_idx_c
+    bcs !+
+    jmp panic_type
+!:
+    rts
+
+// -----------------------------------------------------------------------------
+// wm_find_idx_c — non-panicking form: C=1 and A = z-index if the window in
+// W0 is in WINDOWS, C=0 if it is not (closed by another task, say).
+//   in: W0 = window dict.  clobbers: A,X,Y,W1-W3 (via list_get); W0 preserved.
+// -----------------------------------------------------------------------------
+wm_find_idx_c:
     lda #0
     sta wm_t2                        // index
 _wfi_loop:
@@ -744,12 +818,14 @@ _wfi_loop:
     cmp W0+1
     bne _wfi_next
     lda wm_t2
+    sec
     rts
 _wfi_next:
     inc wm_t2
     jmp _wfi_loop
 _wfi_missing:
-    jmp panic_type
+    clc
+    rts
 
 // -----------------------------------------------------------------------------
 // wm_refresh — rebuild MAP from the z-order and repaint the whole screen.

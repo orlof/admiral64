@@ -166,8 +166,9 @@ def test_each_task_writes_to_its_own_window(h):
     # prints into it; main opens window B and prints into it. Neither's output
     # lands in the other's window (shared global current-window used to cross
     # them and overflow a heap buffer -> GC JAM).
-    src = ('SPAWN("A = WINDOW(2, 2, 8, 4, \\"A\\")\\nPRINT \\"X\\"")\n'
-           'YIELD()\n'                                   # task: opens A, prints X, exits
+    # (The task stays alive on a YIELD: a task's window closes when it exits.)
+    src = ('SPAWN("A = WINDOW(2, 2, 8, 4, \\"A\\")\\nPRINT \\"X\\"\\nYIELD()")\n'
+           'YIELD()\n'                                   # task: opens A, prints X, parks
            'B = WINDOW(20, 2, 8, 4, "B")\n'
            'PRINT "Y"')
     run(h, src, max_steps=20_000_000)
@@ -257,3 +258,37 @@ def test_line_editor_state_is_per_task(h):
     assert h.mpu.memory[LEN] == 4
     assert h.mpu.memory[ANCHOR] == 5    # not 20 — the bug's smoking gun
     assert h.mpu.memory[BASE] == 1
+
+
+# --- window lifecycle across tasks -------------------------------------------
+
+def _windows_len(h):
+    wl = h.read_word(h.sym["wm_windows"])
+    ptr = h.read_word(wl)              # H_PTR
+    return h.read_word(ptr)            # O_LEN
+
+
+def test_resume_after_window_closed_falls_back_to_root(h):
+    """A task suspended with window A current; A vanishes from WINDOWS while
+    it sleeps (another task closed it). On resume the task must reattach to
+    ROOT instead of panicking in wm_reactivate → error_handler."""
+    src = ('SPAWN("W = WINDOW(2, 2, 10, 5, \\"A\\")\\nYIELD()\\nCURSOR(0, 20)\\nPRINT \\"K\\"")\n'
+           'YIELD()')
+    run(h, src, max_steps=20_000_000)
+    assert _windows_len(h) == 2
+    # Drop the task's window from WINDOWS (last element): O_LEN = 1.
+    wl = h.read_word(h.sym["wm_windows"])
+    h.write_word(h.read_word(wl), 1)
+    # Resume the task from a fresh main program.
+    run(h, 'YIELD()', max_steps=20_000_000)
+    assert scr(h, 0, 20) == 0x0B        # 'K' printed via ROOT, no panic
+    assert h.mpu.memory[h.sym["t_state"] + 1] == 0     # ...and the task ran to its end
+
+
+def test_task_exit_closes_its_window(h):
+    """A task that opened a window and exits normally: the window leaves
+    WINDOWS and the screen is repainted (its frame corner disappears)."""
+    run(h, 'SPAWN("W = WINDOW(2, 2, 10, 5, \\"A\\")")\nYIELD()', max_steps=20_000_000)
+    assert h.mpu.memory[h.sym["t_state"] + 1] == 0     # task exited
+    assert _windows_len(h) == 1                        # only ROOT left
+    assert scr(h, 2, 2) != 0x70                        # frame corner repainted

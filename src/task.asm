@@ -366,9 +366,12 @@ task_bootstrap:
 
 // -----------------------------------------------------------------------------
 // task_exit — free the current task and switch to another active one. Does NOT
-// save the dying task. Task 0 (the REPL) never exits.
+// save the dying task. Task 0 (the REPL) never exits. The task's current
+// window (unless ROOT) is removed from WINDOWS first — its handle lives in
+// the dying scope, so nothing else could ever close it.
 // -----------------------------------------------------------------------------
 task_exit:
+    jsr wm_task_release              // close the task's window (if any)
     ldx ts_cur
     lda #0
     sta t_state,x
