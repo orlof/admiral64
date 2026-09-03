@@ -350,7 +350,11 @@ _tsw_sv_done:
     lda t_hwbuf_hi,x
     sta _tsw_ld_ld+2
     lda t_hwsp,x
-    sta ts_sp_tmp
+    // S = target SP BEFORE the image is written: an NMI (RESTORE) is not
+    // masked by sei and pushes at S; with S still the old task's it could
+    // land inside the bytes being restored.
+    tax
+    txs
     tay
 _tsw_ld:
     iny
@@ -363,8 +367,6 @@ _tsw_ld_done:
 
     lda ts_target
     sta ts_cur
-    ldx ts_sp_tmp
-    txs
     cli
     rts
 
@@ -407,7 +409,8 @@ task_exit:
     lda t_hwbuf_hi,x
     sta _tex_ld+2
     lda t_hwsp,x
-    sta ts_sp_tmp
+    tax
+    txs                              // S = target SP first (see task_switch)
     tay
 _tex_loop:
     iny
@@ -419,8 +422,6 @@ _tex_ld:
 _tex_done:
     lda ts_target
     sta ts_cur
-    ldx ts_sp_tmp
-    txs
     cli
     rts
 

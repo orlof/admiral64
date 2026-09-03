@@ -385,3 +385,38 @@ def test_suspended_task_lexer_survives_compaction(h):
            'YIELD()')                               # resume the task
     run(h, src, max_steps=30_000_000)
     assert scr(h, 0, 21) == 0x11        # 'Q' — parsed from the moved source
+
+
+# --- HW-stack image restore is NMI-safe --------------------------------------
+
+def test_switch_sets_sp_before_restoring_stack_image(h):
+    """During the load loop in task_switch / task_exit, S must already be the
+    target's SP: an NMI pushes at S and must not land inside the bytes being
+    written. Spawn a task, then single-step through the first switch and
+    check S at every store into page 1."""
+    from test_str import place_str
+    handle = place_str(h, 0x8C00, list(b'SPAWN("YIELD()")'))
+    h.rs_push(handle)
+    h.call("parser_eval", max_steps=5_000_000)
+    store_sw = h.sym["_tsw_ld_ld"] + 3            # the `sta $0100,y` after the lda
+    store_ex = h.sym["_tex_ld"] + 3
+    hwsp = h.sym["t_hwsp"]
+    sentinel = 0xFFFE
+    h.mpu.memory[0x0100 + h.mpu.sp] = (sentinel >> 8) & 0xFF
+    h.mpu.sp = (h.mpu.sp - 1) & 0xFF
+    h.mpu.memory[0x0100 + h.mpu.sp] = sentinel & 0xFF
+    h.mpu.sp = (h.mpu.sp - 1) & 0xFF
+    h.mpu.pc = h.sym["task_switch"]
+    stores = 0
+    for _ in range(5_000_000):
+        if h.mpu.pc == sentinel + 1:
+            break
+        if h.mpu.pc in (store_sw, store_ex):
+            target = h.mpu.memory[h.sym["ts_target"]]
+            assert h.mpu.sp == h.mpu.memory[hwsp + target], \
+                f"S=${h.mpu.sp:02X} while writing target {target}'s image"
+            stores += 1
+        h.mpu.step()
+    else:
+        raise TimeoutError
+    assert stores > 0                               # both loops were exercised
