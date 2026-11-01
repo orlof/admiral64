@@ -25,7 +25,7 @@ Common targets:
 - `make test` — `.venv/bin/pytest tests/` (~1600 tests, ~2 min in py65).
 - `make clean` — remove `build/` and generated TST table.
 
-The PRG loads at `$0801`; the entire interpreter must fit under `$9000` (`FS_BEGIN`, where task 0's software frame stack starts; `admiral.asm` has a `.error` guard). The current top sits around `$8B89` — keep an eye on this when adding code.
+The PRG loads at `$0801`. There is no fixed ceiling any more: the data heap starts at the first page above `kernel_end` (`HEAP_BASE_DEFAULT`, `admiral.asm`), so every byte added to the kernel is a byte less heap. Keep an eye on the size when adding code (target: top below `$8000`).
 
 `tools/build_tst.py` generates `src/tst_builtins.asm` (ternary search tree for builtin name lookup) and is invoked automatically by make.
 
@@ -38,13 +38,11 @@ The PRG loads at `$0801`; the entire interpreter must fit under `$9000` (`FS_BEG
 
 ### Memory map (see `src/defs.asm`)
 The 64 KB address space is partitioned at assembly time, with the C64's ROM overlays kept banked out by default:
-- `$0801 .. ~$8B89` — assembled code (the PRG load region). `$0810-$08AF` is the fixed plugin jump table (`sys.inc`).
-- `$9000 .. $9400` — task 0's software frame stack (FS), 1 KB, grows DOWN. Holds V4' preamble frames.
-- `$9400 .. $9800` — task 0's software root stack (RS), 1 KB, scanned linearly by GC.
-- `$9800 .. $A470` — task save area (`TASK_AREA_START`, `task.asm`): tasks 1-3's FS/RS plus every task's switch images (HW stack, ZP file, lexer indent state, line editor).
-- `$A470 .. $FFF8` — data heap. Data blocks grow UP from `$A470`; handle table grows DOWN from `$FFF8` (just below the IRQ/NMI/RESET vectors at `$FFFA-$FFFF`). Net heap is ~30 KB.
+- `$0801 .. kernel_end` — assembled code (the PRG load region). `$0810-$08AF` is the fixed plugin jump table (`sys.inc`).
+- `kernel_end` (page-rounded) `.. $FFF8` — the heap. Data blocks grow UP from `HEAP_BASE`; handle table grows DOWN from `$FFF8` (just below the IRQ/NMI/RESET vectors at `$FFFA-$FFFF`).
+- **Task blocks** are carved from the handle end (`NEXT_HANDLE -= size`, `task.asm`): task 0's block (`TASK0_BLOCK_SIZE` = $DA0: HW-stack image, ZP file, lexer indent state, line editor, current window, then FS 2 KB + RS 1 KB) is carved once at boot by `task_boot0`; `SPAWN` carves a `TASK_BLOCK_SIZE` ($9A0: FS 1.5 KB + RS 512) block or reuses one from the `tb_free` list that `task_exit` feeds. The compactor never touches anything above `NEXT_HANDLE`, so blocks need no handle and no GC special case. `fs_floor` (preamble guard, `ERR_STACK`) stops a frame-stack overflow from running into the images and the handle table below the block.
 
-Heap allocation uses handle indirection (handles grow down from `HEAP_HANDLE_START = $FFF8`; data blocks grow up from `HEAP_DATA_START = $A470`, read at runtime from the `HEAP_BASE` static so tests can relocate it). Mark-and-sweep GC triggers every `HEAP_GC_TRIGGER` allocations. Allocation is in `alloc.asm`; GC lives in `gc.asm`. Growing an existing object (list append, the EDIT buffer) goes through `heap_realloc` (`SYS_HEAP_REALLOC` for plugins): in place when the object is the topmost data block, otherwise carve + copy + relink to the RESERVED tail; it returns A=0 instead of panicking when the heap is full.
+Heap allocation uses handle indirection (handles grow down from `HEAP_HANDLE_START = $FFF8`; data blocks grow up from `HEAP_BASE`, a static set by `_heap_apply` so tests can relocate it). Mark-and-sweep GC triggers every `HEAP_GC_TRIGGER` allocations. Allocation is in `alloc.asm`; GC lives in `gc.asm`. Growing an existing object (list append, the EDIT buffer) goes through `heap_realloc` (`SYS_HEAP_REALLOC` for plugins): in place when the object is the topmost data block, otherwise carve + copy + relink to the RESERVED tail; it returns A=0 instead of panicking when the heap is full.
 
 ### $01 banking — load-bearing
 Steady state is `$01 = $34` (MEM_NORMAL): BASIC + KERNAL + I/O all banked OUT. Brief bracketed flips:
@@ -88,12 +86,12 @@ Mandatory: stock C64 + 1541-compatible drive (any serial-bus device that speaks 
 
 ## Working with this code
 
-- The interpreter must fit under `$9000` (`FS_BEGIN`). Run `make prg` and check `build/admiral.prg` size; the load address is in the first 2 bytes (LE) and `top = load + len - 2` must stay below `$9000`. There's about 1.1 KB of headroom.
+- Kernel size is heap: run `make prg` and check `build/admiral.prg` size; the load address is in the first 2 bytes (LE) and `top = load + len - 2`. `HEAP_BASE` is the next page above it. Target: top below `$8000` (30 720 bytes).
 - 6502 sign-bit gotcha: `bmi`/`bpl` on register/zp byte test BIT 7, not "value < 0". If a byte index can legitimately reach $80..$FF, use `cpx #0 / bne` or `txa / bne`, not `bpl`. See `int_divmod.asm` outer loop for an example fix.
 - Macro vs subroutine for `fs_push_byte` / `fs_pop_byte`: macros expand to ~10-14 bytes inline. The `_call` subroutine forms (`fs_push_byte_call`, `fs_pop_byte_call`) are 3-byte JSRs — prefer them in any loop or any cold path where size matters more than 6 cycles.
 - BASIC FP routines (FADDT, FMULTT, FDIVT, INT, SIN, COS, TAN, EXP, LOG, SQR, ATN) trash `$53..$70` (FAC1/FAC2 + scratch). Bracket every FP call with `_basic_zp_save` / `_basic_zp_restore` if you have anything live in zero page that overlaps.
 - BASIC ROM is read with `$01 = $37` (MEM_FP); without that, you'll JSR into garbage RAM where ROM thinks it is. The `basic_op` macro handles this for you.
 - KERNAL disk routines similarly need `$01 = $36` (MEM_KERNAL). The disk.asm wrappers do the flip.
-- Tests use py65 — `tests/conftest.py` has `h` (plain), `hfp` (BASIC + KERNAL ROM loaded for FP tests), and `hd` (mocked 1541 via `KernalDiskMock`). py65 doesn't simulate banking — every address is RAM — so ROM loading is just `mpu.memory[$A000:$C000] = basic_rom`. Real-hardware behavior with `$01` flips is lost in tests; verify visually under VICE if banking semantics matter.
+- Tests use py65 — `tests/conftest.py` has `h` (plain), `hfp` (BASIC + KERNAL ROM loaded for FP tests), and `hd` (mocked 1541 via `KernalDiskMock`). The harness has no memory map of its own: it boots like `admiral.asm` (`_boot`), reserves a scratch window above the kernel for hand-placed objects (`h.scratch + off`, `place_str` & co.) and pins `HEAP_BASE` above it; read `h.heap_base`, `h.handle_top`, `h.fs_end`, `h.rs_end` instead of constants. `ADMIRAL_FS_PROFILE=1` logs each call's FS/RS depth to `/tmp/admiral_fs_profile.txt`. py65 doesn't simulate banking — every address is RAM — so ROM loading is just `mpu.memory[$A000:$C000] = basic_rom`. Real-hardware behavior with `$01` flips is lost in tests; verify visually under VICE if banking semantics matter.
 - `examples/*.admiral` are user-space Admiral programs. They get packed by `tools/pack_str_record.py` into single TYPE_STR records on the disk image, callable via `F=LOAD("NAME"); F()`. Source uses PETSCII uppercase — keywords (`IF`, `WHILE`, `RETURN`, ...), names, and string contents.
 - `README.md` is the user-facing README. Keep it in sync when adding builtins or changing visible behavior.

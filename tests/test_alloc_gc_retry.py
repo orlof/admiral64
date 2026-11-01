@@ -21,7 +21,7 @@ def test_retry_succeeds_when_free_list_fills_via_sweep(h):
     """Gap is one byte too tight for a fresh-carve alloc, but an unrooted
     handle exists. GC moves it to FREE_HEAD, dropping the SIZEOF_HANDLE term
     from `need`. The retry fits."""
-    garbage = h.alloc_int(4)                # lives at HEAP_HANDLE_START - 8
+    garbage = h.alloc_int(4)                # first handle below task 0's block
     handle_addr_before = h.read_word(NEXT_HANDLE_ZP)
 
     # Shrink gap to 10 bytes (by moving NEXT_DATA). alloc(1) needs 11 with

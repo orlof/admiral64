@@ -36,6 +36,7 @@ def test_pack_then_load_hires_dict(hd, gfx_records):
     hd.mpu.memory[hd.sym["GFX_CONFIG"]] = 1
     hd.call("_heap_apply")
     hd.call("alloc_init")
+    hd.call("task_boot0")          # task 0's block under the GFX ceiling
 
     # NOTE: no () after LOAD — the file IS the dict, not a callable source.
     src = ('H = LOAD("HIRES")\n'

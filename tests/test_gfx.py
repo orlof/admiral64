@@ -33,6 +33,7 @@ def _run(h, source: str, max_steps: int = 30_000_000):
     h.mpu.memory[h.sym["GFX_CONFIG"]] = 1
     h.call("_heap_apply")
     h.call("alloc_init")
+    h.call("task_boot0")          # task 0's block under the GFX ceiling
     payload = list(source.encode("ascii"))
     handle = h.alloc_str(len(payload))
     h.write_bytes(h.read_word(handle) + 2, payload)

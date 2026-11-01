@@ -2,7 +2,7 @@
 // Bump-and-free allocator with live + free handle lists.
 //
 // Handle table grows DOWN from HEAP_HANDLE_START.
-// Data heap   grows UP   from HEAP_DATA_START.
+// Data heap   grows UP   from HEAP_BASE (first page above the kernel).
 //
 // Each allocated handle is on exactly one list:
 //   - RESERVED list (live) — chained via H_NEXT, head RESERVED_HEAD, tail
@@ -42,7 +42,7 @@
 // alloc_init — reset allocator pointers, free list, and reserved list.
 // -----------------------------------------------------------------------------
 alloc_init:
-    lda HEAP_BASE                      // = HEAP_DATA_START (admiral.asm _heap_apply)
+    lda HEAP_BASE                      // data floor (admiral.asm _heap_apply)
     sta NEXT_DATA
     lda HEAP_BASE+1
     sta NEXT_DATA+1

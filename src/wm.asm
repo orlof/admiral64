@@ -955,21 +955,8 @@ _wrf_done:
 wm_color_pass:
     // Focused window handle -> W0 (live if the focused task is running, else
     // its saved current window).
-    lda TASK_FOCUS
-    cmp ts_cur
-    bne _wcp_saved
-    lda wm_cur_h
-    sta W0
-    lda wm_cur_h+1
-    sta W0+1
-    jmp _wcp_have
-_wcp_saved:
     ldx TASK_FOCUS
-    lda t_wmcur_lo,x
-    sta W0
-    lda t_wmcur_hi,x
-    sta W0+1
-_wcp_have:
+    jsr task_get_wmcur
     lda W0
     ora W0+1
     bne _wcp_find

@@ -13,18 +13,18 @@
 // TASK_SWITCH_PENDING and parser_stmt switches at the next statement boundary
 // (GC-safe: live state is on FS/RS there, transient ZP is idle).
 //
-// Memory: task 0 uses FS/RS $9000-$9800. Tasks 1..N-1 and all switch metadata
-// live in the task area (TASK_AREA_START = $9800, defs.asm) directly below
-// the heap, which starts right after it at HEAP_DATA_START = $A470. (It used
-// to sit at $C000 inside the heap, where data overran it once ~10 KB were
-// live.) Offsets from TASK_AREA_START:
-//   +$000-$3FF  hwbuf[0..3]   (256 B each; index = stack address)
-//   +$400-$4FF  zpsave[0..3]  (64 B each; 53 used)
-//   +$500-$6FF  task 1 FS/RS  (256 B each)
-//   +$700-$8FF  task 2 FS/RS
-//   +$900-$AFF  task 3 FS/RS
-//   +$B00-$B4F  indent-state save[0..3]  (17 B used of 20; lexer indent stack)
-//   +$B50-$C6F  line-editor save[0..3]   (72 B each; repl_line_buf + scalars)
+// Memory: every task owns one task block (defs.asm TB_* / TASK_BLOCK_SIZE)
+// carved from the handle end of the heap — NEXT_HANDLE -= size — so it sits
+// above everything gc_compact moves and needs no handle, no flag and no
+// special case in the collector. Task 0's block (bigger stacks) is carved
+// once at boot by task_boot0; SPAWN takes a runtime block from the free
+// list (tb_free, link in the block's first two bytes) or carves a new one
+// (gc_collect retry once, then ERR_OOM); task_exit returns it to the list
+// once the dying task's stacks are no longer in use. Block layout (images
+// first so the offsets are the same for every block):
+//   +$000  HW-stack image (256)      +$100  ZP file (53 of 64)
+//   +$140  lexer indent state (17/20) +$154  line editor (72)
+//   +$19C  current window handle     +$1A0  FS, then RS (sizes per block type)
 // -----------------------------------------------------------------------------
 
 #importonce
@@ -34,9 +34,6 @@
 #import "handle.asm"
 
 .const MAX_TASKS = 4
-.const TA = TASK_AREA_START
-.if ((TA & $FF) != 0) .error "TASK_AREA_START must be page-aligned (hwbuf pages, lo byte 0)"
-.if (TA + TASK_AREA_SIZE != HEAP_DATA_START) .error "task area must end exactly at HEAP_DATA_START"
 
 // ZP save block: two ranges, $02-$1F (30 B) then $31-$47 (23 B) = 53 B.
 .const ZPS_R1_LO = $02
@@ -51,39 +48,144 @@ ts_target:   .byte 0
 ts_sp_tmp:   .byte 0
 _bsp_slot:   .byte 0
 _tgma_i:     .byte 0
+_tex_dying:  .byte 0
 t_state:     .fill MAX_TASKS, 0      // 0 = free, 1 = active
 t_hwsp:      .fill MAX_TASKS, 0
 t_func_lo:   .fill MAX_TASKS, 0
 t_func_hi:   .fill MAX_TASKS, 0
+t_blk_lo:    .fill MAX_TASKS, 0      // task block base (see header)
+t_blk_hi:    .fill MAX_TASKS, 0
 // Shell-restart guard, per task (see repl_try_shell): set when a panic
 // restarts SHELL, cleared when THAT task reaches an interactive key wait.
 // A single global byte let any other task's key wait defeat the guard.
 t_shell_retry: .fill MAX_TASKS, 0
+// Free runtime task blocks (LIFO; link = first word of the block). 0 = none.
+tb_free:     .word 0
+// FS floor of the RUNNING task (t_blk + TB_STACKS): preamble's overflow
+// guard compares FP against it. Set by task_boot0 and ts_load_target_zp.
+fs_floor:    .word 0
 
-// Address tables (indexed by task).
-t_hwbuf_hi:   .byte >TA, >(TA+$100), >(TA+$200), >(TA+$300)   // hwbuf page (lo = $00)
-t_zpsave_lo:  .byte <(TA+$400), <(TA+$440), <(TA+$480), <(TA+$4C0)
-t_zpsave_hi:  .byte >(TA+$400), >(TA+$440), >(TA+$480), >(TA+$4C0)
-t_fs_end_lo:  .byte <FS_END, <(TA+$600), <(TA+$800), <(TA+$A00)
-t_fs_end_hi:  .byte >FS_END, >(TA+$600), >(TA+$800), >(TA+$A00)
-t_rs_end_lo:  .byte <RS_END, <(TA+$700), <(TA+$900), <(TA+$B00)
-t_rs_end_hi:  .byte >RS_END, >(TA+$700), >(TA+$900), >(TA+$B00)
-// per-task save of the lexer's static indent state (indent_stack 16 +
-// indent_depth 1 = 17 B, contiguous at `indent_stack`). 20 B/slot.
-t_indent_lo:  .byte <(TA+$B00), <(TA+$B14), <(TA+$B28), <(TA+$B3C)
-t_indent_hi:  .byte >(TA+$B00), >(TA+$B14), >(TA+$B28), >(TA+$B3C)
-// per-task save of the line editor: repl_line_buf (64 B, at $033C) followed
-// by the 7-byte scalar block (repl_ledit_scalars). 72 B/slot at TA+$B50..TA+$C6F.
-// Restored so two shells editing lines concurrently don't share one buffer.
+// Line-editor image: repl_line_buf (64 B, at $033C) followed by the 7-byte
+// scalar block (repl_ledit_scalars). 72 B at TB_LEDIT.
 .const T_LEDIT_BUF_N = 64
 .const T_LEDIT_SCAL_N = 7        // = REPL_LEDIT_N (repl.asm); kept in sync
-t_ledit_lo:   .byte <(TA+$B50), <(TA+$B98), <(TA+$BE0), <(TA+$C28)
-t_ledit_hi:   .byte >(TA+$B50), >(TA+$B98), >(TA+$BE0), >(TA+$C28)
-// per-task saved current-window handle (wm_cur_h). buf/geometry are re-derived
-// from the handle on restore (a GC-moved buffer is handled), so only the
-// handle is saved. 0 = fullscreen (no window).
-t_wmcur_lo:   .fill MAX_TASKS, 0
-t_wmcur_hi:   .fill MAX_TASKS, 0
+
+// -----------------------------------------------------------------------------
+// _tb_ptr — $4C/$4D (WM_SCR_PTR, transient scratch outside the saved ZP
+// ranges) = t_blk[X] + A:Y (lo:hi offset). Leaf; preserves X.
+// -----------------------------------------------------------------------------
+_tb_ptr:
+    clc
+    adc t_blk_lo,x
+    sta $4C
+    tya
+    adc t_blk_hi,x
+    sta $4D
+    rts
+
+// -----------------------------------------------------------------------------
+// _tb_end — W0 = end of task X's RS (A = 0) or FS (A = 1): block base + the
+// size that depends on the block type (task 0 has the bigger stacks).
+// Leaf; clobbers A, Y; preserves X.
+// -----------------------------------------------------------------------------
+_tb_end:
+    tay
+    cpx #0
+    bne !+
+    iny
+    iny
+!:
+    lda t_blk_lo,x
+    clc
+    adc _tb_end_lo,y
+    sta W0
+    lda t_blk_hi,x
+    adc _tb_end_hi,y
+    sta W0+1
+    rts
+_tb_end_lo: .byte <TASK_BLOCK_SIZE, <(TB_STACKS + TB_FS_SIZE), <TASK0_BLOCK_SIZE, <(TB_STACKS + TASK0_FS_SIZE)
+_tb_end_hi: .byte >TASK_BLOCK_SIZE, >(TB_STACKS + TB_FS_SIZE), >TASK0_BLOCK_SIZE, >(TB_STACKS + TASK0_FS_SIZE)
+
+// -----------------------------------------------------------------------------
+// _tb_carve — carve a block of W1 bytes from the handle end: NEXT_HANDLE -=
+// W1; t_blk[X] = NEXT_HANDLE. No room check (callers do it). Leaf.
+// -----------------------------------------------------------------------------
+_tb_carve:
+    sec
+    lda NEXT_HANDLE
+    sbc W1
+    sta NEXT_HANDLE
+    sta t_blk_lo,x
+    lda NEXT_HANDLE+1
+    sbc W1+1
+    sta NEXT_HANDLE+1
+    sta t_blk_hi,x
+    rts
+
+// -----------------------------------------------------------------------------
+// task_boot0 — boot (right after alloc_init, before the first V4' call):
+// carve task 0's block from the fresh heap and point FSP/FP/RSP at its
+// empty stacks. Never freed.
+// -----------------------------------------------------------------------------
+task_boot0:
+    lda #<TASK0_BLOCK_SIZE
+    sta W1
+    lda #>TASK0_BLOCK_SIZE
+    sta W1+1
+    ldx #0
+    jsr _tb_carve
+    jsr _tb_set_floor
+    lda #1
+    jsr _tb_end                      // W0 = FS end
+    lda W0
+    sta FSP
+    sta FP
+    lda W0+1
+    sta FSP+1
+    sta FP+1
+    lda #0
+    jsr _tb_end                      // W0 = RS end
+    lda W0
+    sta RSP
+    lda W0+1
+    sta RSP+1
+    rts
+
+// _tb_set_floor — fs_floor = t_blk[X] + TB_STACKS. Leaf; preserves X.
+_tb_set_floor:
+    lda t_blk_lo,x
+    clc
+    adc #<TB_STACKS
+    sta fs_floor
+    lda t_blk_hi,x
+    adc #>TB_STACKS
+    sta fs_floor+1
+    rts
+
+// -----------------------------------------------------------------------------
+// task_get_wmcur — W0 = task X's current-window handle: live wm_cur_h for
+// the running task, the block-saved copy for a suspended one. Clobbers A, Y,
+// $4C/$4D.
+// -----------------------------------------------------------------------------
+task_get_wmcur:
+    cpx ts_cur
+    bne _tgw_saved
+    lda wm_cur_h
+    sta W0
+    lda wm_cur_h+1
+    sta W0+1
+    rts
+_tgw_saved:
+    lda #<TB_WMCUR
+    ldy #>TB_WMCUR
+    jsr _tb_ptr
+    ldy #0
+    lda ($4C),y
+    sta W0
+    iny
+    lda ($4C),y
+    sta W0+1
+    rts
 
 // Preemption flag: set by the IRQ, checked (and cleared) at parser_stmt.
 TASK_SWITCH_PENDING: .byte 0
@@ -111,6 +213,8 @@ task_init:
     sta TASK_TICKS
     ldx #MAX_TASKS-1
     lda #0
+    sta tb_free
+    sta tb_free+1
 _ti_clear:
     sta t_state,x
     sta t_shell_retry,x
@@ -182,10 +286,9 @@ ts_save_cur_zp:
     jsr _lex_to_offsets
 !:
     ldx ts_cur
-    lda t_zpsave_lo,x
-    sta $4C
-    lda t_zpsave_hi,x
-    sta $4D
+    lda #<TB_ZPSAVE
+    ldy #>TB_ZPSAVE
+    jsr _tb_ptr
     ldy #0
     ldx #ZPS_R1_LO
 _tscz_r1:
@@ -203,24 +306,22 @@ _tscz_r2:
     iny
     cpx #ZPS_R2_HI
     bne _tscz_r2
-    // indent_stack(16)+indent_depth(1) -> t_indent[cur]
+    // indent_stack(16)+indent_depth(1) -> block TB_INDENT
     ldx ts_cur
-    lda t_indent_lo,x
-    sta $4C
-    lda t_indent_hi,x
-    sta $4D
+    lda #<TB_INDENT
+    ldy #>TB_INDENT
+    jsr _tb_ptr
     ldy #16
 _tscz_ind:
     lda indent_stack,y               // indent_depth = indent_stack+16
     sta ($4C),y
     dey
     bpl _tscz_ind
-    // line editor: repl_line_buf(64) + repl_ledit_scalars(7) -> t_ledit[cur]
+    // line editor: repl_line_buf(64) + repl_ledit_scalars(7) -> block TB_LEDIT
     ldx ts_cur
-    lda t_ledit_lo,x
-    sta $4C
-    lda t_ledit_hi,x
-    sta $4D
+    lda #<TB_LEDIT
+    ldy #>TB_LEDIT
+    jsr _tb_ptr
     ldy #T_LEDIT_BUF_N - 1
 _tscz_lbuf:
     lda repl_line_buf,y
@@ -241,20 +342,24 @@ _tscz_lsc:
     sta ($4C),y
     dey
     bpl _tscz_lsc
-    // save current-window handle
+    // save current-window handle -> block TB_WMCUR
     ldx ts_cur
+    lda #<TB_WMCUR
+    ldy #>TB_WMCUR
+    jsr _tb_ptr
+    ldy #0
     lda wm_cur_h
-    sta t_wmcur_lo,x
+    sta ($4C),y
+    iny
     lda wm_cur_h+1
-    sta t_wmcur_hi,x
+    sta ($4C),y
     rts
 
 ts_load_target_zp:
     ldx ts_target
-    lda t_zpsave_lo,x
-    sta WM_SCR_PTR
-    lda t_zpsave_hi,x
-    sta WM_SCR_PTR+1
+    lda #<TB_ZPSAVE
+    ldy #>TB_ZPSAVE
+    jsr _tb_ptr
     ldy #0
     ldx #ZPS_R1_LO
 _tltz_r1:
@@ -280,24 +385,22 @@ _tltz_r2:
     jsr _lex_load_base
     jsr _lex_from_offsets
 !:
-    // t_indent[target] -> indent_stack(16)+indent_depth(1)
+    // block TB_INDENT -> indent_stack(16)+indent_depth(1)
     ldx ts_target
-    lda t_indent_lo,x
-    sta WM_SCR_PTR
-    lda t_indent_hi,x
-    sta WM_SCR_PTR+1
+    lda #<TB_INDENT
+    ldy #>TB_INDENT
+    jsr _tb_ptr
     ldy #16
 _tltz_ind:
     lda (WM_SCR_PTR),y
     sta indent_stack,y
     dey
     bpl _tltz_ind
-    // t_ledit[target] -> repl_line_buf(64) + repl_ledit_scalars(7)
+    // block TB_LEDIT -> repl_line_buf(64) + repl_ledit_scalars(7)
     ldx ts_target
-    lda t_ledit_lo,x
-    sta WM_SCR_PTR
-    lda t_ledit_hi,x
-    sta WM_SCR_PTR+1
+    lda #<TB_LEDIT
+    ldy #>TB_LEDIT
+    jsr _tb_ptr
     ldy #T_LEDIT_BUF_N - 1
 _tltz_lbuf:
     lda (WM_SCR_PTR),y
@@ -319,16 +422,23 @@ _tltz_lsc:
     bpl _tltz_lsc
     // restore current-window handle and re-derive buf/geometry from it
     ldx ts_target
-    lda t_wmcur_lo,x
+    jsr _tb_set_floor                // preamble guard follows the target
+    lda #<TB_WMCUR
+    ldy #>TB_WMCUR
+    jsr _tb_ptr
+    ldy #0
+    lda ($4C),y
     sta wm_cur_h
-    lda t_wmcur_hi,x
+    iny
+    lda ($4C),y
     sta wm_cur_h+1
     jmp wm_reactivate                // (rts from there)
 
 // -----------------------------------------------------------------------------
 // task_switch — round-robin to the next active task; no-op if alone. The HW-
-// stack swap is a jsr/push/pull-free critical section (self-modified absolute
-// addresses select the per-task buffer page).
+// stack swap is a jsr/push/pull-free critical section; the image pointers
+// ($4C/$4D for the saver, $4E/$4F for the loader — both transient WM
+// scratch) are computed before the swap so no block is page-aligned.
 // -----------------------------------------------------------------------------
 task_switch:
     jsr ts_pick_next
@@ -340,12 +450,21 @@ task_switch:
     jsr ts_save_cur_zp
     jsr ts_load_target_zp
 
+    // Image pointers: $4C/$4D = hwbuf[cur], $4E/$4F = hwbuf[target].
+    ldx ts_cur
+    lda t_blk_lo,x
+    sta $4C
+    lda t_blk_hi,x
+    sta $4D
+    ldx ts_target
+    lda t_blk_lo,x
+    sta $4E
+    lda t_blk_hi,x
+    sta $4F
+
     // --- critical section: no jsr / push / pull until the rts ---
     // IRQ-off: a timer IRQ mid-swap would push onto the stack we are copying.
     sei
-    ldx ts_cur
-    lda t_hwbuf_hi,x
-    sta _tsw_sv_st+2
     tsx
     stx ts_sp_tmp
     txa
@@ -356,14 +475,11 @@ _tsw_sv:
     iny
     beq _tsw_sv_done
     lda $0100,y
-_tsw_sv_st:
-    sta TA,y                      // hi byte patched to hwbuf[cur]
+    sta ($4C),y                      // hwbuf[cur][y]
     jmp _tsw_sv
 _tsw_sv_done:
 
     ldx ts_target
-    lda t_hwbuf_hi,x
-    sta _tsw_ld_ld+2
     lda t_hwsp,x
     // S = target SP BEFORE the image is written: an NMI (RESTORE) is not
     // masked by sei and pushes at S; with S still the old task's it could
@@ -375,7 +491,7 @@ _tsw_ld:
     iny
     beq _tsw_ld_done
 _tsw_ld_ld:
-    lda TA,y                      // hi byte patched to hwbuf[target]
+    lda ($4E),y                      // hwbuf[target][y]
     sta $0100,y
     jmp _tsw_ld
 _tsw_ld_done:
@@ -408,6 +524,7 @@ task_bootstrap:
 task_exit:
     jsr wm_task_release              // close the task's window (if any)
     ldx ts_cur
+    stx _tex_dying
     lda #0
     sta t_state,x
     jsr ts_pick_next                 // X = another active task (task 0 at worst)
@@ -419,10 +536,12 @@ task_exit:
     stx TASK_FOCUS
 !:
     jsr ts_load_target_zp
-    sei
     ldx ts_target
-    lda t_hwbuf_hi,x
-    sta _tex_ld+2
+    lda t_blk_lo,x
+    sta $4E
+    lda t_blk_hi,x
+    sta $4F
+    sei
     lda t_hwsp,x
     tax
     txs                              // S = target SP first (see task_switch)
@@ -431,13 +550,30 @@ _tex_loop:
     iny
     beq _tex_done
 _tex_ld:
-    lda TA,y                      // hi patched to hwbuf[target]
+    lda ($4E),y                      // hwbuf[target][y]
     sta $0100,y
     jmp _tex_loop
 _tex_done:
     lda ts_target
     sta ts_cur
     cli
+    // Now running on the target's stacks: recycle the dying task's block
+    // (link = its first word; the HW image never uses $0100/$0101).
+    ldx _tex_dying
+    lda t_blk_lo,x
+    sta $4C
+    lda t_blk_hi,x
+    sta $4D
+    ldy #0
+    lda tb_free
+    sta ($4C),y
+    iny
+    lda tb_free+1
+    sta ($4C),y
+    lda $4C
+    sta tb_free
+    lda $4D
+    sta tb_free+1
     rts
 
 // -----------------------------------------------------------------------------
@@ -452,9 +588,11 @@ _tgma_loop:
     ldx _tgma_i
     lda t_state,x
     beq _tgma_next
-    lda t_rs_end_lo,x
+    lda #0
+    jsr _tb_end                      // W0 = RS end
+    lda W0
     sta $0A
-    lda t_rs_end_hi,x
+    lda W0+1
     sta $0B
     cpx ts_cur
     bne _tgma_saved
@@ -464,18 +602,14 @@ _tgma_loop:
     sta W0+1
     jmp _tgma_walk
 _tgma_saved:
-    lda t_zpsave_lo,x
-    clc
-    adc #2
-    sta WM_MAP_PTR
-    lda t_zpsave_hi,x
-    adc #0
-    sta WM_MAP_PTR+1
+    lda #<(TB_ZPSAVE + 2)            // saved RSP ($04 = ZP file offset 2)
+    ldy #>(TB_ZPSAVE + 2)
+    jsr _tb_ptr
     ldy #0
-    lda (WM_MAP_PTR),y
+    lda ($4C),y
     sta W0
     iny
-    lda (WM_MAP_PTR),y
+    lda ($4C),y
     sta W0+1
 _tgma_walk:
     jsr gc_mark_rs_range
@@ -494,19 +628,24 @@ _tgma_next:
 task_set_others_root_window:
     sta _tsorw_lo
     stx _tsorw_hi
-    ldy #0
+    ldx #0
 _tsorw_loop:
-    cpy ts_cur
+    cpx ts_cur
     beq _tsorw_next
-    lda t_state,y
+    lda t_state,x
     beq _tsorw_next
+    lda #<TB_WMCUR
+    ldy #>TB_WMCUR
+    jsr _tb_ptr
+    ldy #0
     lda _tsorw_lo
-    sta t_wmcur_lo,y
-    lda _tsorw_hi
-    sta t_wmcur_hi,y
-_tsorw_next:
+    sta ($4C),y
     iny
-    cpy #MAX_TASKS
+    lda _tsorw_hi
+    sta ($4C),y
+_tsorw_next:
+    inx
+    cpx #MAX_TASKS
     bne _tsorw_loop
     rts
 _tsorw_lo: .byte 0
@@ -547,16 +686,70 @@ _bsp_got:
     lda W0+1
     sta t_func_hi,x
 
+    // Task block: free list first, else carve from the handle end (one
+    // gc_collect retry, then ERR_OOM). gc_collect clobbers W0-W3; the body
+    // is rooted via the args tuple on the caller RS and saved in t_func.
+    lda tb_free
+    ora tb_free+1
+    beq _bsp_carve
+    lda tb_free
+    sta t_blk_lo,x
+    sta W2
+    lda tb_free+1
+    sta t_blk_hi,x
+    sta W2+1
+    ldy #0
+    lda (W2),y
+    sta tb_free
+    iny
+    lda (W2),y
+    sta tb_free+1
+    jmp _bsp_have_blk
+_bsp_carve:
+    lda #0
+    sta ALLOC_GC_TRIED
+_bsp_carve_chk:
+    sec
+    lda NEXT_HANDLE
+    sbc NEXT_DATA
+    sta W2
+    lda NEXT_HANDLE+1
+    sbc NEXT_DATA+1
+    sta W2+1
+    sec
+    lda W2
+    sbc #<TASK_BLOCK_SIZE
+    lda W2+1
+    sbc #>TASK_BLOCK_SIZE
+    bcs _bsp_carve_ok
+    lda ALLOC_GC_TRIED
+    beq !+
+    jmp panic_oom
+!:
+    inc ALLOC_GC_TRIED
+    jsr gc_collect
+    jmp _bsp_carve_chk
+_bsp_carve_ok:
+    lda #<TASK_BLOCK_SIZE
+    sta W1
+    lda #>TASK_BLOCK_SIZE
+    sta W1+1
+    ldx _bsp_slot
+    jsr _tb_carve
+_bsp_have_blk:
+
     // Fresh scope (may GC; body rooted via the args tuple on the caller RS).
     jsr dict_alloc                   // RV = scope
 
     ldx _bsp_slot
     // Root [body, scope] at the task RS bottom: [end-4]=body, [end-2]=scope.
-    lda t_rs_end_lo,x
+    lda #0
+    jsr _tb_end                      // W0 = RS end
+    lda W0
     sec
     sbc #4
     sta W2
-    lda t_rs_end_hi,x
+    lda W0+1
     sbc #0
     sta W2+1
     ldy #0
@@ -573,109 +766,109 @@ _bsp_got:
     sta (W2),y
 
     // Zero the task's ZP-save block.
-    ldx _bsp_slot
-    lda t_zpsave_lo,x
-    sta W2
-    lda t_zpsave_hi,x
-    sta W2+1
+    lda #<TB_ZPSAVE
+    ldy #>TB_ZPSAVE
+    jsr _tb_ptr
+    lda $4C
+    sta W3
+    lda $4D
+    sta W3+1                         // W3 = zpsave base
     ldy #ZPS_N-1
     lda #0
 _bsp_zero:
-    sta (W2),y
+    sta (W3),y
     dey
     bpl _bsp_zero
 
-    // Seed fields (W2 = zpsave base).
-    ldx _bsp_slot
+    // Seed fields (W3 = zpsave base; W2 = RS end - 4; W0 = FS end).
+    lda #1
+    jsr _tb_end                      // W0 = FS end
     ldy #0                           // FSP ($02, off 0) = fs_end
-    lda t_fs_end_lo,x
-    sta (W2),y
+    lda W0
+    sta (W3),y
     iny
-    lda t_fs_end_hi,x
-    sta (W2),y
+    lda W0+1
+    sta (W3),y
     iny                              // RSP ($04, off 2) = rs_end - 4
-    lda t_rs_end_lo,x
-    sec
-    sbc #4
-    sta (W2),y
+    lda W2
+    sta (W3),y
     iny
-    lda t_rs_end_hi,x
-    sbc #0
-    sta (W2),y
+    lda W2+1
+    sta (W3),y
     iny                              // FP ($06, off 4) = fs_end
-    lda t_fs_end_lo,x
-    sta (W2),y
+    lda W0
+    sta (W3),y
     iny
-    lda t_fs_end_hi,x
-    sta (W2),y
+    lda W0+1
+    sta (W3),y
     ldy #12                          // RV ($0E, off 12) = NONE
     lda #<NONE
-    sta (W2),y
+    sta (W3),y
     iny
     lda #>NONE
-    sta (W2),y
+    sta (W3),y
     ldy #47                          // CURRENT_SCOPE ($42, off 47) = scope
     lda RV
-    sta (W2),y
+    sta (W3),y
     iny
     lda RV+1
-    sta (W2),y
+    sta (W3),y
     iny                              // ROOT_SCOPE ($44, off 49) = scope
     lda RV
-    sta (W2),y
+    sta (W3),y
     iny
     lda RV+1
-    sta (W2),y
+    sta (W3),y
 
-    // Prime the HW buffer to enter task_bootstrap on first switch-to:
-    // hwbuf[slot][$FE:$FF] = (task_bootstrap-1), hwsp = $FD.
-    ldx _bsp_slot
-    lda t_hwbuf_hi,x
-    sta _bsp_hwlo+2
-    sta _bsp_hwhi+2
+    // Prime the HW image to enter task_bootstrap on first switch-to:
+    // hwbuf[$FE:$FF] = (task_bootstrap-1), hwsp = $FD.
+    lda t_blk_lo,x
+    sta W2
+    lda t_blk_hi,x
+    sta W2+1                         // W2 = hwbuf (TB_HWBUF = 0)
     ldy #$FE
     lda #<(task_bootstrap-1)
-_bsp_hwlo:
-    sta TA,y
+    sta (W2),y
     iny
     lda #>(task_bootstrap-1)
-_bsp_hwhi:
-    sta TA,y
+    sta (W2),y
     lda #$FD
     sta t_hwsp,x
 
     // Default current window: the ROOT console if the WM is running, else
     // fullscreen (0). The task can open its own window with WINDOW().
-    ldx _bsp_slot
+    lda #<TB_WMCUR
+    ldy #>TB_WMCUR
+    jsr _tb_ptr
+    ldy #0
     lda WM_FLAGS
     lsr
     bcc _bsp_win0
     lda wm_root_h
-    sta t_wmcur_lo,x
+    sta ($4C),y
+    iny
     lda wm_root_h+1
-    sta t_wmcur_hi,x
+    sta ($4C),y
     jmp _bsp_win_done
 _bsp_win0:
     lda #0
-    sta t_wmcur_lo,x
-    sta t_wmcur_hi,x
+    sta ($4C),y
+    iny
+    sta ($4C),y
 _bsp_win_done:
 
     // Clean lexer indent state for the fresh task: all zero (depth 0,
     // stack[0]=0). parser_exec/lexer_init will set it up on entry.
-    ldx _bsp_slot
-    lda t_indent_lo,x
-    sta W2
-    lda t_indent_hi,x
-    sta W2+1
+    lda #<TB_INDENT
+    ldy #>TB_INDENT
+    jsr _tb_ptr
     ldy #16
     lda #0
 _bsp_ind:
-    sta (W2),y
+    sta ($4C),y
     dey
     bpl _bsp_ind
 
-    ldx _bsp_slot
     lda #1
     sta t_state,x
     jmp postamble_return_none

@@ -4,8 +4,6 @@ from __future__ import annotations
 
 from conftest import (
     FREE_HEAD_ZP,
-    HEAP_DATA_START,
-    HEAP_HANDLE_START,
     NEXT_DATA_ZP,
     RESERVED_HEAD_ZP,
     RESERVED_TAIL_ZP,
@@ -55,7 +53,7 @@ def _mark(h, handle: int) -> None:
 
 def test_compact_empty_heap_is_noop(h):
     h.call("gc_compact")
-    assert h.read_word(NEXT_DATA_ZP) == HEAP_DATA_START
+    assert h.read_word(NEXT_DATA_ZP) == h.heap_base
 
 
 def test_compact_single_live_handle_stays_in_place(h):
@@ -63,7 +61,7 @@ def test_compact_single_live_handle_stays_in_place(h):
     ptr_before = _h_ptr(h, handle)
     h.call("gc_compact")
     assert _h_ptr(h, handle) == ptr_before
-    assert h.read_word(NEXT_DATA_ZP) == HEAP_DATA_START + 6
+    assert h.read_word(NEXT_DATA_ZP) == h.heap_base + 6
 
 
 # --- packed live data → no moves --------------------------------------------
@@ -86,8 +84,8 @@ def test_compact_slides_survivor_over_freed_block(h):
     _mark(h, live)                          # simulate post-mark state
     h.call("gc_sweep")                      # garbage → free; live stays live
     h.call("gc_compact")
-    assert _h_ptr(h, live) == HEAP_DATA_START
-    assert h.read_word(NEXT_DATA_ZP) == HEAP_DATA_START + 6
+    assert _h_ptr(h, live) == h.heap_base
+    assert h.read_word(NEXT_DATA_ZP) == h.heap_base + 6
 
 
 def test_compact_preserves_payload_bytes(h):
@@ -98,10 +96,10 @@ def test_compact_preserves_payload_bytes(h):
     _mark(h, live)
     h.call("gc_sweep")
     h.call("gc_compact")
-    new_payload = HEAP_DATA_START + O_HEADER
+    new_payload = h.heap_base + O_HEADER
     assert h.read_bytes(new_payload, 4) == [0xAA, 0xBB, 0xCC, 0xDD]
     # Length header moved too.
-    assert h.read_word(HEAP_DATA_START) == 4
+    assert h.read_word(h.heap_base) == 4
 
 
 def test_compact_closes_multiple_holes(h):
@@ -114,9 +112,9 @@ def test_compact_closes_multiple_holes(h):
     _mark(h, d)
     h.call("gc_sweep")
     h.call("gc_compact")
-    assert _h_ptr(h, b) == HEAP_DATA_START           # b slides to $8500
-    assert _h_ptr(h, d) == HEAP_DATA_START + 6       # d slides to $8506
-    assert h.read_word(NEXT_DATA_ZP) == HEAP_DATA_START + 12
+    assert _h_ptr(h, b) == h.heap_base           # b slides to $8500
+    assert _h_ptr(h, d) == h.heap_base + 6       # d slides to $8506
+    assert h.read_word(NEXT_DATA_ZP) == h.heap_base + 12
 
 
 # --- compact only walks the reserved list -----------------------------------
@@ -134,7 +132,7 @@ def test_compact_ignores_free_list_handles(h):
     # Compact didn't rewrite the garbage handle's H_PTR.
     assert _h_ptr(h, garbage) == garbage_ptr_before
     # live is at the start of the heap.
-    assert _h_ptr(h, live) == HEAP_DATA_START
+    assert _h_ptr(h, live) == h.heap_base
 
 
 # --- out-of-order handle addresses still work -------------------------------
@@ -150,12 +148,12 @@ def test_compact_handles_addresses_distinct_from_h_ptr_order(h):
     reused1 = h.alloc_str(4)                # reuses h1
     # Reserved list order = alloc order = H_PTR order ($880C, $8812).
     assert _reserved_list(h) == [reused2, reused1]
-    assert _h_ptr(h, reused2) == HEAP_DATA_START + 12
-    assert _h_ptr(h, reused1) == HEAP_DATA_START + 18
+    assert _h_ptr(h, reused2) == h.heap_base + 12
+    assert _h_ptr(h, reused1) == h.heap_base + 18
     h.call("gc_compact")
-    assert _h_ptr(h, reused2) == HEAP_DATA_START
-    assert _h_ptr(h, reused1) == HEAP_DATA_START + 6
-    assert h.read_word(NEXT_DATA_ZP) == HEAP_DATA_START + 12
+    assert _h_ptr(h, reused2) == h.heap_base
+    assert _h_ptr(h, reused1) == h.heap_base + 6
+    assert h.read_word(NEXT_DATA_ZP) == h.heap_base + 12
 
 
 # --- idempotence ------------------------------------------------------------
@@ -183,8 +181,8 @@ def test_gc_collect_compacts_after_sweep(h):
     c = h.alloc_str(30)
     h.rs_push(b)                            # only b is rooted
     h.call("gc_collect")                    # mark + sweep + compact
-    assert _h_ptr(h, b) == HEAP_DATA_START
-    assert h.read_word(NEXT_DATA_ZP) == HEAP_DATA_START + 52
+    assert _h_ptr(h, b) == h.heap_base
+    assert h.read_word(NEXT_DATA_ZP) == h.heap_base + 52
     assert _reserved_list(h) == [b]
     # a and c are on the free list.
     free = set()

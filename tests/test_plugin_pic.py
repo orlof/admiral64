@@ -197,7 +197,7 @@ def test_dispatcher_restores_caller_lh_and_sb(hd):
     hd.kernal_mock.files[b"SORT"] = (ROOT / "build" / "plugin_sort.bin").read_bytes()
     from test_str import place_str
     src = 'S = LOAD("SORT")\nS("cba")'
-    handle = place_str(hd, 0x9C00, list(src.encode("ascii")))
+    handle = place_str(hd, hd.scratch, list(src.encode("ascii")))
     hd.write_word(LH, 0x1234)             # pretend an outer plugin is running
     hd.write_word(SB, 0x5678)
     hd.rs_push(handle)

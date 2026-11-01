@@ -371,7 +371,7 @@ gc_sweep_done:
 // Leaf helper contract:
 //   in:  RESERVED_HEAD.
 //   out: Live handles' H_PTR points into packed region starting at
-//        HEAP_BASE (= HEAP_DATA_START); NEXT_DATA = end of packed region.
+//        HEAP_BASE; NEXT_DATA = end of packed region.
 //   clobbers: A, Y, W0-W3, GC_DEST. No alloc, no V4' sub-calls.
 // -----------------------------------------------------------------------------
 gc_compact:

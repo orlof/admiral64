@@ -1305,7 +1305,7 @@ builtin_locals:
 // =============================================================================
 // builtin_mem() — full GC cycle, then return the contiguous free heap byte
 // count as INT. Free = NEXT_HANDLE - NEXT_DATA. The gap is bounded by
-// HEAP_HANDLE_START - HEAP_DATA_START (~$4800 < $8000), so it always fits in
+// HEAP_HANDLE_START - HEAP_BASE (< $8000), so it always fits in
 // a non-negative 2-byte signed int; int_normalize strips the high byte if
 // the value happens to be < 256.
 // Mirrors Admiral's `built_in_mem` (builtin.dasm16:232).

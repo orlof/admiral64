@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 from dataclasses import dataclass
@@ -109,9 +110,17 @@ TYPE_SUB = 0x2B
 ERR_TYPE = 0x05
 ERR_ARITY = 0x06
 
-# Heap region bounds (must stay in sync with src/defs.asm).
-HEAP_DATA_START = 0xA470     # = TASK_AREA_START $9800 + TASK_AREA_SIZE $0C70
+# Handle-table ceiling in the text config (src/defs.asm HEAP_HANDLE_START).
+# There is no fixed data floor: on hardware HEAP_BASE is the first page above
+# the kernel. The harness reserves a TEST_SCRATCH_SIZE window there for the
+# scratch objects tests hand-place (place_str & co. at `h.scratch + off`) and
+# pins HEAP_BASE just above it; place_* assert both bounds. Read the live
+# values from the harness (h.heap_base, h.handle_top, h.fs_end, h.rs_end)
+# rather than from constants — the task-0 block is carved below the ceiling
+# at boot, so the first handle is NOT at HEAP_HANDLE_START.
 HEAP_HANDLE_START = 0xFFF8
+TEST_SCRATCH_SIZE = 0x1100
+GETIN_QUEUE_OFF = 0x1000      # py65 GETIN stub's key queue (test_parser)
 
 # C64 BASIC ROM image (8 KB, mapped at $A000-$BFFF when bit 0 of $01 is set).
 # Located in the local VICE installation. Tests that exercise float arithmetic
@@ -689,6 +698,18 @@ class Harness:
     mpu: MPU
     sym: dict[str, int]
     kernal_mock: KernalDiskMock | None = None
+    # Boot-time layout, recorded by _boot(): data floor, first-handle
+    # ceiling (below task 0's block), and task 0's empty FSP / RSP.
+    heap_base: int = 0
+    handle_top: int = 0
+    fs_end: int = 0
+    rs_end: int = 0
+
+    @property
+    def scratch(self) -> int:
+        """First page above the kernel: base of the test scratch window
+        (= the hardware HEAP_BASE; the harness pins HEAP_BASE above it)."""
+        return (self.sym["kernel_end"] + 0xFF) & 0xFF00
 
     # --- memory helpers ---
 
@@ -796,7 +817,7 @@ class Harness:
         gc_compact preserves the gap (the live rooted handle can't be moved
         away). Use this when a test needs a genuinely unrecoverable tight heap.
         """
-        full = HEAP_HANDLE_START - HEAP_DATA_START
+        full = self.read_word(NEXT_HANDLE_ZP) - self.read_word(NEXT_DATA_ZP)
         # After alloc: new gap = full - (payload + O_HEADER) - SIZEOF_HANDLE
         #                    = full - payload - 10.
         payload = full - 10 - gap
@@ -836,6 +857,8 @@ class Harness:
 
         panic_pc = self.sym.get("error_handler", -1)
 
+        if _FS_PROFILE:
+            return self._call_profiled(label, sentinel, panic_pc, max_steps, expect_panic)
         for _ in range(max_steps):
             if self.mpu.pc == sentinel + 1:
                 if expect_panic:
@@ -860,6 +883,58 @@ class Harness:
         )
 
 
+def _boot(harness: Harness, heap_base: int | None = -1) -> None:
+    """Run the kernel's boot-time memory setup (same order as admiral.asm):
+    _heap_apply -> [relocate HEAP_BASE] -> alloc_init -> task_boot0 (carve
+    task 0's block, set FSP/FP/RSP) -> rnd_init -> task_init. Records the
+    resulting layout on the harness."""
+    harness.call("_heap_apply")  # HEAP_BASE/HEAP_TOP from GFX_CONFIG
+    if heap_base == -1:
+        heap_base = harness.scratch + TEST_SCRATCH_SIZE
+    if heap_base is not None:
+        harness.write_word(harness.sym["HEAP_BASE"], heap_base)
+    harness.call("alloc_init")
+    harness.call("task_boot0")
+    harness.call("rnd_init")
+    harness.call("task_init")
+    harness.heap_base = harness.read_word(harness.sym["HEAP_BASE"])
+    harness.handle_top = harness.read_word(NEXT_HANDLE_ZP)
+    harness.fs_end = harness.read_word(FSP_ZP)
+    harness.rs_end = harness.read_word(RSP_ZP)
+
+
+_FS_PROFILE = bool(os.environ.get("ADMIRAL_FS_PROFILE"))
+
+
+def _call_profiled(self, label, sentinel, panic_pc, max_steps, expect_panic):
+    mem = self.mpu.memory
+    min_fsp = 0x10000; min_rsp = 0x10000
+    try:
+        for _ in range(max_steps):
+            if self.mpu.pc == sentinel + 1:
+                if expect_panic:
+                    raise AssertionError("expected panic")
+                return
+            if self.mpu.pc == panic_pc:
+                if not expect_panic:
+                    raise AssertionError("panicked")
+                return
+            if self.kernal_mock is not None and self.kernal_mock.step_hook():
+                continue
+            self.mpu.step()
+            f = mem[2] | (mem[3] << 8); r = mem[4] | (mem[5] << 8)
+            if f < min_fsp: min_fsp = f
+            if r < min_rsp: min_rsp = r
+        raise TimeoutError(label)
+    finally:
+        if min_fsp != 0x10000:
+            with open("/tmp/admiral_fs_profile.txt", "a") as fh:
+                fh.write(f"{os.environ.get('PYTEST_CURRENT_TEST','?')} {label} fs={self.fs_end - min_fsp} rs={self.rs_end - min_rsp}\n")
+
+
+Harness._call_profiled = _call_profiled
+
+
 @pytest.fixture(scope="session")
 def built():
     return _assemble()
@@ -874,12 +949,7 @@ def h(built) -> Harness:
     _load_prg(mpu, prg)
     syms = _load_symbols(vs)
     harness = Harness(mpu=mpu, sym=syms)
-    harness.call("rs_init")
-    harness.call("fs_init")
-    harness.call("_heap_apply")  # sets HEAP_TOP from GFX_CONFIG (0 → $FFF8 text)
-    harness.call("alloc_init")
-    harness.call("rnd_init")
-    harness.call("task_init")
+    _boot(harness)
     return harness
 
 
@@ -902,9 +972,9 @@ def hfp(built) -> Harness:
     corrupt the loaded ROM images. For tests, the whole heap is relocated
     into the always-RAM gap between them: HEAP_BASE (the data floor, read by
     alloc_init/gc_compact) = $C000 and NEXT_HANDLE = $E000 — 8 KB of heap.
-    The task save area ($9800-$A46F) partly underlies the BASIC image; that
-    is fine as long as no hfp test spawns a task (nothing writes there until
-    a switch).
+    Task 0's block is carved from the $FFF8 ceiling first, so its stacks sit
+    at the top of the KERNAL image ($F658-$FFF8: IEC/tape/RS-232 code no FP
+    routine reaches); the handle table then starts below $E000.
     """
     prg, vs = built
     mpu = MPU()
@@ -914,16 +984,10 @@ def hfp(built) -> Harness:
     load_kernal_rom(mpu)
     syms = _load_symbols(vs)
     harness = Harness(mpu=mpu, sym=syms)
-    harness.call("rs_init")
-    harness.call("fs_init")
-    harness.call("_heap_apply")  # sets HEAP_BASE/HEAP_TOP from GFX_CONFIG
-    # Relocate the heap into $C000-$DFFF (see the docstring): data floor
-    # first, since alloc_init copies it into NEXT_DATA.
-    harness.write_word(syms["HEAP_BASE"], 0xC000)
-    harness.call("alloc_init")
-    harness.call("rnd_init")
-    harness.call("task_init")
-    harness.write_word(0x20, 0xE000)  # NEXT_HANDLE: first handle at $DFF8
+    # Relocate the heap into $C000-$DFFF (see the docstring).
+    _boot(harness, heap_base=0xC000)
+    harness.write_word(NEXT_HANDLE_ZP, 0xE000)  # first handle at $DFF8
+    harness.handle_top = 0xE000
     return harness
 
 
@@ -947,12 +1011,7 @@ def hd(built) -> Harness:
     syms = _load_symbols(vs)
     harness = Harness(mpu=mpu, sym=syms)
     harness.kernal_mock = KernalDiskMock(mpu)
-    harness.call("rs_init")
-    harness.call("fs_init")
-    harness.call("_heap_apply")  # sets HEAP_TOP from GFX_CONFIG (0 → $FFF8 text)
-    harness.call("alloc_init")
-    harness.call("rnd_init")
-    harness.call("task_init")
+    _boot(harness)
     return harness
 
 

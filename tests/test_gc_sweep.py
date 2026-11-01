@@ -4,8 +4,6 @@ from __future__ import annotations
 
 from conftest import (
     FREE_HEAD_ZP,
-    HEAP_DATA_START,
-    HEAP_HANDLE_START,
     NEXT_DATA_ZP,
     NEXT_HANDLE_ZP,
     TYPE_INT,
@@ -44,7 +42,7 @@ def _free_list(h) -> list[int]:
 def test_sweep_fresh_heap_noop(h):
     h.call("gc_sweep")
     assert h.read_word(FREE_HEAD_ZP) == 0
-    assert h.read_word(NEXT_HANDLE_ZP) == HEAP_HANDLE_START
+    assert h.read_word(NEXT_HANDLE_ZP) == h.handle_top
 
 
 # --- gc_sweep: all-unmarked, all-marked, mixed ------------------------------

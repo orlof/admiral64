@@ -23,40 +23,10 @@
 #importonce
 #import "defs.asm"
 
-// --- Stack regions (fixed layout) --------------------------------------------
-// Task 0's stacks sit right above the kernel code (which must end below
-// FS_BEGIN — admiral.asm guards this). Above RS come the task save area
-// ($9800-$A46F, task.asm) and then the heap at HEAP_DATA_START (defs.asm).
-// FS is 1 KB (~45 nested 22-byte frames, plus body pushes and caller args).
-// RS is 1 KB (512 handle slots — each is a 16-bit handle pointer).
-.const FS_BEGIN = $9000     // frame stack low bound (inclusive)
-.const FS_END   = $9400     // frame stack high bound (exclusive; = empty FSP)
-.const RS_BEGIN = $9400     // root stack low bound
-.const RS_END   = $9800     // root stack high bound (1 KB / 512 handle slots)
-
-// FSP, RSP, and FP are declared in defs.asm as ZP pointers.
-
-// -----------------------------------------------------------------------------
-// fs_init — reset FSP and FP to empty (both = FS_END).
-// -----------------------------------------------------------------------------
-fs_init:
-    lda #<FS_END
-    sta FSP
-    sta FP
-    lda #>FS_END
-    sta FSP+1
-    sta FP+1
-    rts
-
-// -----------------------------------------------------------------------------
-// rs_init — reset RSP to empty (RSP = RS_END).
-// -----------------------------------------------------------------------------
-rs_init:
-    lda #<RS_END
-    sta RSP
-    lda #>RS_END
-    sta RSP+1
-    rts
+// --- Stack regions ----------------------------------------------------------
+// There is no fixed stack region: every task's FS and RS live in its task
+// block (defs.asm TB_*; task.asm task_boot0 / builtin_spawn set FSP/FP/RSP
+// from the block). FSP, RSP and FP are declared in defs.asm as ZP pointers.
 
 // -----------------------------------------------------------------------------
 // Root-stack macros — inline expansion for push/pop/peek. `src`/`dst` is a ZP

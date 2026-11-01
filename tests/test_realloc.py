@@ -11,7 +11,6 @@ from __future__ import annotations
 from conftest import (
     ALLOC_SIZE_ZP,
     ERROR_CODE_ZP,
-    HEAP_DATA_START,
     NEXT_DATA_ZP,
     NEXT_HANDLE_ZP,
     RESERVED_TAIL_ZP,
@@ -116,9 +115,9 @@ def test_copy_then_compact_squeezes_out_the_orphan(h):
     h.rs_push(blocker)
     assert _realloc(h, s, 50) == 1
     h.call("gc_collect", max_steps=2_000_000)
-    assert h.read_word(blocker + H_PTR) == HEAP_DATA_START
-    assert h.read_word(s + H_PTR) == HEAP_DATA_START + 5 + O_HEADER
-    assert h.read_word(NEXT_DATA_ZP) == HEAP_DATA_START + 5 + O_HEADER + 50 + O_HEADER
+    assert h.read_word(blocker + H_PTR) == h.heap_base
+    assert h.read_word(s + H_PTR) == h.heap_base + 5 + O_HEADER
+    assert h.read_word(NEXT_DATA_ZP) == h.heap_base + 5 + O_HEADER + 50 + O_HEADER
     assert h.read_bytes(_payload(h, s), 10) == data
 
 
@@ -151,9 +150,9 @@ def test_gc_retry_makes_block_topmost_then_grows_in_place(h):
     h.write_word(NEXT_DATA_ZP, h.read_word(NEXT_HANDLE_ZP) - 10)   # gap = 10
 
     assert _realloc(h, s, 100) == 1
-    assert h.read_word(s + H_PTR) == HEAP_DATA_START      # never moved
+    assert h.read_word(s + H_PTR) == h.heap_base      # never moved
     assert h.read_word(s + H_SIZE) == 100 + O_HEADER
-    assert h.read_word(NEXT_DATA_ZP) == HEAP_DATA_START + 100 + O_HEADER
+    assert h.read_word(NEXT_DATA_ZP) == h.heap_base + 100 + O_HEADER
     assert h.read_bytes(_payload(h, s), 10) == data
 
 
@@ -169,7 +168,7 @@ def test_gc_retry_then_copy_when_still_buried(h):
 
     assert _realloc(h, s, 100) == 1
     keep_ptr = h.read_word(keep + H_PTR)
-    assert keep_ptr == HEAP_DATA_START + 10 + O_HEADER    # compacted down
+    assert keep_ptr == h.heap_base + 10 + O_HEADER    # compacted down
     assert h.read_word(s + H_PTR) == keep_ptr + 5 + O_HEADER
     assert h.read_word(s + H_SIZE) == 100 + O_HEADER
     assert h.read_bytes(_payload(h, s), 10) == data
@@ -182,9 +181,7 @@ def test_no_room_returns_zero_without_panic_or_change(h):
     s = h.alloc_str(10)
     data = _fill(h, s, 10)
     h.rs_push(s)                                          # keep s alive
-    # force_gap sizes its filler for an empty heap; s already takes 20 bytes
-    # (12 data + 8 handle), so ask for 30 to end up with a 10-byte gap.
-    h.force_gap(30)                                       # rooted filler on top
+    h.force_gap(10)                                       # rooted filler on top
     assert h.read_word(NEXT_HANDLE_ZP) - h.read_word(NEXT_DATA_ZP) == 10
     ptr = h.read_word(s + H_PTR)
     nd = h.read_word(NEXT_DATA_ZP)

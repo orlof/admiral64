@@ -32,6 +32,9 @@ def place_str(h, addr: int, payload: list[int]) -> int:
     assert kernel_end <= addr, (
         f"place_str scratch ${addr:04X} lies inside the kernel "
         f"(ends ${kernel_end:04X})")
+    assert addr < h.heap_base, (
+        f"place_str scratch ${addr:04X} lies inside the heap "
+        f"(floor ${h.heap_base:04X})")
     handle_addr = addr
     object_addr = addr + SIZEOF_HANDLE
 
@@ -122,7 +125,7 @@ def test_string_compacts_over_freed_data(h):
     h.rs_push(live)
     h.call("gc_collect")
 
-    # Payload should now sit at HEAP_DATA_START (first live slot).
+    # Payload should now sit at the data floor (first live slot).
     new_obj = h.read_word(live + H_PTR)
     assert new_obj < live_obj  # moved down
     assert read_str(h, live) == [0xDE, 0xAD, 0xBE, 0xEF]
@@ -150,6 +153,6 @@ def test_str_and_int_coexist_across_gc(h):
 # --- place_str helper round-trips --------------------------------------------
 
 def test_place_str_round_trip(h):
-    handle = place_str(h, 0x8C00, [0x41, 0x42, 0x43])
+    handle = place_str(h, h.scratch, [0x41, 0x42, 0x43])
     assert h.mpu.memory[handle + H_TYPE] == TYPE_STR
     assert read_str(h, handle) == [0x41, 0x42, 0x43]

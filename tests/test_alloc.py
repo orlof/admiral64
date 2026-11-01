@@ -4,8 +4,6 @@ from __future__ import annotations
 
 from conftest import (
     ERR_OOM,
-    HEAP_DATA_START,
-    HEAP_HANDLE_START,
     NEXT_DATA_ZP,
     NEXT_HANDLE_ZP,
     TYPE_INT,
@@ -32,52 +30,52 @@ def _force_near_oom(h, gap: int) -> None:
 # --- fresh state -------------------------------------------------------------
 
 def test_alloc_init_sets_pointers(h):
-    assert h.read_word(NEXT_DATA_ZP) == HEAP_DATA_START
-    assert h.read_word(NEXT_HANDLE_ZP) == HEAP_HANDLE_START
+    assert h.read_word(NEXT_DATA_ZP) == h.heap_base
+    assert h.read_word(NEXT_HANDLE_ZP) == h.handle_top
 
 
 # --- single successful alloc -------------------------------------------------
 
 def test_alloc_returns_handle_and_advances_pointers(h):
     handle = h.alloc(10, TYPE_INT)
-    assert handle == HEAP_HANDLE_START - SIZEOF_HANDLE
-    assert h.read_word(NEXT_HANDLE_ZP) == HEAP_HANDLE_START - SIZEOF_HANDLE
-    assert h.read_word(NEXT_DATA_ZP) == HEAP_DATA_START + 10 + O_HEADER
+    assert handle == h.handle_top - SIZEOF_HANDLE
+    assert h.read_word(NEXT_HANDLE_ZP) == h.handle_top - SIZEOF_HANDLE
+    assert h.read_word(NEXT_DATA_ZP) == h.heap_base + 10 + O_HEADER
 
 
 def test_alloc_populates_handle_struct(h):
     handle = h.alloc(10, TYPE_INT)
-    assert h.read_word(handle + H_PTR) == HEAP_DATA_START
+    assert h.read_word(handle + H_PTR) == h.heap_base
     assert h.read_word(handle + H_SIZE) == 10 + O_HEADER
     assert h.read_word(handle + H_NEXT) == 0
     assert h.mpu.memory[handle + H_TYPE] == TYPE_INT
     assert h.mpu.memory[handle + H_FLAGS] == 0
-    assert h.read_word(HEAP_DATA_START) == 10  # O_LEN header
+    assert h.read_word(h.heap_base) == 10  # O_LEN header
 
 
 def test_multiple_allocs_chain(h):
     h1 = h.alloc(10, TYPE_INT)
     h2 = h.alloc(20, TYPE_INT)
     assert h2 == h1 - SIZEOF_HANDLE
-    assert h.read_word(NEXT_DATA_ZP) == HEAP_DATA_START + 12 + 22
+    assert h.read_word(NEXT_DATA_ZP) == h.heap_base + 12 + 22
 
 
 # --- 16-bit sizes ------------------------------------------------------------
 
 def test_alloc_large_size_succeeds(h):
     handle = h.alloc(1000, TYPE_INT)
-    assert handle == HEAP_HANDLE_START - SIZEOF_HANDLE
+    assert handle == h.handle_top - SIZEOF_HANDLE
     assert h.read_word(handle + H_SIZE) == 1000 + O_HEADER
-    assert h.read_word(HEAP_DATA_START) == 1000  # O_LEN stored as word
-    assert h.read_word(NEXT_DATA_ZP) == HEAP_DATA_START + 1000 + O_HEADER
+    assert h.read_word(h.heap_base) == 1000  # O_LEN stored as word
+    assert h.read_word(NEXT_DATA_ZP) == h.heap_base + 1000 + O_HEADER
 
 
 def test_alloc_size_crosses_byte_boundary(h):
     # 256 exactly: low byte 0, high byte 1 — ensures H_SIZE/O_LEN propagate carry.
     handle = h.alloc(256, TYPE_INT)
     assert h.read_word(handle + H_SIZE) == 256 + O_HEADER
-    assert h.read_word(HEAP_DATA_START) == 256
-    assert h.read_word(NEXT_DATA_ZP) == HEAP_DATA_START + 256 + O_HEADER
+    assert h.read_word(h.heap_base) == 256
+    assert h.read_word(NEXT_DATA_ZP) == h.heap_base + 256 + O_HEADER
 
 
 # --- OOM (gap exhaustion) → panic -------------------------------------------

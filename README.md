@@ -57,7 +57,7 @@ The C64 hands you 64 KB of address space and then immediately covers most half o
  - Floating point is borrowed from BASIC.
  - Disk I/O and keyboard reads are borrowed from KERNAL.
  - I/O page only when we actually need it.
- - The 256-byte 6502 stack carries almost no payload. Admiral has two private software stacks — RS (handle root stack, scanned by GC) and FS (frame stack for calling convention) — each 1 KB - leaving 30 KB for HEAP. The hardware stack at only carries 6502 return addresses and the occasional `pha` scratch.
+ - The 256-byte 6502 stack carries almost no payload. Admiral has two private software stacks — RS (handle root stack, scanned by GC) and FS (frame stack for calling convention) — living in a per-task block carved from the top of the heap (2 KB + 1 KB for the shell task). The hardware stack only carries 6502 return addresses and the occasional `pha` scratch.
 
 None of this is novel — every C64 demo coder reaches for the same toolbox. The fun is in stacking the tricks together to mimic Python-like language with limited resources.
 

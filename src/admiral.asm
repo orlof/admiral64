@@ -103,10 +103,9 @@ boot:
 
     cli
 
-    jsr rs_init
-    jsr fs_init
     jsr _heap_apply              // set HEAP_BASE/HEAP_TOP from GFX_CONFIG (before alloc)
     jsr alloc_init
+    jsr task_boot0               // carve task 0's block; FSP/FP/RSP from it
     jsr rnd_init
     jsr task_init
 
@@ -180,6 +179,9 @@ boot:
 panic_break:
     lda #ERR_BREAK
     .byte $2C
+panic_stack:
+    lda #ERR_STACK
+    .byte $2C
 panic_task:
     lda #ERR_TASK
     .byte $2C
@@ -228,17 +230,21 @@ error_handler:
     ldx #$FF
     txs
     ldx ts_cur
-    lda t_fs_end_lo,x
+    lda #1
+    jsr _tb_end                      // W0 = this task's FS end
+    lda W0
     sta FSP
     sta FP
-    lda t_fs_end_hi,x
+    lda W0+1
     sta FSP+1
     sta FP+1
-    lda t_rs_end_lo,x
+    lda #0
+    jsr _tb_end                      // W0 = this task's RS end
+    lda W0
     sec
     sbc #4
     sta RSP
-    lda t_rs_end_hi,x
+    lda W0+1
     sbc #0
     sta RSP+1
     jmp _eh_unwound
@@ -367,11 +373,15 @@ _err_nibble:
 GFX_CONFIG: .byte 0
 HEAP_TOP:   .word 0
 HEAP_BASE:  .word 0          // data-heap floor (alloc_init / gc_compact)
+// Real-hardware data floor: the first page above the kernel. Nothing fixed
+// sits between the code and the heap any more (task stacks live in blocks
+// carved from the handle end), so every byte saved in the kernel is heap.
+.label HEAP_BASE_DEFAULT = (kernel_end + $FF) & $FF00
 
 _heap_apply:
-    lda #<HEAP_DATA_START
+    lda #<HEAP_BASE_DEFAULT
     sta HEAP_BASE
-    lda #>HEAP_DATA_START
+    lda #>HEAP_BASE_DEFAULT
     sta HEAP_BASE+1
     lda GFX_CONFIG
     bne _ha_gfx                        // graphics branch is long; do text first
@@ -709,14 +719,15 @@ _nmi_save:
     lda #$20
     sta $0400+9
 
-    // FS_END = $9400, RS_END = $9800 (literals — defined in stacks.asm but
-    // .const forward refs from admiral.asm can't resolve at this point in the
-    // single-segment build; the real defs live there for everyone else).
+    // FS / RS depth of the running task, from its block (W0 is saved).
+    ldx ts_cur
+    lda #1
+    jsr _tb_end                      // W0 = FS end
     sec
-    lda #$00
+    lda W0
     sbc FSP
     sta W0
-    lda #$94
+    lda W0+1
     sbc FSP+1
     sta W0+1
     ldx #10
@@ -724,11 +735,14 @@ _nmi_save:
     lda #$20
     sta $0400+14
 
+    ldx ts_cur
+    lda #0
+    jsr _tb_end                      // W0 = RS end
     sec
-    lda #$00
+    lda W0
     sbc RSP
     sta W0
-    lda #$98
+    lda W0+1
     sbc RSP+1
     sta W0+1
     ldx #15
@@ -876,12 +890,10 @@ _nmi_nib:
 #import "repl.asm"
 
 // -----------------------------------------------------------------------------
-// Code-segment cap: must end strictly below FS_BEGIN so it doesn't collide
-// with the frame stack. KickAss errors out if `*` (current PC) ≥ FS_BEGIN.
-// `kernel_end` is exported for the test harness, which hand-places scratch
-// objects above the code (tests/test_str.py place_str asserts against it).
+// End of the kernel. The heap floor (HEAP_BASE_DEFAULT) is the next page
+// boundary above this label — there is no fixed ceiling any more: a bigger
+// kernel simply means a smaller heap. `kernel_end` is also exported for the
+// test harness, which hand-places scratch objects above the code
+// (tests/test_str.py place_str asserts against it).
 // -----------------------------------------------------------------------------
 kernel_end:
-.if (* > FS_BEGIN) {
-    .error "Code segment overran FS_BEGIN — stacks/heap area corrupted (current end = " + toHexString(*) + ")"
-}

@@ -46,11 +46,11 @@ def pack(prg: Path, vs: Path, src: Path, save_name: str,
     for name, contents in (extra_files or {}).items():
         mock.add_file(name, contents)
     h = Harness(mpu=mpu, sym=syms, kernal_mock=mock)
-    h.call("rs_init")
-    h.call("fs_init")
     h.call("_heap_apply")          # GFX_CONFIG=0 -> text heap ($FFF8 ceiling)
     h.call("alloc_init")
+    h.call("task_boot0")           # task 0's block: FSP/FP/RSP
     h.call("rnd_init")
+    h.call("task_init")
 
     # The source defines and `RETURN`s a value; at top level RETURN doesn't
     # terminate (it would in a function), so we strip the trailing

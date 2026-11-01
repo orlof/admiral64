@@ -23,30 +23,9 @@ LOADE = 'E = LOAD("EDIT")\n'
 
 
 def _stub_getin_queue_big_heap(h, bytes_in: bytes) -> None:
-    """Same GETIN stub as test_parser's, but with the key queue at $FD00
-    (cursor $FCFF) and NEXT_HANDLE at $FC00, so the heap runs $A470-$FC00
-    (~22 KB) instead of ending at $C000. The growth tests need the room: the
-    3 KB plugin, a >1 KB seed string, the buffer grown to 2 KB and the
-    result string do not fit in 7 KB."""
-    h.write_word(NEXT_HANDLE_ZP, 0xFC00)
-    assert len(bytes_in) <= 255
-    h.mpu.memory[0xFCFF] = 0
-    for i, b in enumerate(bytes_in):
-        h.mpu.memory[0xFD00 + i] = b
-    stub = [
-        0xAE, 0xFF, 0xFC,   # ldx $FCFF
-        0xBD, 0x00, 0xFD,   # lda $FD00,x
-        0x48,               # pha
-        0xE8,               # inx
-        0xE0, len(bytes_in),  # cpx #queue_len
-        0xD0, 0x02,         # bne +2
-        0xA2, 0x00,         # ldx #0
-        0x8E, 0xFF, 0xFC,   # stx $FCFF
-        0x68,               # pla — Z/N from the byte
-        0x60,               # rts
-    ]
-    for i, b in enumerate(stub):
-        h.mpu.memory[KERNAL_GETIN + i] = b
+    """Historical name: the GETIN stub no longer shrinks the heap (its queue
+    lives in the harness scratch window), so this is the plain stub."""
+    _stub_getin_queue(h, bytes_in)
 
 # --- edit() builtin --------------------------------------------------------
 
@@ -119,7 +98,7 @@ def test_edit_wrong_arg_type_panics(he):
     """edit(123) panics ERR_TYPE."""
     from conftest import ERROR_CODE_ZP, ERR_TYPE
     payload = list((LOADE + 'E(123)').encode("ascii"))
-    handle = place_str(he, 0x8C00, payload)
+    handle = place_str(he, he.scratch, payload)
     he.rs_push(handle)
     with pytest.raises(Exception):
         he.call("parser_eval", max_steps=2_000_000)
@@ -185,7 +164,7 @@ def test_edit_save_survives_buffer_move(he):
     _stub_getin_queue(he, bytes([F1_SAVE]))
     text = "0123456789" * 40                       # 400 chars, 10-periodic
     src = LOADE + 'J = "x" * 600\nJ = 0\nS = "' + text + '"\nE(S)'
-    handle = place_str(he, 0x8C00, list(src.encode("ascii")))
+    handle = place_str(he, he.scratch, list(src.encode("ascii")))
     he.rs_push(handle)
     sentinel = 0xFFFE
     he.mpu.memory[0x0100 + he.mpu.sp] = (sentinel >> 8) & 0xFF

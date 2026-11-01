@@ -21,11 +21,15 @@ GFX_CEIL = 0xDC00
 
 
 def _select(h, cfg: int) -> int:
-    """Apply config `cfg` via the real boot path pieces; return NEXT_HANDLE."""
+    """Apply config `cfg` via the real boot path pieces; return the handle
+    ceiling (NEXT_HANDLE before task 0's block is carved from it)."""
     h.mpu.memory[h.sym["GFX_CONFIG"]] = cfg
     h.call("_heap_apply")
     h.call("alloc_init")
-    return h.read_word(NEXT_HANDLE_ZP)
+    ceiling = h.read_word(NEXT_HANDLE_ZP)
+    h.call("task_boot0")          # task 0's block under the ceiling
+    assert h.read_word(NEXT_HANDLE_ZP) < ceiling
+    return ceiling
 
 
 def test_text_config_ceiling(h):

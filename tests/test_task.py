@@ -23,7 +23,7 @@ def scr(h, col, row):
 
 def run(h, src, max_steps=15_000_000):
     from test_str import place_str
-    handle = place_str(h, 0x8C00, list(src.encode("ascii")))
+    handle = place_str(h, h.scratch, list(src.encode("ascii")))
     h.rs_push(handle)
     h.call("parser_eval", max_steps=max_steps)
 
@@ -112,7 +112,7 @@ def test_spawn_all_slots_then_full_errors(h):
     from conftest import ERROR_CODE_ZP
     body = 'WHILE 1:\\n  YIELD()'          # never exits → keeps its slot
     src = (f'SPAWN("{body}")\nSPAWN("{body}")\nSPAWN("{body}")\nSPAWN("{body}")')
-    handle = place_str(h, 0x8C00, list(src.encode("ascii")))
+    handle = place_str(h, h.scratch, list(src.encode("ascii")))
     h.rs_push(handle)
     with _pt.raises(Exception):
         h.call("parser_eval", max_steps=8_000_000)
@@ -126,7 +126,7 @@ def test_preemption_switches_at_statement_boundary(h):
     from test_str import place_str
     src = ('SPAWN("CURSOR(0,13)\\nPRINT \\"P\\"")\n'
            'i = 0\nWHILE i < 150:\n  i = i + 1')
-    handle = place_str(h, 0x8C00, list(src.encode("ascii")))
+    handle = place_str(h, h.scratch, list(src.encode("ascii")))
     h.rs_push(handle)
     pend = h.sym["TASK_SWITCH_PENDING"]
     sentinel = 0xFFFE
@@ -155,7 +155,7 @@ def test_getc_yields_to_task_while_waiting(hd):
     _stub_getin_queue(hd, bytes([0, 0, 0, 0, 0, ord("X")]))
     src = ('SPAWN("CURSOR(0,14)\\nPRINT \\"Y\\"")\n'
            'GETC()')
-    handle = place_str(hd, 0x8C00, list(src.encode("ascii")))
+    handle = place_str(hd, hd.scratch, list(src.encode("ascii")))
     hd.rs_push(handle)
     hd.call("parser_eval", max_steps=15_000_000)
     assert scr(hd, 0, 14) == 0x19       # 'Y' — task ran during the GETC wait
@@ -192,7 +192,7 @@ def test_only_focused_task_reads_keyboard(hd):
     src = ('SPAWN("K = GETC()\\nCURSOR(0,15)\\nPRINT K")\n'
            'A = GETC()\nB = GETC()\nC = GETC()\n'
            'CURSOR(0,16)\nPRINT A')
-    handle = place_str(hd, 0x8C00, list(src.encode("ascii")))
+    handle = place_str(hd, hd.scratch, list(src.encode("ascii")))
     hd.rs_push(handle)
     hd.call("parser_eval", max_steps=20_000_000)
     # Main (focused) got 'A'; the task never read (row 15 still blank).
@@ -207,7 +207,7 @@ def test_focus_cycle_hands_keyboard_to_task(h):
     from test_str import place_str
     _stub_getin_queue(h, bytes([ord("Z"), 0, 0]))
     src = 'SPAWN("K = GETC()\\nCURSOR(0,17)\\nPRINT K")\nYIELD()'
-    handle = place_str(h, 0x8C00, list(src.encode("ascii")))
+    handle = place_str(h, h.scratch, list(src.encode("ascii")))
     h.rs_push(handle)
     # Simulate a C= tap: hand focus to task 1 before running.
     h.mpu.memory[h.sym["TASK_FOCUS"]] = 1
@@ -225,11 +225,10 @@ def test_line_editor_state_is_per_task(h):
     LEN = h.sym["repl_line_len"]
     ANCHOR = h.sym["repl_line_anchor_row"]
     BASE = h.sym["repl_base_col"]
-    # Both tasks default to fullscreen (wm_cur_h == 0) so ts_load_target_zp's
+    # Task 1 needs a task block (SPAWN carves it); park it on a YIELD. Both
+    # tasks are fullscreen (wm_cur_h == 0) so ts_load_target_zp's
     # wm_reactivate takes the safe no-list path.
-    for slot in range(2):
-        h.mpu.memory[h.sym["t_wmcur_lo"] + slot] = 0
-        h.mpu.memory[h.sym["t_wmcur_hi"] + slot] = 0
+    run(h, 'SPAWN("YIELD()")\nYIELD()')
 
     # Task 0 is mid-edit on "MAIN" at anchor row 5, base col 1.
     h.mpu.memory[ts := h.sym["ts_cur"]] = 0
@@ -307,7 +306,7 @@ def _run_through_panics(h, src, max_steps=20_000_000):
     Needs the `hd` fixture — error_handler closes disk channels through the
     KERNAL mock."""
     from test_str import place_str
-    handle = place_str(h, 0x8C00, list(src.encode("ascii")))
+    handle = place_str(h, h.scratch, list(src.encode("ascii")))
     h.rs_push(handle)
     sentinel = 0xFFFE
     h.mpu.memory[0x0100 + h.mpu.sp] = (sentinel >> 8) & 0xFF
@@ -395,11 +394,16 @@ def test_switch_sets_sp_before_restoring_stack_image(h):
     written. Spawn a task, then single-step through the first switch and
     check S at every store into page 1."""
     from test_str import place_str
-    handle = place_str(h, 0x8C00, list(b'SPAWN("YIELD()")'))
+    handle = place_str(h, h.scratch, list(b'SPAWN("YIELD()")'))
     h.rs_push(handle)
     h.call("parser_eval", max_steps=5_000_000)
-    store_sw = h.sym["_tsw_ld_ld"] + 3            # the `sta $0100,y` after the lda
-    store_ex = h.sym["_tex_ld"] + 3
+    def _sta_after(label):                        # the `sta $0100,y` after the lda
+        pc = h.sym[label]
+        while bytes(h.mpu.memory[pc:pc + 3]) != b"\x99\x00\x01":
+            pc += 1
+        return pc
+    store_sw = _sta_after("_tsw_ld_ld")
+    store_ex = _sta_after("_tex_ld")
     hwsp = h.sym["t_hwsp"]
     sentinel = 0xFFFE
     h.mpu.memory[0x0100 + h.mpu.sp] = (sentinel >> 8) & 0xFF
@@ -433,7 +437,7 @@ def test_shell_retry_guard_is_per_task(hd):
     guard = hd.sym["t_shell_retry"]
     hd.mpu.memory[guard + 0] = 1                       # task 0: restart pending
     src = 'SPAWN("K = GETC()")\nYIELD()'          # task 1 enters GETC (unfocused → yields)
-    handle = place_str(hd, 0x8C00, list(src.encode("ascii")))
+    handle = place_str(hd, hd.scratch, list(src.encode("ascii")))
     hd.rs_push(handle)
     hd.call("parser_eval", max_steps=10_000_000)
     assert hd.mpu.memory[guard + 0] == 1               # untouched by task 1
@@ -502,8 +506,8 @@ def test_big_heap_does_not_clobber_task_state(h):
     """The task save area (hwbuf/zpsave/FS/RS of tasks 1-3) used to sit at
     $C000, inside the bump-allocated heap: once ~10 KB of data were live, the
     spawned task's saved context was overwritten and the next switch ran on
-    garbage (ERR_TYPE panic, task never finished). It now lives below
-    HEAP_DATA_START, so the heap may fill all the way up."""
+    garbage (ERR_TYPE panic, task never finished). It now lives in a task
+    block carved from the handle end, so the heap may fill all the way up."""
     from conftest import NEXT_DATA_ZP
     src = ('SPAWN("I = 0\\nWHILE I < 3:\\n  I = I + 1\\n  YIELD()\\n'
            'CURSOR(0,5)\\nPRINT \\"OK\\"")\n'
@@ -514,3 +518,102 @@ def test_big_heap_does_not_clobber_task_state(h):
     assert h.read_word(NEXT_DATA_ZP) > 0xC000          # data really crossed $C000
     assert (scr(h, 0, 5), scr(h, 1, 5)) == (0x0F, 0x0B)  # "OK" as screen codes
     assert h.mpu.memory[h.sym["t_state"] + 1] == 0     # task 1 ran to completion
+
+
+# --- task blocks: carve, free list, GC retry, GC invisibility -----------------
+
+TASK_BLOCK_SIZE = 0x9A0          # defs.asm (runtime block)
+TASK0_BLOCK_SIZE = 0xDA0
+TB_ZPSAVE = 0x100
+
+
+def _blk(h, slot):
+    return h.mpu.memory[h.sym["t_blk_lo"] + slot] | (h.mpu.memory[h.sym["t_blk_hi"] + slot] << 8)
+
+
+def test_spawn_carves_block_from_handle_end(h):
+    from conftest import NEXT_HANDLE_ZP
+    run(h, 'SPAWN("CURSOR(0,2)\\nPRINT \\"T\\"\\nYIELD()")\nYIELD()')
+    blk = _blk(h, 1)
+    # Directly under task 0's block (the only thing carved before it)...
+    assert blk + TASK_BLOCK_SIZE <= h.handle_top
+    assert blk >= h.handle_top - TASK_BLOCK_SIZE - 8 * 4       # a few handles may precede it
+    # ...and every handle allocated since sits below it.
+    assert h.read_word(NEXT_HANDLE_ZP) <= blk
+    assert scr(h, 0, 2) == 0x14                                 # the task ran on it
+
+
+def test_exited_task_block_goes_to_free_list_and_is_reused(h):
+    from conftest import NEXT_HANDLE_ZP
+    run(h, 'SPAWN("CURSOR(0,2)\\nPRINT \\"X\\"")\nYIELD()')
+    blk = _blk(h, 1)
+    assert h.mpu.memory[h.sym["t_state"] + 1] == 0               # exited
+    assert h.read_word(h.sym["tb_free"]) == blk                 # recycled
+    nh = h.read_word(NEXT_HANDLE_ZP)
+    run(h, 'SPAWN("CURSOR(0,3)\\nPRINT \\"Y\\"\\nYIELD()")\nYIELD()')
+    assert _blk(h, 1) == blk                                    # same block again
+    assert h.read_word(h.sym["tb_free"]) == 0
+    assert h.read_word(NEXT_HANDLE_ZP) > nh - TASK_BLOCK_SIZE   # no second carve (just handles)
+    assert scr(h, 0, 3) == 0x19
+
+
+def test_spawn_gc_retry_frees_room_for_the_block(h):
+    """Gap too small for a block while garbage is live: SPAWN collects once
+    and carves."""
+    from conftest import NEXT_HANDLE_ZP, NEXT_DATA_ZP
+    gap = h.read_word(NEXT_HANDLE_ZP) - h.read_word(NEXT_DATA_ZP)
+    n = gap - TASK_BLOCK_SIZE + 200                              # leaves < one block
+    run(h, f'J = "x" * {n}\nJ = 0\nSPAWN("CURSOR(0,4)\\nPRINT \\"G\\"")\nYIELD()',
+        max_steps=30_000_000)
+    assert scr(h, 0, 4) == 0x07                                  # 'G'
+
+
+def test_spawn_panics_oom_when_no_block_fits(h):
+    """Same gap, but the filler stays rooted and no block is on the free
+    list: SPAWN panics ERR_OOM (after its one GC retry)."""
+    from conftest import NEXT_HANDLE_ZP, NEXT_DATA_ZP, ERROR_CODE_ZP
+    from test_str import place_str
+    gap = h.read_word(NEXT_HANDLE_ZP) - h.read_word(NEXT_DATA_ZP)
+    src = f'K = "y" * {gap - TASK_BLOCK_SIZE + 200}\nSPAWN("YIELD()")'
+    handle = place_str(h, h.scratch, list(src.encode("ascii")))
+    h.rs_push(handle)
+    h.call("parser_eval", max_steps=30_000_000, expect_panic=True)
+    assert h.mpu.memory[ERROR_CODE_ZP] == 0x01                    # ERR_OOM
+
+
+def test_suspended_task_rs_roots_are_marked_from_its_block(h):
+    """A parked task's RS (saved RSP in its block) is a GC root set: a list
+    only the task references must survive a full collection run by main."""
+    from conftest import FREE_HEAD_ZP
+    run(h, 'SPAWN("T = [1, 2, 3]\\nYIELD()\\nCURSOR(0,5)\\nPRINT STR(T[2])")\nYIELD()')
+    # The task's scope dict is rooted at its RS bottom; find T through it.
+    blk = _blk(h, 1)
+    saved_rsp = h.read_word(blk + TB_ZPSAVE + 2)
+    assert blk < saved_rsp <= blk + TASK_BLOCK_SIZE
+    h.call("gc_collect", max_steps=2_000_000)
+    # Nothing of the task's got swept: resume it and it prints T[2].
+    run(h, 'YIELD()')
+    assert scr(h, 0, 5) == 0x33                                  # '3'
+
+
+def test_compaction_does_not_touch_task_blocks(h):
+    from conftest import NEXT_DATA_ZP
+    run(h, 'J = "x" * 500\nSPAWN("A = 1\\nYIELD()\\nCURSOR(0,6)\\nPRINT \\"C\\"")\nJ = 0\nYIELD()')
+    blk = _blk(h, 1)
+    image = bytes(h.mpu.memory[blk:blk + TASK_BLOCK_SIZE])
+    h.call("gc_collect", max_steps=2_000_000)                    # compacts over J's bytes
+    assert bytes(h.mpu.memory[blk:blk + TASK_BLOCK_SIZE]) == image
+    assert h.read_word(NEXT_DATA_ZP) < blk
+    run(h, 'YIELD()')
+    assert scr(h, 0, 6) == 0x03
+
+
+def test_task0_block_sits_under_the_gfx_ceiling(h):
+    from conftest import NEXT_HANDLE_ZP
+    h.mpu.memory[h.sym["GFX_CONFIG"]] = 1
+    h.call("_heap_apply")
+    h.call("alloc_init")
+    h.call("task_boot0")
+    assert _blk(h, 0) == 0xDC00 - TASK0_BLOCK_SIZE
+    assert h.read_word(NEXT_HANDLE_ZP) == 0xDC00 - TASK0_BLOCK_SIZE
+    assert h.read_word(4) == 0xDC00                              # RSP = block end

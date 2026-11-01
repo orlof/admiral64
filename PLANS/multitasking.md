@@ -718,3 +718,41 @@ kysymykseksi mitatulla luvulla; muut vaiheet toteutetaan silti.
   GFX-konfiguraatiossa, task-lohkon todellinen koko.
 - Päivitä luvun 8.6 taulukko toteutuneilla luvuilla ja luvun 10 avoimet
   kysymykset.
+
+### Toteutuma (kirjataan vaihe kerrallaan)
+
+Lähtötila a390c7e: PRG 33 760 t, yläraja $8BDF; `MEM()` bootissa text
+23 432 / GFX 14 224 (heap $A470..$FFF8 / $DC00).
+
+**Vaihe 1 — task-lohkot ja liukuva HEAP_BASE.** PRG 34 021 t (+261),
+yläraja $8CE4. `MEM()` bootissa text **25 944** (+2 512), GFX **16 736**
+(+2 512). Poikkeamat suunnitelmasta:
+
+- *Kuvat ensin, pinot perässä.* Lohkon layout on `+$000` HW-kuva, `+$100`
+  ZP-tiedosto, `+$140` sisennys, `+$154` rivieditori, `+$19C` ikkuna,
+  `+$1A0` FS ja sen päällä RS (1.3:n taulukossa pinot olivat ensin). Näin
+  kuvien offsetit ovat samat task 0:n ja ajonaikaisten lohkojen välillä ja
+  vain pinojen koot eroavat (`_tb_end`-taulu, 4 alkiota).
+- *Pinokoot mitattu, ei 512+512.* Koko testisarja ajettiin FS/RS-
+  profiililla (`ADMIRAL_FS_PROFILE=1`): `examples/asm.admiral` käyttää
+  FS:ää **1 452 t** (sisäkkäiset V4'-kehykset + 30 t lexer-snapshot per
+  silmukkataso), rekursiotestit ~1 KB; RS enintään 256 t; HW-pinon kuva
+  125 t. Vanhassa kartassa 1 KB:n FS ylivuoti huomaamatta tyhjään rakoon
+  `$8BDF..$9000`; lohkomallissa ylivuoto osuisi kuviin ja handle-tauluun.
+  Siksi task 0: FS 2 KB + RS 1 KB (`TASK0_BLOCK_SIZE` = $DA0 = 3 488 t),
+  ajonaikainen: FS 1,5 KB + RS 512 (`TASK_BLOCK_SIZE` = $9A0 = 2 464 t).
+  Avoimet kysymykset 6–7 ratkaistu tällä mittauksella.
+- *FS-ylivuotovahti.* `preamble` vertaa FP:tä `fs_floor`-staticiin
+  (= lohko + `TB_STACKS`, päivitetään `task_boot0`/`ts_load_target_zp`) ja
+  panikoi uudella koodilla `ERR_STACK` ($0A). ~25 t, 9 sykliä/kutsu.
+- *Koodibudjetti* +261 t arvion +100..150 sijaan: derefit (`_tb_ptr`,
+  `_tb_end`, 9 käyttökohtaa), carve + vapaalista, vahti, `task_get_wmcur`.
+  Hyöty heapissa +2,5 KB arvion +3,7 KB sijaan, koska task 0:n lohko on
+  3,5 KB (mitattu tarve) eikä 2,5 KB.
+- *Testiharness.* Kiinteät scratch-osoitteet (`0x8C00`, `0x9400`, …, 447
+  kohtaa) muutettiin `h.scratch + off`-muotoon; `conftest._boot` ajaa
+  saman järjestyksen kuin `admiral.asm` ja kiinnittää `HEAP_BASE`n
+  scratch-ikkunan ($1100) yläpuolelle. GETIN-stub ($FFE4) osuu task 0:n
+  lohkoon, joten `_stub_getin_queue` carvaa lohkon uudelleen $C000:n alle.
+  `hfp` pitää heapin $C000..$E000:ssa; task 0:n lohko istuu KERNAL-kuvan
+  yläpäässä ($F258..$FFF8), jota FP-rutiinit eivät käytä.

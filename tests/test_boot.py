@@ -18,7 +18,7 @@ def _expected_screen_codes(text: str) -> list[int]:
 
 
 def test_boot_prints_banner(h):
-    # The `h` fixture already ran rs_init / fs_init / alloc_init. Boot is
+    # The `h` fixture already ran the boot memory setup (_boot). Boot is
     # end-to-end so it will redo those (harmless) plus run screen_init and
     # print the banner. We direct-call boot and stop when PC reaches
     # boot_hang — which the harness detects as a no-progress loop via its

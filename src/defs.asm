@@ -185,6 +185,7 @@
 .const ERR_DISK     = $07  // 1541/IEC error — DOS error channel reported a non-zero code
 .const ERR_BREAK    = $08  // User pressed Run/Stop — interpreter aborted at a parser_stmt boundary
 .const ERR_TASK     = $09  // SPAWN: no free task slot
+.const ERR_STACK    = $0A  // Frame stack overflow — FP ran below the task block's FS floor (preamble guard)
 
 // --- Multitasking ------------------------------------------------------------
 // Preemption time slice in jiffy-IRQ ticks (~60 Hz): the IRQ requests a
@@ -369,26 +370,45 @@
 .const DICT_KEY   = 0
 .const DICT_VAL   = 1
 
-// --- Task save area ----------------------------------------------------------
-// Tasks 1..3's FS/RS plus every task's switch images (HW stack, ZP file,
-// lexer indent state, line editor) — see task.asm for the inner layout. It
-// sits directly below the heap: the bump allocator has no notion of holes,
-// so a fixed block anywhere inside the heap would be overrun as soon as
-// data grew past it (that is exactly what happened at $C000).
-.const TASK_AREA_START   = $9800
-.const TASK_AREA_SIZE    = $0C70
+// --- Task blocks -------------------------------------------------------------
+// Every task owns one block carved from the handle end of the heap
+// (NEXT_HANDLE -= size): the compactor never touches anything above
+// NEXT_HANDLE, so a block is invisible to GC and needs no handle. Task 0's
+// block is carved once at boot (task_boot0); runtime blocks are carved by
+// SPAWN and recycled through a free list (link in the block's first two
+// bytes) by task_exit. Switch images come first so their offsets are the
+// same for every block; the two stacks follow and only their sizes differ
+// between task 0 and the runtime blocks. See PLANS/multitasking.md §1.
+.const TB_HWBUF    = $000   // 256: HW-stack image (index = stack address lo)
+.const TB_ZPSAVE   = $100   // 64 (53 used): ZP register file $02-$1F, $31-$47
+.const TB_INDENT   = $140   // 20 (17 used): lexer indent_stack + indent_depth
+.const TB_LEDIT    = $154   // 72: repl_line_buf (64) + 7 editor scalars
+.const TB_WMCUR    = $19C   // 2: saved current-window handle (wm_cur_h)
+.const TB_STACKS   = $1A0   // FS (grows down to here) then RS
+// Stack sizes, from measured use (PLANS/multitasking.md §11, 2026-11-01):
+// the in-language assembler (examples/asm.admiral) needs ~1.45 KB of FS
+// (nested V4' frames + 30-byte lexer snapshots per loop level) and 256 B of
+// RS; the HW-stack image peaks at ~125 B. The preamble guards the FS floor
+// (ERR_STACK) so an overflow can no longer run into the switch images and
+// the handle table below the block.
+.const TB_FS_SIZE  = $600   // runtime task FS (1.5 KB)
+.const TB_RS_SIZE  = $200   // runtime task RS (256 handles)
+.const TASK_BLOCK_SIZE  = TB_STACKS + TB_FS_SIZE + TB_RS_SIZE       // $9A0
+.const TASK0_FS_SIZE = $800 // task 0 (shell): 2 KB
+.const TASK0_RS_SIZE = $400 // 1 KB (512 handles)
+.const TASK0_BLOCK_SIZE = TB_STACKS + TASK0_FS_SIZE + TASK0_RS_SIZE // $DA0
 
 // --- Heap region layout (bump allocator) -------------------------------------
 // With MEM_NORMAL ($34) the entire upper RAM is ours: $A000-$BFFF (under
 // BASIC ROM), $C000-$CFFF (always-RAM gap), $D000-$DFFF (under I/O), and
 // $E000-$FFF8 (under KERNAL ROM, minus the IRQ/NMI/RESET vectors at the top).
-// Data grows UP from HEAP_DATA_START (right after task 0's FS/RS at
-// $9000-$97FF and the task area); handles grow DOWN from $FFF8 — one byte
-// below the NMI vector at $FFFA. Net usable heap: ~23 KB.
-// alloc_init and gc_compact read the data base from the HEAP_BASE static
-// (admiral.asm, set by _heap_apply) so the test harness can relocate it;
-// HEAP_DATA_START is the value it takes on real hardware.
-.const HEAP_DATA_START   = TASK_AREA_START + TASK_AREA_SIZE   // = $A470
+// Data grows UP from HEAP_BASE — the first page boundary above the kernel
+// (`kernel_end`, admiral.asm; _heap_apply computes it, so every byte saved
+// in the kernel is heap in the next build). Handles grow DOWN from $FFF8 —
+// one byte below the NMI vector at $FFFA — with the task blocks (above)
+// carved from the same end. Net usable heap: ~27 KB in the text config.
+// alloc_init and gc_compact read the data base from the HEAP_BASE static so
+// the test harness can relocate it.
 .const HEAP_HANDLE_START = $FFF8   // text-config handle ceiling: grows DOWN
                                    // from here (just below the IRQ/NMI/RESET
                                    // vectors at $FFFA-$FFFF — RAM with $01=$34)

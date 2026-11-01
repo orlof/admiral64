@@ -34,8 +34,10 @@ def _read_int(h, handle: int) -> int:
     return int.from_bytes(payload, "little", signed=True)
 
 
-def _stage_span(h, text: str, addr: int = 0x8C00) -> int:
-    """Place raw byte span at addr, set W0 = addr. Returns length."""
+def _stage_span(h, text: str, addr: int | None = None) -> int:
+    """Place raw byte span at addr (default: scratch), set W0 = addr. Returns length."""
+    if addr is None:
+        addr = h.scratch
     payload = list(text.encode("ascii"))
     for i, b in enumerate(payload):
         h.mpu.memory[addr + i] = b

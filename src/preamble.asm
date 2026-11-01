@@ -183,6 +183,18 @@ preamble:
     lda FSP+1
     sta FP+1
 
+    // FS overflow guard: the frame must not run below this task's FS floor
+    // (fs_floor, task.asm — the switch images and the handle table sit
+    // under it). error_handler resets the HW stack, so the five bytes
+    // pushed above need no cleanup.
+    cmp fs_floor+1
+    bcc _pre_overflow
+    bne !+
+    lda FP
+    cmp fs_floor
+    bcc _pre_overflow
+!:
+
     // Save W0..W3, B0..B7 (16 bytes at $0010..$001F) into (FP, 0..15).
     ldy #15
 !loop:
@@ -221,6 +233,8 @@ preamble:
 
     pla                       // restore A
     rts
+_pre_overflow:
+    jmp panic_stack
 
 // -----------------------------------------------------------------------------
 // _preamble_call — back end for the `preamble_call(MIN, MAX)` macro.

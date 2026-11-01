@@ -30,10 +30,6 @@ def test_load_returns_type_str_with_source(hd, tmp_path):
     packed = _packed_bytes(tmp_path)
     expected = SOURCE.read_bytes().replace(b"\n", b"\r")
 
-    # hd doesn't set NEXT_HANDLE the way the plain `h` fixture does; deserialize
-    # allocs into the heap so we need a sane handle-table base.
-    hd.write_word(0x20, 0xA000)
-
     hd.kernal_mock.files[b"NEURON"] = packed
 
     _stage_name(hd, b"NEURON")
