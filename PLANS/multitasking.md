@@ -80,24 +80,37 @@ näkymätön.
 
 ### 1.2 Task 0: iso lohko bootissa, muut pienempinä ajon aikana
 
-Kyllä — task 0:n lohko carvataan kerran bootissa eikä sitä koskaan
-vapauteta, joten sen koon ei tarvitse olla sama kuin ajonaikaisten
-lohkojen (vapaalistalla on vain ajonaikaisia lohkoja). Kaksi tapaa:
+Task 0:n lohko carvataan **samasta päästä kuin kaikki muut** — se on vain
+ensimmäinen carve, tehty bootissa ennen ensimmäistä V4'-kutsua. Sitä ei
+koskaan vapauteta, joten sen koon ei tarvitse olla sama kuin
+ajonaikaisten lohkojen (vapaalistalla on vain ajonaikaisia lohkoja):
+task 0 saa FS 1 KB + RS 1 KB, ajonaikaiset 512+512.
 
-- **(A) Pohjasta, kuten nyt (suositus).** Task 0:n lohko = `$9000..` :
-  FS $9000-$93FF (1 KB), RS $9400-$97FF (1 KB), sitten task 0:n
-  vaihtokuvat (~400 t) → `HEAP_DATA_START` ≈ $9A00 (sivutasattu).
-  `FS_END`/`RS_END` eivät muutu, testimuutokset rajautuvat
-  `HEAP_DATA_START`-vakioon ja task-testeihin. Heap kasvaa ~2,7 KB
-  nykyisestä, ja `HEAP_BASE` on jo muuttuja, joten task 0:n pinokoko on
-  myöhemmin boot-päätös (512+512 → vielä +1 KB).
-- **(B) Huipusta, kuten muut.** Käsitteellisesti yhtenäinen (task 0 on
-  "vain ensimmäinen carve"), mutta siirtää task 0:n pinot $FF..-alueelle
-  ja rikkoo joka testin, joka tuntee $9000-$97FF:n. Ei kannata.
+Boot-järjestys (admiral.asm): `_heap_apply` → `alloc_init` (leaf, ei
+pinoja) → task 0:n carve `NEXT_HANDLE -= TASK0_BLOCK_SIZE`, `t_blk[0]` =
+lohko, `FSP`/`FP`/`RSP` lohkon FS/RS-päistä (korvaa `rs_init`/`fs_init`)
+→ `task_init` → loput. Siitä eteenpäin task 0 kulkee samaa `t_blk +
+offset`-polkua kuin muut; erikoistapauksia ei ole.
+
+Seuraus: **`HEAP_BASE` = `kernel_end` sivulle ylöspäin pyöristettynä.**
+Kernelin ja heapin välissä ei ole enää mitään kiinteää — ei $9000-rajaa,
+ei task-aluetta — joten jokainen kernelistä säästetty tavu on heapia
+seuraavassa buildissa, ja $8000 on tavoite, ei kynnys. Nykyisellä
+kernelillä (`$8BDF` → `$8C00`) heap on `$8C00..$FFF8` miinus task 0:n
+lohko (~2,5 KB huipulla) eli **+3,7 KB** nykyiseen verrattuna; kernelin
+laihtuminen alle $8000:n tuo vielä +3 KB.
+
+GFX-konfiguraatiossa `HEAP_TOP` = $DC00 ja task 0:n lohko istuu sen
+alla; sama koodi.
+
+Hinta: testit, jotka tuntevat $9000/$9400/$9800:n tai
+`HEAP_DATA_START`in, lukevat jatkossa `FSP`/`RSP`/`HEAP_BASE`n bootin
+jälkeen ZP:stä/staticista. Mekaaninen muutos conftestiin, ja oikea
+suunta muutenkin: harness ei saa sisältää muistikarttaa.
 
 Ajonaikaisten taskien oletus 512+512 (nyt 256+256 ≈ 11 kehystä, liian
 matala funktiorekursioon). FS/RS-käyttö mitataan oikeilla ohjelmilla
-(mcdemo, neuron) ennen vakion lukitsemista.
+(mcdemo, neuron) ennen vakioiden lukitsemista.
 
 ### 1.3 Mitä per task säilötään
 
@@ -132,16 +145,17 @@ $48`), `WM_FLAGS`, `STOP_REQUESTED`, `TASK_FOCUS`, PIC-trampoliinien
 
 | Kohde | Muutos |
 |---|---|
-| `defs.asm` | `TASK_AREA_*` pois; `HEAP_DATA_START` ≈ $9A00; `TASK_BLOCK_SIZE` + offset-vakiot |
+| `defs.asm` / `stacks.asm` | `TASK_AREA_*`, `FS_*`/`RS_*`-vakiot ja `HEAP_DATA_START` pois; `TASK_BLOCK_SIZE`, `TASK0_BLOCK_SIZE` + offset-vakiot; `HEAP_BASE` = `kernel_end` pyöristettynä |
 | `task.asm` | osoitetaulut → `t_blk` + offsetit (~15 käyttökohtaa); `SPAWN`: vapaalista/carve/GC-retry; `task_exit`: vapaalistalinkitys; HW-vaihto `(zp),y` kolmessa kohdassa |
 | `gc.asm` | `task_gc_mark_all`: RS-alue lohkosta. Kompaktori **ei muutu** |
 | `repl.asm`/`error_handler` | pinojen reset nykyisen taskin `t_blk`-arvoista, ei `FS_END`-vakioista |
-| `admiral.asm` | boot: task 0:n vaihtokuvat $9800-$99xx; NMI-banner laskee FS/RS-käytön `t_blk[ts_cur]`:sta ($94/$98-literaalit pois) |
-| `tests/conftest.py` | `HEAP_DATA_START`; GFX-relokaatio $C000 pysyy; uudet testit: carve, vapaalistan uudelleenkäyttö, GC-retry SPAWNissa, suspendoidun taskin RS-juuret huipulla, kompaktointi ei koske lohkoja |
+| `admiral.asm` | boot-järjestys 1.2: alloc_init → task 0:n carve → pinot lohkosta; `.error`-vahti `FS_BEGIN`ille pois (kernel_end rajaa heapin, ei päinvastoin); NMI-banner laskee FS/RS-käytön `t_blk[ts_cur]`:sta ($94/$98-literaalit pois) |
+| `tests/conftest.py` | `HEAP_DATA_START`/`FS_END`/`RS_END`-vakiot pois, luetaan bootin jälkeen; GFX-relokaatio $C000 pysyy; uudet testit: carve, vapaalistan uudelleenkäyttö, GC-retry SPAWNissa, suspendoidun taskin RS-juuret huipulla, kompaktointi ei koske lohkoja |
 
 Koodibudjetti: derefit +~100 t, carve/vapaalista +~80 t, poistuvat
-taulut −~60 t → netto **+100..150 t** (headroom ~1,1 KB). Muisti:
-**heap +2,7 KB yksitaskikäytössä**, −1,4 KB per elävä task.
+taulut −~60 t, `rs_init`/`fs_init` pois → netto **+100..150 t**. Muisti:
+**heap +3,7 KB yksitaskikäytössä** (1.2), −1,4 KB per elävä task, ja
+jokainen tuleva kernel-säästö suoraan heapiin.
 Alla alkuperäinen kahden taskin vertailu taustaksi — puolitus (b) jää
 degeneroituneeksi erikoistapaukseksi eikä ole enää suositus.
 
@@ -334,11 +348,241 @@ shell-/ohjelmainstansseja omissa ikkunoissaan (`SPAWN` shellistä).
 3. HW-pinon syvyysvahti + mittaus oikeilla ohjelmilla.
 4. Task-tila, `task_switch`, ajastinlippu, GC:n kaksialuemark. *Tehty
    kiinteällä task-alueella (beb9744).*
-4b. Task-lohkot handle-päästä (luku 1.1-1.4): kiinteä alue pois,
-   `SPAWN`-carve + vapaalista, task 0:n kuvat $9800:aan, heap +2,7 KB.
+4b. Task-lohkot handle-päästä (luku 1.1-1.4): kiinteä alue ja $9000-
+   raja pois, task 0 carvataan bootissa huipusta, `SPAWN`-carve +
+   vapaalista, `HEAP_BASE` = `kernel_end`. Heap +3,7 KB.
+4c. SPAWN-argumentit, SEND/RECV, SLEEP (luku 9) — moniajo hyödylliseksi
+   ilman WM:ää.
+4d. Juurislotit + WM pluginiksi (luku 8); TST-nimitaulu ja NMI-banneri
+   pois kernelistä. Tavoite: yläraja alle $8000.
 5. kbd-yield + fokus + C=+TAB.
 
-## 8. Avoimet kysymykset
+## 8. WM pluginiksi ja kernelin juurislotit (2026-11-01)
+
+### 8.1 Miksi
+
+Kernelin koko mitattuna commit kerrallaan (PRG-tavuja, yläraja = $0801 +
+koko − 2):
+
+| Vaihe | PRG | Yläraja |
+|---|---|---|
+| ebecff5 (toukokuu, ennen plugineja) | 30 685 | $7FE3 |
+| e60c269 EDIT pluginiksi | 28 153 | $75FF |
+| 36d1319 WM milestone 3 | 31 411 | $82B1 |
+| d410ee6 moniajo valmis | 33 496 | $8AD7 |
+| a390c7e heap realloc (nykytila) | 33 760 | $8BDF |
+
+EDITin jälkeen on tullut 5,6 KB: WM +3 260 t, moniajo +1 660 t,
+plugin-ABI/PIC +600 t, EXEC/SHELL/editori +420 t, realloc +100 t.
+Alkuperäinen tavoite "kernel alle $8000" vaatii −3,2 KB. Moduulijako
+(symbolitaulusta): parser 5 733, builtins 5 260, **wm 3 252**, lexer 2 591,
+disk 1 677, array 1 636, float 1 113, task 1 028, repl 1 004, admiral 987,
+alloc 965, tst_builtins 870. Kuollutta koodia ei ole (yksi viittaamaton
+12 t label), makrot ovat jo JSR-muotoisia (rs_push 302 kohtaa à 3 t).
+WM on ainoa yksittäinen ominaisuus, jonka paino vastaa koko vajetta.
+Pienemmät säästöt (TST → litteä nimitaulu ~430 t, NMI-banneri ~300 t,
+RND/HEX ~200 t) ovat yhteensä noin 1 KB eivätkä riitä yksin.
+
+Kernelin jump table, PIC-runtime ja task-lohkot tekevät siirrosta
+mahdollisen: pluginin koodi on luettavaa ja liikuteltavaa, ja sen tila on
+heap-olioita (WINDOWS-lista, MAP-str, ikkunadictit), ei payloadin sisällä.
+
+### 8.2 Jako: mikä jää kerneliin
+
+Kernelin riippuvuudet wm.asm:ään ovat kapeat (mitattu grepillä):
+
+| Kernelin käyttäjä | Tarvitsee | Jää kerneliin |
+|---|---|---|
+| screen.asm write-through | kohdecache `wm_buf wm_w wm_h wm_x0 wm_y0 wm_idx`, `wm_map_base`, `WM_FLAGS` | kohdecache + `scr_row_offset`-polut (ovat jo screen.asm:ssä) |
+| screen_scroll_up | `wm_blit_window` → `wm_blit_one` (omistetut solut ruudulle) | `wm_blit_one` + `wm_find_idx_c` (~200 t) |
+| gc_compact | `wm_gc_rederef` (MAP- ja CURBUF-handlesta raakaosoittimet) | kyllä (~60 t), lukee juurislotit 0 ja 1 |
+| gc_mark | `wm_gc_mark_roots` | korvautuu juurislottien merkinnällä (8.3) |
+| task_switch | `wm_reactivate` (ikkunadict → kohdecache) | kyllä (~150 t), lukee dictin avaimet X Y W H BUF R C |
+| task_exit | `wm_task_release` (poista kuolevan taskin ikkuna WINDOWSista) | kyllä (~100 t), lukee slotin 2 |
+| SPAWN | `wm_root_h` oletusikkunaksi | lukee slotin 3 |
+| error_handler | `wm_panic_reset`, `wm_panic_reset_task` | kyllä (~60 t) |
+| systab | `wm_screen_lock/unlock` | kyllä (12 t) |
+| keyboard.asm | `wm_refresh` fokusvaihdon jälkeen | **ei** — SHELL pollaa (8.5) |
+
+Kerneliin jää siis "kohdekerros": noin 600–650 t. Pluginiin siirtyvät
+`wm_start wm_mkwin wm_border wm_interior wm_row40 wm_map_zero wm_refresh
+wm_color_pass wm_use wm_args_rederef wm_dget_*/wm_dset_*` sekä builtinit
+`WINDOW USE CLOSE AT REFRESH ATTR CUR` (7 TST-merkintää, ~100 t) — yhteensä
+noin 2 600 t. `WGET`/`WSET` ovat ruudun suoria peek/poke-operaatioita ja
+jäävät builtins.asm:ään.
+
+Käyttö: `WM = LOAD("WM")`, `WM.WINDOW(x,y,w,h,"T")`, `WM.USE(W)` jne.
+Plugin-instanssisääntö (luku 5) pätee: payload on tilaton, tila on
+juurisloteissa, joten jokainen task saa ladata oman kopion ja ne
+operoivat samaa ikkunajärjestelmää.
+
+### 8.3 Juurislotit
+
+Nykyisin `wm_gc_mark_roots` harmaa viisi kernelin staattista solua
+(`wm_windows wm_map_h wm_root_h wm_cur_h wm_curbuf_h`) osoitetaulun kautta:
+kernel tuntee WM:n tilan nimeltä. Pluginilla ei ole paikkaa taskeista
+riippumattomalle tilalle: FS-lokaalit (`SB`) elävät kutsun ajan, scope-
+muuttujat kuolevat taskin kanssa, ja `WM = NONE` shellissä vapauttaisi
+MAP:n, johon kernelin kohdekerros yhä osoittaa.
+
+Ratkaisu: kernelin staattinen taulu `KROOTS`, 8 handle-slottia (16 t).
+`gc_mark` vaihe 1 harmaa jokaisen nollasta poikkeavan slotin (sama silmukka
+kuin nyt, ilman osoiteindirektiota, ~20 t). Handle-rakenteet eivät liiku,
+joten slotit eivät tarvitse rederefiä; slotin nollaus riittää vapauttamaan
+olion seuraavassa sweepissä.
+
+Uudet jump table -slotit (append-only ABI):
+
+| Slotti | Sopimus |
+|---|---|
+| `SYS_ROOT_SET` | X = slotti, W0 = handle (0 tyhjentää) |
+| `SYS_ROOT_GET` | X = slotti → RV = handle |
+| `SYS_WM_ON` | tarkistaa slotit 0–3 ≠ 0, asettaa `WM_FLAGS` bit 0, kutsuu `task_set_others_root_window` |
+| `SYS_WM_REACTIVATE` | ikkunadict W0 → kohdecache (sama kuin task_switchin polku); pluginin `USE` kutsuu tätä |
+
+Slotti-indeksit ovat ABI-vakioita (`sys.inc`), koska kernelin koukut
+lukevat tietyt slotit:
+
+| # | Sisältö | Kernelin lukija |
+|---|---|---|
+| 0 | MAP (TYPE_STR 1000 t) | `wm_gc_rederef` → `wm_map_base`; write-through |
+| 1 | CURBUF (nykyisen ikkunan BUF) | `wm_gc_rederef` → `wm_buf` |
+| 2 | WINDOWS (TYPE_LIST, z-järjestys) | `wm_task_release`, `wm_blit_one` |
+| 3 | ROOT (TYPE_DICT) | SPAWN-oletusikkuna, panic-reset |
+| 4–7 | pluginien vapaita | — |
+
+Per-task `wm_cur_h` pysyy task-taulussa/-lohkossa (task_switch tarvitsee
+sen); se on transitiivisesti juurrutettu WINDOWS-listan kautta.
+
+### 8.4 Pluginin tarvitsemat kernel-palvelut
+
+WM-koodi kutsuu nyt suoraan `dict_get/dict_set/dict_alloc`,
+`list_alloc/list_append/list_get/list_del/list_len`, `alloc`,
+`scope_set` (ROOT-nimen sidonta), `screen_*`-primitiivejä ja
+`task_set_others_root_window`. Näistä puuttuvat jump tablesta
+dict- ja list-operaatiot sekä `alloc`/`scope_set`: noin 8 uutta slottia
+(3 t kukin). Väri-RAM ($D800) ja `$01`-vaihto `MEM_IO`:hon ovat pluginin
+omaa koodia kuten gfx-plugineissa.
+
+### 8.5 Fokusvaihdon refresh
+
+`kbd_getchar_spin` kutsuu `wm_refresh`iä, kun IRQ on asettanut
+`WM_REFRESH_PENDING`. Pluginissa tämä hoidetaan ilman callbackia: kernel
+jättää lipun, ja SHELL-silmukka (Admiral-koodia) tarkistaa sen `INPUT`in
+ympärillä ja kutsuu `WM.REFRESH()`. Lipun lukemiseen `SYS_WM_PENDING`
+(palauttaa ja nollaa) tai `PEEK` ABI-vakio-osoitteesta. Callback-slotti
+(kernel kutsuu TYPE_CODE-handlea) jää myöhemmäksi, jos tarvetta tulee.
+
+### 8.6 Arvio
+
+| | tavuja |
+|---|---|
+| wm.asm pois | −3 252 |
+| kohdekerros jää (reactivate, task_release, blit_one, find_idx_c, rederef, panic, lock) | +650 |
+| juurislotit + 4 SYS-slottia + 8 dict/list/alloc-slottia | +120 |
+| 7 TST-merkintää pois | −100 |
+| **netto** | **≈ −2 600** |
+
+Budjetti kokonaisuutena (PRG-tavuja; raja alle $8000 = 30 720):
+
+| | | yhteensä |
+|---|---|---|
+| nykytila a390c7e | | 33 760 |
+| task-lohkot (luku 1) | +150 | 33 910 |
+| SPAWN-argumentit + SEND/RECV + SLEEP (luku 9) | +180 | 34 090 |
+| WM pluginiksi | −2 600 | 31 490 |
+| TST → nimitaulu | −430 | 31 060 |
+| NMI-banneri pois | −300 | 30 760 |
+| RND/HEX laihdutus tai DIR/RM pluginiksi | −200..−300 | ≈ 30 500 |
+
+Kanavat (+180) tehdään kokonaisina kernel-builtineina — ne eivät ole
+oikea säästökohde — ja marginaali otetaan RND/HEX/DIR-rivistä. Koska
+`HEAP_BASE` seuraa `kernel_end`iä (1.2), muutaman kymmenen tavun heitto
+arviossa maksaa enintään sivun heapia, ei 3 KB:n hyppyä.
+
+Yhden näytön Admiral toimii ilman pluginia: boot on `WM_FLAGS = 0`
+(fullscreen-polku screen.asm:ssä), SPAWN antaa ikkunaksi 0, fokus ja
+INPUT-yield ovat kernelissä, kursori on taskikohtainen (SCREEN_ROW/COL
+ZP-tiedostossa).
+
+## 9. Taskien välinen viestintä: SPAWN-argumentit ja kanavat
+
+Ilman WM:ää moniajon hyöty riippuu siitä, saako taustatask tuloksensa
+jonnekin. Scopet ovat taskikohtaisia (luku 3), joten tarvitaan
+eksplisiittinen kanava. Mitään uutta tyyppiä ei tarvita.
+
+### 9.1 Jaettu olio = kanava: `SPAWN(F [, ENV])`
+
+Admiral-funktiot saavat argumenttinsa **nimettyinä** (`F(Q=Q)`;
+`_llp_str_call` sitoo kwargsit uuteen scopeen), eikä builtin-polku välitä
+kwargseja. Siksi SPAWNin toinen argumentti on **ENV-dict, josta tulee
+taskin ROOT_SCOPE** sellaisenaan: SPAWN tekee nyt `dict_alloc`in tyhjälle
+scopelle, ja jos `ENV` on annettu ja TYPE_DICT, se käytetään sen sijaan
+(~20 t). Vanhempi pitää viitteen samaan dictiin, joten jokainen sen
+arvo on jaettu — kanava on mikä tahansa mutable-olio dictissä:
+
+```
+Q = []
+SPAWN(WORKER, {"Q": Q})   # WORKER: Q.APPEND(TULOS)
+...
+WHILE LEN(Q) == 0: YIELD()
+R = Q.POP(0)
+```
+
+Tämä on luvun 3 "jakaminen eksplisiittisenä opt-in-kanavana" ilman
+uutta mekanismia. Statement-tason preemptio tekee `APPEND`ista ja
+`POP`ista atomisia toisiin taskeihin nähden: lukkoja ei tarvita, koska
+vaihto tapahtuu vain lauseiden välissä. Kirjataan kielen takuuksi
+(README). `FOR X IN Q` toisen taskin lisätessä on turvallinen: stmt_for
+iteroi 16-bit indeksillä ja lukee `O_LEN`in joka kierroksella.
+
+### 9.2 SEND / RECV builtinit
+
+Yllä oleva odotussilmukka toimii, mutta kuluttaa: jokainen YIELD on
+vaihto (~kiloaskel syklejä), ja odottava task saa aikaviipaleita
+turhaan. Kerneliin:
+
+- `SEND(Q, X)` = `Q.APPEND(X)`; pelkkä nimi, ~20 t.
+- `RECV(Q)` → jos `LEN(Q) > 0`, palauta `Q.POP(0)`; muuten merkitse
+  `t_wait_h[cur] = Q` ja `task_switch`. `ts_pick_next` ohittaa taskin,
+  jonka `t_wait_h` osoittaa tyhjään listaan (yksi `O_LEN`-luku handlen
+  kautta). Herätessä RECV jatkaa popilla. ~80 t.
+- Odottava task ei kuluta viipaleita; ilman lähettäjiä `ts_pick_next`
+  palaa fokustaskiin (shell). Jos kaikki odottavat, shell on aina
+  aktiivinen (INPUT-spin), joten deadlock ei pysäytä konetta.
+- `t_wait_h` on juuri: `task_gc_mark_all` merkitsee sen (lista on
+  käytännössä aina juurrutettu ENV-dictin kautta; silti merkitään).
+
+### 9.3 Mitä kanavat mahdollistavat
+
+- **Työntekijä**: shell lähettää töitä `JOBS`-kanavaan, worker vastaa
+  `DONE`-kanavaan; shell pysyy vastaavana.
+- **Tuloksen odotus / JOIN**: `SPAWN` palauttaa tuloskanavan (lista),
+  johon runko-paluuarvo lähetetään `task_exit`issä; `RECV(T)` = join.
+- **Ajastin**: `SLEEP(N)` jiffyinä samalla ohitusmekanismilla
+  (`t_wake_tick`, IRQ laskee) — tilarivitask ilman busy-YIELDia.
+- **Tapahtumat**: fokustaskin näppäimet voidaan ohjata kanavaan
+  (`GETC` → `SEND(KEYS, K)`), jolloin WM-plugin tai peli lukee
+  tapahtumia samalla RECV-rajapinnalla.
+- **Putket shellissä**: `A | B` = yhteinen lista A:n ja B:n välillä, kun
+  shell on Admiral-koodia.
+
+### 9.4 Rajat
+
+- Kanava on lista, joten muisti kasvaa jos vastaanottaja ei lue;
+  rajaamaton puskuri on tietoinen valinta (yksinkertaisuus).
+- Jaettu dict toimii yhtä lailla "jaettuna muistina"; mutaatiot ovat
+  lauseatomisia, mutta usean lauseen invariantit eivät (lue-muokkaa-
+  kirjoita yli kahden lauseen). Dokumentoidaan.
+- Iteraatio (`FOR X IN Q`) toisen taskin lisätessä: FOR pitää indeksiä,
+  ei osoitinta, joten se ei kaadu mutta voi nähdä uudet alkiot.
+
+Kustannus kernelissä: SPAWN ENV ~20 t + tuloskanava ~40 t, SEND/RECV +
+scheduler-ohitus ~100 t, SLEEP ~40 t ≈ 200 t. Tehdään ennen WM-pluginia: se tekee
+WM-vapaasta moniajosta hyödyllisen ja antaa WM-pluginille
+tapahtumakanavan.
+
+## 10. Avoimet kysymykset
 
 1. Scope: PÄÄTETTY 2026-09-02 — vain prosessi-scope (luvun 3 analyysi);
    jaettu read-through (`_`-linkki) mahdollinen yhteensopiva laajennus
@@ -350,11 +594,127 @@ shell-/ohjelmainstansseja omissa ikkunoissaan (`SPAWN` shellistä).
    jiffy-IRQ lipun asettajaksi vai tuleeko WM:n myötä jotain muuta?
 5. ~~Paniikki keskellä pluginia toisen taskin ollessa pinnattuna samassa
    payloadissa~~ — rauennut 2026-11-01: pinnausta ei ole (PIC-ABI).
-6. Task 0:n oletuspinokoko: 1024+1024 pohjassa $9000 pysyy (luku 1.2 A).
-   Pudotus 512+512:een (+1 KB heapia) päätetään FS/RS-käyttömittauksella
-   oikeista ohjelmista; `HEAP_BASE` on jo muuttuja, joten se on
-   boot-vakion muutos.
+6. Task 0:n pinokoko: 1024+1024 (`TASK0_BLOCK_SIZE`, luku 1.2). Pudotus
+   512+512:een (+1 KB heapia) päätetään FS/RS-käyttömittauksella oikeista
+   ohjelmista; yhden boot-vakion muutos.
 7. Ajonaikaisen task-lohkon pinokoko (oletus 512+512, luku 1.2) — sama
    mittaus; lohkon koko on vakio vapaalistan vuoksi.
 8. Siirto nykyisestä kiinteästä task-alueesta ($9800-$A46F, beb9744)
    lohkomalliin — toteutusjärjestyksen kohta 4b.
+9. Juurislottien määrä (8?) ja pluginien slottien varausprotokolla
+   (kiinteät numerot sys.inc:ssä vs. dynaaminen varaus) — luku 8.3.
+10. RECV useasta kanavasta (select) — tarvitaanko, vai riittää yksi
+   kanava per odottaja?
+
+## 11. Toteutusohje (runbook, 2026-11-01)
+
+Päätökset: RND ja HEX laihdutetaan semantiikkaa muuttamatta; **DIR/RM
+eivät siirry pluginiin**; kanavat (luku 9) tehdään kokonaisina
+kernel-builtineina. Kaikki vaiheet yhdessä ajossa, jokainen vaihe omaan
+committiin, `make test` vihreänä joka commitissa. Jos jokin arvio ei
+pidä, kirjataan poikkeama tähän tiedostoon ja jatketaan — ei pysähdytä
+kysymään. Jos vaihe 5 ei riitä alle $8000:n, se kirjataan avoimeksi
+kysymykseksi mitatulla luvulla; muut vaiheet toteutetaan silti.
+
+### Vaihe 1 — task-lohkot ja liukuva HEAP_BASE (luku 1)
+
+- `defs.asm`: `TASK_AREA_*`, `HEAP_DATA_START` pois; `TASK_BLOCK_SIZE`
+  ($5A0), `TASK0_BLOCK_SIZE` (FS 1 KB + RS 1 KB + kuvat), `TB_*`-offsetit
+  (1.3). `stacks.asm`: `FS_*`/`RS_*`-vakiot, `fs_init`, `rs_init` pois.
+- `admiral.asm`: boot-järjestys 1.2; `HEAP_BASE` = `kernel_end` sivulle
+  ylös (`_heap_apply` laskee; GFX-haara asettaa vain `HEAP_TOP`);
+  `FS_BEGIN`-`.error` pois; NMI-bannerin $94/$98-literaalit `t_blk`-
+  pohjaisiksi (poistuvat vaiheessa 5 joka tapauksessa).
+- `task.asm`: `t_blk_lo/hi`; kaikki `t_hwbuf/zpsave/fs_end/rs_end/indent/
+  ledit`-taulut → `t_blk + TB_*`; HW-pinon kopiointi `(zp),y`
+  (task_switch, task_exit, builtin_spawn); SPAWN: vapaalista → carve →
+  `gc_collect`-retry → `panic_oom`; task_exit linkittää vapaalistalle
+  kohteen latauksen jälkeen; `task_gc_mark_all` lukee RS-alueen lohkosta.
+- `repl.asm`/`error_handler`: pinojen reset `t_blk[ts_cur]`:sta.
+- Testit: `conftest.py` lukee `HEAP_BASE`, `FSP`, `RSP` bootin jälkeen
+  symboleista/ZP:stä; `HEAP_DATA_START`-vakio ja sitä käyttävät 11
+  testitiedostoa (test_alloc, test_dict, test_gc_compact, test_gc_sweep,
+  test_list, test_realloc, test_str, test_stacks, test_tuple,
+  test_val_cmp, test_task) siirtyvät fixturen antamiin arvoihin. Uudet
+  testit: carve, vapaalistan uudelleenkäyttö, GC-retry SPAWNissa,
+  suspendoidun taskin RS-juuret, kompaktointi ei koske lohkoja, task 0:n
+  lohko GFX-konfiguraatiossa ($DC00:n alla).
+- Hyväksyntä: `make test` vihreä; `MEM()` bootissa ≥ nykyinen + 3,5 KB;
+  `tests/test_task.py` 26 testiä vihreinä lohkomallilla.
+
+### Vaihe 2 — kanavat (luku 9)
+
+- `SPAWN(F [, ENV])` → palauttaa tuloskanavan (TYPE_LIST); `task_exit`
+  lähettää rungon paluuarvon siihen (`t_result_h` task-taulussa, juuri).
+- `SEND(Q, X)`, `RECV(Q)`, `SLEEP(N)`; `t_wait_h`/`t_wake_tick`
+  task-tauluun; `ts_pick_next` ohittaa odottavan/nukkuvan; IRQ laskee
+  `t_wake_tick`ejä. `kbd_getchar_spin` ei muutu.
+- TST: SEND, RECV, SLEEP lisätään `tools/build_tst.py`:hin.
+- Testit: tuottaja/kuluttaja kahdella taskilla, RECV tyhjästä ei kuluta
+  viipaletta (ts_pick_next ohittaa), JOIN tuloskanavalla, SLEEP herää
+  oikealla tickillä, ENV jaettu (vanhemman muutos näkyy lapsessa).
+- README: SPAWN/SEND/RECV/SLEEP + lauseatomisuuden takuu.
+
+### Vaihe 3 — TST → litteä nimitaulu
+
+- `tools/build_tst.py` tuottaa `tst_builtins.asm`:ään taulun
+  `[len][chars…][impl_lo][impl_hi]` nimen pituuden mukaan ryhmiteltynä
+  (ensin pituusvertailu, sitten tavut); `try_builtin_lookup`
+  (builtins.asm) kirjoitetaan sen päälle. Sopimus (W0 = nimen handle →
+  C=1 + impl-osoite / C=0) säilyy.
+- Hyväksyntä: koko ≤ 450 t (nyt 870 + walker); `make test` vihreä.
+
+### Vaihe 4 — RND ja HEX laihdutus
+
+- `builtin_rnd` (292 t): neljä haaraa (int/float × 1/2 arg) jakavat
+  nyt vähän; yhteinen "diff → rand → skaalaa → + start" -runko, jossa
+  start = 0 yhden argumentin tapauksessa. Tavoite ≤ 180 t. Semantiikka
+  ja testit (test_montecarlo, test_mc_bisect, test_parser) ennallaan.
+- `builtin_hex` (190 t): tavoite ≤ 120 t; "0x"/"-0x"-etuliite, nollien
+  trimmaus ja nibble-muunnos yhteen silmukkaan. Testit test_parser/
+  test_int_boundary ennallaan.
+
+### Vaihe 5 — juurislotit, jump tablen laajennus, WM pluginiksi (luku 8)
+
+- Jump table: 40/48 slottia käytössä, tarve ~12 → `SYS_TAB_END` =
+  `SYS_TAB + 3*64` ($08E0), kernel-koodi alkaa sen jälkeen. Append-only
+  säilyy (vanhat slotit eivät liiku). `systab.asm`:n `.for`-täyte ja
+  `.error` päivitetään; EXTENSIONS.md:n slottilista päivitetään.
+- Uudet slotit: `SYS_ROOT_SET/GET`, `SYS_WM_ON`, `SYS_WM_REACTIVATE`,
+  `SYS_WM_PENDING`, `SYS_DICT_GET/SET`, `SYS_DICT_ALLOC`,
+  `SYS_LIST_ALLOC/APPEND/GET/DEL/LEN`, `SYS_ALLOC`, `SYS_SCOPE_SET`.
+  Allokoivat merkitään GATE.
+- `KROOTS` (8 slottia) + `gc_mark`-silmukka; `wm_gc_mark_roots` pois;
+  kernelin koukut lukevat slotit 0–3 (8.3).
+- `plugins/wm.asm`: wm.asm:n plugin-osa (8.2) PIC-muotoon (pic.inc:
+  `lcall/ljmp/bra/lptr`, `scall` GATE-slotteihin, tila heapissa
+  juurisloteissa, väliaikaiset `SB`-lokaaleissa). Metodit `WINDOW USE
+  CLOSE AT REFRESH ATTR CUR` dictin jäseninä; `LOAD("WM")`.
+- Kerneliin jää `screen.asm`:n kohdekerros + `wm_reactivate`,
+  `wm_task_release`, `wm_blit_one`, `wm_find_idx_c`, `wm_gc_rederef`,
+  `wm_panic_reset(_task)`, `wm_screen_lock/unlock` (siirretään
+  screen.asm:ään tai pieneen `wmcore.asm`:ään; wm.asm poistuu).
+- `keyboard.asm`: `wm_refresh`-kutsu pois; lippu jää. `examples/
+  shell.admiral`: `WM.REFRESH()` kun `SYS_WM_PENDING` (PEEK tai builtin).
+- Esimerkit `help shwin ui wtest` → `WM = LOAD("WM")` + `WM.`-etuliite.
+  `ui` on OBJECT_EXAMPLES-kirjasto: `tools/pack_object.py` seedaa WM-
+  pluginin pack-ajan mock-levylle kuten gfx-pluginit. Makefile:
+  `plugins/wm.asm` kulkee olemassa olevaa `PLUGIN_BINS`-sääntöä.
+- Testit: `test_wm.py` (22), `test_ui.py`, `test_disk.py`:n WM-osat ja
+  `test_task.py`:n 8 WM-viittausta lataavat pluginin mock-levyltä kuten
+  `test_plugin_sort.py` (`hd.kernal_mock.files[b"WM"] = record`).
+  Juurislottitestit: slotin merkintä, nollaus vapauttaa, kompaktointi
+  rederef MAP/CURBUF sloteista.
+- NMI: banneri pois (`_nmi_save…_nmi_nib`, rivin 0 talletus, `_nmi_word_
+  at_x`), RESTORE-pause (NMI_PAUSED-odotus, PAUSE_BLOCKED-vartio) jää.
+  Testeissä ei ole NMI-riippuvuuksia (tarkistettu).
+- Hyväksyntä: `make prg` → `build/admiral.prg` koko ≤ 30 720 t
+  (yläraja < $8000); `make` (d64) onnistuu; `make test` vihreä; README,
+  EXTENSIONS.md ja CLAUDE.md:n muistikartta päivitetty.
+
+### Lopuksi
+
+- Mittaa ja kirjaa tähän: PRG-koko ja yläraja, `MEM()` bootissa text- ja
+  GFX-konfiguraatiossa, task-lohkon todellinen koko.
+- Päivitä luvun 8.6 taulukko toteutuneilla luvuilla ja luvun 10 avoimet
+  kysymykset.
