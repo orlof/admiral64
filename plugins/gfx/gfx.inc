@@ -1,0 +1,49 @@
+// -----------------------------------------------------------------------------
+// gfx.inc — shared constants for the graphics primitives in plugins/gfx/*.asm.
+//
+// Each file in this directory is one TYPE_CODE plugin: `lib_base: jsr
+// SYS_LENTER` followed by a single position-independent routine. They are
+// built by tools/build_plugin.py (three-base assembly, PIC verification) but
+// are NOT written to the disk image on their own: tools/pack_object.py seeds
+// them onto the pack-time disk so examples/{text,hires,mc}.admiral can
+// `LOAD("HIRES_PLOT")` etc. and SAVE the assembled dict as one file.
+//
+// CALL convention (the TYPE_CODE ABI, parser.asm _llp_code_call): after the
+// SYS_LENTER signature, W0 = this routine's own entry address. Args (up to 5)
+// arrive as handle addresses in W1, W2, W3, B0:B1, B2:B3 ($12..$1B). An inline
+// int's value bytes live AT the handle, so (W1),0 is the first arg's low byte;
+// a 16-bit x is (W1),0/1. Return: C clear -> W0 is a 16-bit int result; C set
+// -> W0 is a handle. These routines all end `clc / rts` (result ignored by
+// the Admiral-level wrappers). Routines may clobber W0..W3 / B0..B7 / A / X /
+// Y. They write plain RAM ($01=$34); only the SHOW routines bank I/O
+// ($01=$35) to touch VIC registers, and the TEXT routines bank in char ROM.
+//
+// Position-independence: only relative branches internally (bra() from
+// pic.inc for the unconditional ones); the DRAW routines reach their >127-byte
+// loop bodies through `jmp (DLOOP)` with DLOOP = W0 + (label - entry). All
+// other absolute addresses are FIXED targets (VIC regs, bitmap, matrix, row
+// table) — safe to relocate.
+//
+// Memory (graphics config, BITMAP(TRUE)): bitmap $E000-$FF3F, color matrix
+// $DC00-$DFE7, row table $FF40 (25 words: bitmap address of each char row,
+// $E000 + r*320), DRAW scratch $FF72-$FF7B.
+// -----------------------------------------------------------------------------
+#importonce
+#import "defs.asm"
+
+.const BITMAP = GFX_BITMAP_BASE     // $E000
+.const MATRIX = GFX_MATRIX_BASE     // $DC00
+.const YTBL   = GFX_YTBL            // $FF40
+
+// HIRES_DRAW / MC_DRAW scratch in the free $FF72+ gap (above the 50-byte row
+// table). 6 bytes for the args (read once at entry, then dead), 2 for the
+// Bresenham error term (live across the loop), 2 for the loop-relay vector.
+// Fixed cells are safe: preemption only switches tasks at parser_stmt
+// boundaries (task.asm), and these routines never yield, so one DRAW call
+// always runs to completion before any other task can touch them.
+.const ARG_X0   = $FF72       // word
+.const ARG_Y0   = $FF74       // byte
+.const ARG_X1   = $FF75       // word
+.const ARG_Y1   = $FF77       // byte
+.const DERR     = $FF78       // word, signed
+.const DLOOP    = $FF7A       // word — x/y-loop indirect-JMP target
