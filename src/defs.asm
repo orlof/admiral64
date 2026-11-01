@@ -194,6 +194,7 @@
 // (several thousand cycles), so switching on every tick would spend a large
 // share of the CPU switching when two tasks are busy.
 .const TASK_SLICE_TICKS = 6      // ~10 switches/s
+.const MAX_TASKS = 4             // task slots (0 = the REPL)
 
 // --- Handle struct -----------------------------------------------------------
 .const H_PTR         = 0   // 2 bytes — pointer to heap object (header + payload)

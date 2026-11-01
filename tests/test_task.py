@@ -617,3 +617,156 @@ def test_task0_block_sits_under_the_gfx_ceiling(h):
     assert _blk(h, 0) == 0xDC00 - TASK0_BLOCK_SIZE
     assert h.read_word(NEXT_HANDLE_ZP) == 0xDC00 - TASK0_BLOCK_SIZE
     assert h.read_word(4) == 0xDC00                              # RSP = block end
+
+
+# --- channels (PLANS/multitasking.md ch. 9): SPAWN ENV, SEND/RECV, SLEEP ----
+
+def _tbl(h, name, slot):
+    return h.mpu.memory[h.sym[name] + slot]
+
+
+def _wake(h, slot):
+    return _tbl(h, "t_wake_lo", slot) | (_tbl(h, "t_wake_hi", slot) << 8)
+
+
+def _panic_code(h, src):
+    from test_str import place_str
+    from conftest import ERROR_CODE_ZP
+    handle = place_str(h, h.scratch, list(src.encode("ascii")))
+    h.rs_push(handle)
+    h.call("parser_eval", expect_panic=True, max_steps=5_000_000)
+    return h.mpu.memory[ERROR_CODE_ZP]
+
+
+def test_spawn_env_dict_is_the_task_scope_and_stays_shared(h):
+    # ENV becomes ROOT_SCOPE as is: the task reads N from it and writes back.
+    src = ('E = <"N": 1>\n'
+           'SPAWN("N = N + 41", E)\n'
+           'YIELD()\n'
+           'E["N"]')
+    assert _eval(h, src) == 42
+
+
+def test_spawn_env_must_be_a_dict(h):
+    assert _panic_code(h, 'SPAWN("1", [1])') == 0x05        # ERR_TYPE
+
+
+def test_producer_consumer_over_a_shared_list(h):
+    src = ('Q = []\n'
+           'SPAWN("SEND(Q, 1)\\nSEND(Q, 2)", <"Q": Q>)\n'
+           'A = RECV(Q)\n'
+           'B = RECV(Q)\n'
+           'A * 10 + B')
+    assert _eval(h, src, max_steps=10_000_000) == 12
+
+
+def test_recv_blocks_until_another_task_sends(h):
+    # The worker blocks in RECV(Q) first (two YIELDs go by with it waiting),
+    # then main sends and joins on D.
+    src = ('Q = []\n'
+           'D = []\n'
+           'SPAWN("SEND(D, RECV(Q) * 2)", <"Q": Q, "D": D>)\n'
+           'YIELD()\n'
+           'YIELD()\n'
+           'SEND(Q, 21)\n'
+           'RECV(D)')
+    assert _eval(h, src, max_steps=10_000_000) == 42
+
+
+def test_recv_on_empty_list_marks_waiter_and_scheduler_skips_it(h):
+    # Worker waits on an empty Q; main's YIELDs must come straight back
+    # (ts_pick_next returns ts_cur) and the worker stays alive & marked.
+    src = ('Q = []\n'
+           'SPAWN("RECV(Q)", <"Q": Q>)\n'
+           'YIELD()\n'
+           'YIELD()\n'
+           '0')
+    _eval(h, src, max_steps=5_000_000)
+    assert _tbl(h, "t_state", 1) == 1
+    wait = _tbl(h, "t_wait_lo", 1) | (_tbl(h, "t_wait_hi", 1) << 8)
+    assert wait != 0
+    assert h.mpu.memory[wait + 6] == 0x25                     # H_TYPE = TYPE_LIST
+    h.call("ts_pick_next")
+    assert h.mpu.x == 0                                       # nobody runnable but main
+    # Now a non-empty list makes it runnable again.
+    obj = h.read_word(wait)
+    h.mpu.memory[obj] = 1                                     # O_LEN lo
+    h.call("ts_pick_next")
+    assert h.mpu.x == 1
+
+
+def test_recv_type_checks_its_channel(h):
+    assert _panic_code(h, 'RECV(5)') == 0x05
+    assert _panic_code(h, 'SEND("X", 1)') == 0x05
+
+
+def test_join_via_result_channel_return(h):
+    assert _eval(h, 'T = SPAWN("RETURN 7")\nRECV(T)', max_steps=5_000_000) == 7
+
+
+def test_join_via_result_channel_last_value(h):
+    assert _eval(h, 'T = SPAWN("3 + 4")\nRECV(T)', max_steps=5_000_000) == 7
+
+
+def test_result_channel_is_rooted_while_task_runs(h):
+    # The parent drops its reference; the task keeps running across a GC in
+    # main and must still append to a live list, not a freed handle.
+    src = ('SPAWN("YIELD()\\nRETURN 9")\n'
+           'YIELD()\n'
+           'S = "X" * 3000\n'
+           'MEM()\n'
+           'YIELD()\n'
+           'S = 0\n'
+           '1')
+    assert _eval(h, src, max_steps=10_000_000) == 1
+    assert _tbl(h, "t_state", 1) == 0                         # ran to completion
+
+
+def test_sleep_blocks_until_irq_counts_wake_to_zero(h):
+    src = ('SPAWN("SLEEP(3)\\nCURSOR(0,7)\\nPRINT \\"Z\\"")\n'
+           'YIELD()\n'
+           'YIELD()\n'
+           '0')
+    _eval(h, src, max_steps=5_000_000)
+    assert _wake(h, 1) == 3
+    assert scr(h, 0, 7) != 0x1A                               # still asleep
+    h.mpu.memory[h.sym["t_wake_lo"] + 1] = 0                  # as the IRQ would
+    assert _eval(h, 'YIELD()\n0', max_steps=5_000_000) == 0
+    assert scr(h, 0, 7) == 0x1A                               # 'Z'
+    assert _tbl(h, "t_state", 1) == 0
+
+
+def test_irq_counts_sleep_timers_down_16_bit(h):
+    _keys_row7(h, 0x00)
+    lo, hi = h.sym["t_wake_lo"], h.sym["t_wake_hi"]
+    h.mpu.memory[lo + 1] = 0x00; h.mpu.memory[hi + 1] = 0x01   # $0100
+    h.mpu.memory[lo + 2] = 0x01; h.mpu.memory[hi + 2] = 0x00   # 1
+    _irq(h)
+    assert (h.mpu.memory[lo + 1], h.mpu.memory[hi + 1]) == (0xFF, 0x00)
+    assert (h.mpu.memory[lo + 2], h.mpu.memory[hi + 2]) == (0, 0)
+    assert (h.mpu.memory[lo + 3], h.mpu.memory[hi + 3]) == (0, 0)   # 0 stays 0
+    _irq(h)
+    assert (h.mpu.memory[lo + 2], h.mpu.memory[hi + 2]) == (0, 0)
+
+
+def test_sleep_zero_just_yields(h):
+    src = ('SPAWN("CURSOR(0,8)\\nPRINT \\"S\\"")\n'
+           'SLEEP(0)\n'
+           '0')
+    _eval(h, src, max_steps=5_000_000)
+    assert scr(h, 0, 8) == 0x13
+
+
+def test_waiting_task_channel_is_a_gc_root(h):
+    # Task blocked in RECV on a list only it references (through its ENV);
+    # a GC in main must keep that list alive (t_wait is marked) so the
+    # later SEND through the same ENV still works.
+    src = ('E = <"Q": [], "D": []>\n'
+           'SPAWN("SEND(D, RECV(Q) + 1)", E)\n'
+           'YIELD()\n'
+           'S = "X" * 3000\n'
+           'MEM()\n'
+           'S = 0\n'
+           'SEND(E["Q"], 1)\n'
+           'RECV(E["D"])')
+    assert _eval(h, src, max_steps=10_000_000) == 2

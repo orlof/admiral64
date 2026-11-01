@@ -541,6 +541,21 @@ _irq_cbm_done:
     sta TASK_SWITCH_PENDING
 _irq_no_slice:
 
+    // SLEEP timers: 16-bit countdown per task; ts_pick_next treats a task
+    // with a non-zero t_wake as not runnable until this reaches 0.
+    ldx #MAX_TASKS-1
+_irq_wake:
+    lda t_wake_lo,x
+    bne _irq_wake_dec
+    lda t_wake_hi,x
+    beq _irq_wake_next
+    dec t_wake_hi,x
+_irq_wake_dec:
+    dec t_wake_lo,x
+_irq_wake_next:
+    dex
+    bpl _irq_wake
+
     jsr KERNAL_SCNKEY                 // populate $0277 buffer for kbd_getchar
 
     // F8 = "peek at the text REPL" toggle. KERNAL just decoded shift state and

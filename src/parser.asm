@@ -162,7 +162,9 @@ _pex_loop:
     beq _pex_done
 
     jsr parser_stmt
-    jmp _pex_loop
+    jsr ctrl_unwrap_rv              // RETURN ends the body; RV = its value
+    bcc _pex_loop
+    jmp postamble
 
 _pex_advance:
     jsr lexer_next
@@ -170,6 +172,46 @@ _pex_advance:
 
 _pex_done:
     jmp postamble
+
+// -----------------------------------------------------------------------------
+// ctrl_unwrap_rv — RV = a statement's result. Plain value → C=0, RV intact.
+// TYPE_CTRL return (O_LEN=2) → RV = the returned value, C=1. TYPE_CTRL
+// break/continue (O_LEN=0) outside any loop → ERR_LEX. Shared by function
+// bodies (_llp_str_call) and parser_exec (REPL turns, EXEC, task bodies —
+// so a task's RETURN reaches its result channel). Clobbers A,Y,W0,W2.
+// -----------------------------------------------------------------------------
+ctrl_unwrap_rv:
+    lda RV
+    sta W0
+    lda RV+1
+    sta W0+1
+    ldy #H_TYPE
+    lda (W0),y
+    cmp #TYPE_CTRL
+    beq !+
+    clc
+    rts
+!:
+    ldy #H_PTR
+    lda (W0),y
+    sta W2
+    iny
+    lda (W0),y
+    sta W2+1
+    ldy #O_LEN
+    lda (W2),y
+    cmp #2
+    beq !+
+    jmp panic_lex                   // stray break/continue
+!:
+    ldy #O_HEADER
+    lda (W2),y
+    sta RV
+    iny
+    lda (W2),y
+    sta RV+1
+    sec
+    rts
 
 // -----------------------------------------------------------------------------
 // parser_stmt — parse one statement. Pure trampoline: indexes the std_lo /
@@ -3018,44 +3060,8 @@ _llp_s_stmt_loop:
     beq _llp_s_done
 
     jsr parser_stmt                 // RV = stmt result
-
-    // If RV is TYPE_CTRL with payload (= return), extract value and exit.
-    lda RV
-    sta W0
-    lda RV+1
-    sta W0+1
-    ldy #H_TYPE
-    lda (W0),y
-    cmp #TYPE_CTRL
-    bne _llp_s_stmt_loop
-
-    // Determine kind via O_LEN: 0 = break/continue (panic — not in a loop);
-    // 2 = return (extract payload).
-    ldy #H_PTR
-    lda (W0),y
-    sta W2
-    iny
-    lda (W0),y
-    sta W2+1
-    ldy #O_LEN
-    lda (W2),y
-    cmp #2
-    beq _llp_s_extract_return
-    // Stray break/continue inside a function body — panic.
-    jmp panic_lex
-
-_llp_s_extract_return:
-    // Read the value handle from O_HEADER+0..1.
-    ldy #O_HEADER
-    lda (W2),y
-    sta W3
-    iny
-    lda (W2),y
-    sta W3+1
-    lda W3
-    sta RV
-    lda W3+1
-    sta RV+1
+    jsr ctrl_unwrap_rv              // RETURN → RV = value, C=1
+    bcc _llp_s_stmt_loop
     jmp _llp_s_done
 
 _llp_s_advance:

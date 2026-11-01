@@ -32,9 +32,33 @@ Admiral64 is a self-hosted environment that boots from a `.PRG` on disk and give
  - 32-bit signed integers (two's-complement, wraparound on overflow), 48-bit floats, lists, tuples, dicts, booleans, and `None`,
  - a mark-and-sweep garbage collector for the dynamic heap,
  - native 6510 extensions via `call()` — drop to machine code for inner loops (see [EXTENSIONS.md](EXTENSIONS.md)),
- - hi-res (320×200) and multicolor (160×200) bitmap graphics via a `BITMAP()` memory-mode switch plus on-disk drawing libraries (`hires`, `mc`, `text`) loaded as ready-to-use dicts.
+ - hi-res (320×200) and multicolor (160×200) bitmap graphics via a `BITMAP()` memory-mode switch plus on-disk drawing libraries (`hires`, `mc`, `text`) loaded as ready-to-use dicts,
+ - preemptive multitasking (up to four tasks) with `SPAWN()` and list-backed channels (`SEND` / `RECV` / `SLEEP`) — see below.
 
 Everything is written in 6510 assembly and assembles into one ~30 KB `admiral.prg`. There is no operating system underneath — Admiral *is* the operating system once it loads.
+
+<h6>Multitasking and channels</h6>
+
+`SPAWN(F)` starts the callable string `F` as a new task and returns at once. Up to four tasks run round-robin: the jiffy IRQ asks for a switch about ten times a second and the interpreter honours it at the next statement boundary, and a task blocked on the keyboard yields to the others. Each task has its own scope, stacks and cursor; the heap is shared.
+
+Scopes are isolated, so values are passed explicitly:
+
+ - `SPAWN(F, ENV)` — the dict `ENV` becomes the task's global scope as is. The parent keeps its reference, so everything in it is shared with the task.
+ - `SEND(Q, X)` — appends `X` to the list `Q`.
+ - `RECV(Q)` — removes and returns the first element of `Q`, blocking (without consuming time slices) while it is empty. RUN/STOP breaks a wait that nobody will ever satisfy.
+ - `SPAWN()` returns a result channel: the value of the task's last statement, or of its `RETURN`, is sent there when the body ends, so `RECV(T)` joins the task. A task that dies with an error sends nothing.
+ - `SLEEP(N)` — blocks for `N` jiffies (1/60 s) without consuming time slices.
+ - `YIELD()` — gives the rest of the current slice away.
+
+```
+Q = []
+D = []
+SPAWN("WHILE 1:\n  SEND(D, RECV(Q) * 2)", <"Q": Q, "D": D>)
+SEND(Q, 21)
+RECV(D)                    # 42
+```
+
+**Atomicity guarantee.** A task switch only happens between statements, never inside one, so every builtin and method call — `SEND`, `RECV`, `APPEND`, `POP`, a subscript assignment — is atomic with respect to other tasks. No locks exist and none are needed for a single statement; an invariant that spans several statements (read, modify, write) is not protected. `FOR X IN Q` while another task appends is safe: the loop re-reads the length every iteration and may see the new items. Channels are plain lists, so an unread channel grows without bound.
 
 <h6>Implementation Principles</h6>
 
@@ -68,4 +92,4 @@ This is a personal-fun project, not a polished product:
  - The interpreter is one-pass and could be a lot faster.
  - Integers are fixed 32-bit and wrap on overflow (no arbitrary precision); only division by zero traps.
  - Error reporting is minimal. You get a one-byte error code and a recovery to the prompt.
- - Bitmap graphics exist (hi-res + multicolor) but switching into them is a `BITMAP()` into a smaller-heap memory config, not a live mode flip. No sprites, no sound, no virtual memory, no multitasking. Just enough to play with the language.
+ - Bitmap graphics exist (hi-res + multicolor) but switching into them is a `BITMAP()` into a smaller-heap memory config, not a live mode flip. No sprites, no sound, no virtual memory. Just enough to play with the language.

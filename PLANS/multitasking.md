@@ -756,3 +756,39 @@ yläraja $8CE4. `MEM()` bootissa text **25 944** (+2 512), GFX **16 736**
   lohkoon, joten `_stub_getin_queue` carvaa lohkon uudelleen $C000:n alle.
   `hfp` pitää heapin $C000..$E000:ssa; task 0:n lohko istuu KERNAL-kuvan
   yläpäässä ($F258..$FFF8), jota FP-rutiinit eivät käytä.
+
+**Vaihe 2 — kanavat (luku 9).** PRG 34 554 t (+533), yläraja $8EF9.
+`MEM()` bootissa text **25 432** (−512), GFX **16 224** (−512).
+Toteutettu luvun 9 mukaan: `SPAWN(F [, ENV])` palauttaa tuloskanavan
+(TYPE_LIST, `t_res`), `task_bootstrap` lähettää rungon arvon siihen;
+`SEND`/`RECV`/`SLEEP`; `t_wait`/`t_wake` taskitaulussa; `ts_pick_next`
+ohittaa nukkuvan ja tyhjää listaa odottavan (`_ts_runnable`); IRQ laskee
+`t_wake`-sanoja; `task_gc_mark_all` merkitsee `t_wait`/`t_res`.
+Poikkeamat ja tarkennukset:
+
+- *Koodibudjetti* +533 t arvion ≈ 200 sijaan. Jakauma: SPAWN ENV +
+  tuloskanava ≈ 120, RECV ≈ 75 (tyyppitarkistus, STOP-katkaisu, pop(0)
+  = `list_get` + `list_del`), SLEEP ≈ 55, SEND ≈ 30, scheduler-ohitus ≈ 50,
+  GC-juuret ≈ 40, IRQ-laskuri ≈ 20, taulut ja alustus ≈ 30, TST +56
+  (kolme nimeä; poistuu vaiheessa 3), `ctrl_unwrap_rv` ≈ +30 netto.
+- *RETURN task-rungossa.* `parser_exec` ei purkanut TYPE_CTRL-paluuta
+  (REPL-rivillä `RETURN` jatkoi seuraavasta lauseesta), joten tuloskanava
+  olisi saanut sentinelin. Purku siirrettiin jaettuun `ctrl_unwrap_rv`-
+  rutiiniin (parser.asm), jota sekä `_llp_str_call` että `parser_exec`
+  käyttävät: `RETURN` päättää nyt myös EXEC-/REPL-/task-rungon ja antaa
+  arvonsa RV:hen; irrallinen BREAK/CONTINUE panikoi ERR_LEX kuten
+  funktiorungossa.
+- *RECV ja RUN/STOP.* RECV tyhjästä kanavasta ilman lähettäjää
+  pyörii `task_switch`-silmukassa (ei lausetta välissä), joten se tarkistaa
+  `STOP_REQUESTED`in joka kierroksella ja panikoi ERR_BREAK. Odotusmerkki
+  nollataan ennen jokaista tarkistusta, joten paniikki ei jätä taskia
+  "odottavaksi". Sama SLEEPissä (nollaa `t_wake`n ennen paniikkia).
+- *Paniikkiin kuollut task ei lähetä mitään* tuloskanavaan
+  (error_handler → task_exit ohittaa `task_bootstrap`in lähetyksen);
+  dokumentoitu READMEssä.
+- *SLEEP(N)* käyttää N:n alinta 16 bittiä (IRQ laskee 16-bittistä
+  sanaa taskia kohti); SLEEP(0) = YIELD.
+- `MAX_TASKS` siirtyi defs.asm:ään (IRQ-silmukka admiral.asm:ssä tarvitsee
+  sen).
+- README: uusi jakso "Multitasking and channels" lauseatomisuuden takuineen;
+  "no multitasking" poistettu Status-listasta.

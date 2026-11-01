@@ -33,7 +33,7 @@
 #import "preamble.asm"
 #import "handle.asm"
 
-.const MAX_TASKS = 4
+
 
 // ZP save block: two ranges, $02-$1F (30 B) then $31-$47 (23 B) = 53 B.
 .const ZPS_R1_LO = $02
@@ -59,6 +59,18 @@ t_blk_hi:    .fill MAX_TASKS, 0
 // restarts SHELL, cleared when THAT task reaches an interactive key wait.
 // A single global byte let any other task's key wait defeat the guard.
 t_shell_retry: .fill MAX_TASKS, 0
+// Channels (PLANS/multitasking.md ch. 9). t_wait = list handle the task is
+// blocked on in RECV (0 = not waiting); t_wake = jiffies left in SLEEP (the
+// IRQ counts it down; 0 = awake); t_res = the task's result channel (a list
+// SPAWN returned to the parent; task_bootstrap appends the body's value).
+// ts_pick_next skips a task whose t_wake != 0 or whose t_wait list is empty.
+// t_wait/t_res are GC roots (task_gc_mark_all).
+t_wait_lo:   .fill MAX_TASKS, 0
+t_wait_hi:   .fill MAX_TASKS, 0
+t_wake_lo:   .fill MAX_TASKS, 0
+t_wake_hi:   .fill MAX_TASKS, 0
+t_res_lo:    .fill MAX_TASKS, 0
+t_res_hi:    .fill MAX_TASKS, 0
 // Free runtime task blocks (LIFO; link = first word of the block). 0 = none.
 tb_free:     .word 0
 // FS floor of the RUNNING task (t_blk + TB_STACKS): preamble's overflow
@@ -218,6 +230,12 @@ task_init:
 _ti_clear:
     sta t_state,x
     sta t_shell_retry,x
+    sta t_wait_lo,x
+    sta t_wait_hi,x
+    sta t_wake_lo,x
+    sta t_wake_hi,x
+    sta t_res_lo,x
+    sta t_res_hi,x
     dex
     bpl _ti_clear
     lda #1
@@ -247,8 +265,11 @@ _tfn_done:
     rts
 
 // -----------------------------------------------------------------------------
-// ts_pick_next — X = next active task after ts_cur (round-robin), or ts_cur if
-// no other task is active. Leaf.
+// ts_pick_next — X = next RUNNABLE task after ts_cur (round-robin), or ts_cur
+// if there is none. Runnable = active, not sleeping (t_wake = 0) and not
+// blocked in RECV on an empty list (t_wait = 0 or its O_LEN != 0). The
+// running task is visited last, so a blocked caller keeps spinning in its
+// RECV/SLEEP loop only when nobody else can run. Clobbers A,X,Y,$4C-$4F.
 // -----------------------------------------------------------------------------
 ts_pick_next:
     ldx ts_cur
@@ -260,11 +281,43 @@ _tpn_loop:
     ldx #0
 !:
     lda t_state,x
+    beq _tpn_next
+    jsr _ts_runnable
     bne _tpn_done
+_tpn_next:
     dey
     bne _tpn_loop
-    ldx ts_cur                       // nobody else active
+    ldx ts_cur                       // nobody else runnable
 _tpn_done:
+    rts
+
+// _ts_runnable — A != 0 if task X may run (see ts_pick_next). Preserves X.
+_ts_runnable:
+    lda t_wake_lo,x
+    ora t_wake_hi,x
+    bne _tsr_no                      // sleeping
+    lda t_wait_lo,x
+    sta $4E
+    ora t_wait_hi,x
+    beq _tsr_rts                     // not waiting → runnable
+    lda t_wait_hi,x
+    sta $4F
+    ldy #H_PTR
+    lda ($4E),y
+    sta $4C
+    iny
+    lda ($4E),y
+    sta $4D
+    ldy #O_LEN
+    lda ($4C),y
+    iny
+    ora ($4C),y                      // A = O_LEN lo|hi: non-empty → runnable
+    rts
+_tsr_no:
+    lda #0
+    rts
+_tsr_rts:
+    lda #1
     rts
 
 // -----------------------------------------------------------------------------
@@ -512,7 +565,19 @@ task_bootstrap:
     lda t_func_hi,x
     sta W0+1
     rs_push(W0)
-    jsr parser_exec
+    jsr parser_exec                  // RV = body value (RETURN ends it)
+    // Deliver it to the result channel SPAWN handed the parent: RECV(T)
+    // is the join. Still on this task's stacks, so both are GC-rooted via
+    // RS during the append. A task that panics exits via error_handler
+    // and sends nothing.
+    ldx ts_cur
+    lda t_res_lo,x
+    sta W0
+    lda t_res_hi,x
+    sta W0+1
+    rs_push(W0)
+    rs_push(RV)
+    jsr list_append
     // fall into task_exit
 
 // -----------------------------------------------------------------------------
@@ -613,11 +678,33 @@ _tgma_saved:
     sta W0+1
 _tgma_walk:
     jsr gc_mark_rs_range
+    ldx _tgma_i
+    lda t_wait_lo,x
+    sta W1
+    lda t_wait_hi,x
+    sta W1+1
+    jsr _tgma_gray_w1
+    lda t_res_lo,x
+    sta W1
+    lda t_res_hi,x
+    sta W1+1
+    jsr _tgma_gray_w1
 _tgma_next:
     inc _tgma_i
     lda _tgma_i
     cmp #MAX_TASKS
     bne _tgma_loop
+    rts
+// _tgma_gray_w1 — gray the handle in W1 unless it is 0. Preserves X.
+_tgma_gray_w1:
+    lda W1
+    ora W1+1
+    beq _tgg_rts
+    ldy #H_FLAGS
+    lda (W1),y
+    ora #FLAG_MARKED|FLAG_GRAY
+    sta (W1),y
+_tgg_rts:
     rts
 
 // -----------------------------------------------------------------------------
@@ -661,15 +748,41 @@ builtin_yield:
     jsr task_switch
     jmp postamble_return_none
 
-// --- SPAWN(body) → NONE — start `body` (a callable TYPE_STR) as a task ------
+// --- SPAWN(body [, env]) → result channel — start `body` (a callable
+// TYPE_STR) as a task. `env` (TYPE_DICT) becomes the task's ROOT_SCOPE as
+// is — the parent keeps its reference, so every value in it is shared (any
+// mutable one is a channel). Returns a fresh list to which task_bootstrap
+// appends the body's value: RECV(T) joins the task.
 builtin_spawn:
-    jsr preamble_call_1_1_w0         // W0 = body handle
+    preamble_call(1, 2)
+    arg_get(0, W0)                   // W0 = body handle
     ldy #H_TYPE
     lda (W0),y
     cmp #TYPE_STR
     beq !+
     jmp panic_type
 !:
+    // Optional ENV: read it now (W3 = args payload is a raw pointer that a
+    // GC below would stale); the handle itself stays valid, rooted by the
+    // args tuple on the caller RS.
+    lda #0
+    sta _bsp_env
+    sta _bsp_env+1
+    lda B7
+    cmp #2
+    bne _bsp_no_env
+    arg_get(1, W1)
+    ldy #H_TYPE
+    lda (W1),y
+    cmp #TYPE_DICT
+    beq !+
+    jmp panic_type
+!:
+    lda W1
+    sta _bsp_env
+    lda W1+1
+    sta _bsp_env+1
+_bsp_no_env:
     // Find a free slot (1..MAX_TASKS-1).
     ldx #1
 _bsp_find:
@@ -738,8 +851,35 @@ _bsp_carve_ok:
     jsr _tb_carve
 _bsp_have_blk:
 
-    // Fresh scope (may GC; body rooted via the args tuple on the caller RS).
+    // Result channel: an empty list, rooted on the caller RS until the
+    // slot goes active (t_res is only a root for active tasks).
+    lda #0
+    jsr list_alloc                   // RV = result list
+    rs_push(RV)
+    ldx _bsp_slot
+    lda RV
+    sta t_res_lo,x
+    lda RV+1
+    sta t_res_hi,x
+    lda #0
+    sta t_wait_lo,x
+    sta t_wait_hi,x
+    sta t_wake_lo,x
+    sta t_wake_hi,x
+
+    // Scope: ENV as given, else a fresh dict (may GC; body rooted via the
+    // args tuple on the caller RS).
+    lda _bsp_env
+    ora _bsp_env+1
+    beq _bsp_new_scope
+    lda _bsp_env
+    sta RV
+    lda _bsp_env+1
+    sta RV+1
+    jmp _bsp_have_scope
+_bsp_new_scope:
     jsr dict_alloc                   // RV = scope
+_bsp_have_scope:
 
     ldx _bsp_slot
     // Root [body, scope] at the task RS bottom: [end-4]=body, [end-2]=scope.
@@ -871,4 +1011,107 @@ _bsp_ind:
 
     lda #1
     sta t_state,x
+    jmp postamble_pop_rv             // RV = result channel
+_bsp_env: .word 0
+
+// --- SEND(Q, X) → NONE — Q.APPEND(X); Q must be a list -----------------------
+builtin_send:
+    jsr preamble_call_2_2_w0_w1
+    jsr _chan_check_w0
+    rs_push(W0)
+    rs_push(W1)
+    jsr list_append
+    jmp postamble_return_none
+
+// _chan_check_w0 — ERR_TYPE unless W0 is a TYPE_LIST.
+_chan_check_w0:
+    ldy #H_TYPE
+    lda (W0),y
+    cmp #TYPE_LIST
+    beq _cc_ok
+    jmp panic_type
+_cc_ok:
+    rts
+
+// --- RECV(Q) → Q.POP(0), blocking while Q is empty ---------------------------
+// While blocked the task is marked waiting on Q (t_wait) so ts_pick_next
+// skips it until some task appends; with nobody else runnable the loop
+// spins here (task_switch is a no-op). RUN/STOP breaks out — otherwise a
+// shell RECV with no sender would hang the machine. The mark is cleared
+// before every look so a panic never leaves it behind. W0 survives the
+// switch (ZP file is per task); W2 is reloaded after it.
+builtin_recv:
+    jsr preamble_call_1_1_w0
+    jsr _chan_check_w0
+_brecv_loop:
+    ldx ts_cur
+    lda #0
+    sta t_wait_lo,x
+    sta t_wait_hi,x
+    ldy #H_PTR
+    lda (W0),y
+    sta W2
+    iny
+    lda (W0),y
+    sta W2+1
+    ldy #O_LEN
+    lda (W2),y
+    iny
+    ora (W2),y
+    bne _brecv_pop
+    bit STOP_REQUESTED
+    bmi _brecv_break
+    lda W0
+    sta t_wait_lo,x
+    lda W0+1
+    sta t_wait_hi,x
+    jsr task_switch
+    jmp _brecv_loop
+_brecv_break:
+    jmp panic_break
+_brecv_pop:
+    rs_push(W0)
+    jsr _fs_push_zero
+    jsr list_get                     // RV = Q[0]
+    rs_push(RV)                      // keep it rooted across the delete
+    rs_push(W0)
+    jsr _fs_push_zero
+    jsr list_del                     // Q.DEL(0)
+    jmp postamble_pop_rv
+
+_fs_push_zero:
+    lda #0
+    tax
+    jmp _fs_push_ax
+
+// --- SLEEP(N) → NONE — block for N jiffies (1/60 s); the IRQ counts down ----
+// N is taken as a 16-bit count (low word of the int). SLEEP(0) just yields.
+builtin_sleep:
+    jsr preamble_call_1_1_w0
+    ldy #H_TYPE
+    lda (W0),y
+    cmp #TYPE_INT
+    beq !+
+    jmp panic_type
+!:
+    ldx ts_cur
+    ldy #H_PTR
+    lda (W0),y
+    sta t_wake_lo,x
+    iny
+    lda (W0),y
+    sta t_wake_hi,x
+_bsl_loop:
+    jsr task_switch
+    ldx ts_cur
+    lda t_wake_lo,x
+    ora t_wake_hi,x
+    beq _bsl_done
+    bit STOP_REQUESTED
+    bpl _bsl_loop
+    lda #0
+    sta t_wake_lo,x
+    sta t_wake_hi,x
+    jmp panic_break
+_bsl_done:
     jmp postamble_return_none
