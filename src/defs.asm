@@ -169,10 +169,9 @@
 // stops despite never running our IRQ.
 .const STOP_REQUESTED = $4B     // byte: bit 7 set → user pressed RUN/STOP
 
-// 40-byte scratch for saving screen row 0 across the NMI pause. Lives in
-// unused KERNAL workspace at $02A7-$02CE (free during pause since we're not
-// running disk I/O — see PAUSE_BLOCKED guard).
-.label NMI_SCRATCH = $02A7
+// $02A7-$02CF (unused KERNAL workspace) hold the window manager's shared RAM:
+// the repaint flag and the scratch block the WM plugin and the kernel's
+// wmcore.asm share. Defined in sys.inc (ABI): WM_PENDING_ADDR, WM_SCRATCH.
 
 // --- Panic error codes -------------------------------------------------------
 // Written to ERROR_CODE immediately before jmp error_handler.

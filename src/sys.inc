@@ -2,7 +2,7 @@
 // sys.inc — the plugin ABI: fixed addresses of the system jump table.
 //
 // This file is the ONLY contract between the kernel and disk-loaded
-// TYPE_CODE plugins. The table lives at $0810-$087F, between the BASIC
+// TYPE_CODE plugins. The table lives at $0810-$08DF, between the BASIC
 // stub and the kernel code (see systab.asm). Entries are APPEND-ONLY:
 // never renumber or remove a slot — plugins on user disks were assembled
 // against these addresses.
@@ -12,7 +12,7 @@
 //     lda SYSD_NONE     // lo byte of NONE's handle address
 //     ldx SYSD_NONE+1
 //
-// Jump slots ($0820-$087F): 3-byte `jmp` thunks to kernel routines.
+// Jump slots ($0820-$08DF): 3-byte `jmp` thunks to kernel routines.
 // Register/ZP contracts are identical to the target routines' own
 // contracts (see their home files).
 //
@@ -32,7 +32,61 @@
 .const SYSD_FALSE = SYSD_BASE + 4    // .word FALSE
 .const SYSD_INT0  = SYSD_BASE + 6    // .word INT_0
 .const SYSD_INT1  = SYSD_BASE + 8    // .word INT_1
-                                     // $081A-$081F reserved (zero)
+.const SYSD_WM_KEYS = SYSD_BASE + 10 // .word wm_key_tab (wmcore.asm): the
+                                     //   window-dict key handles, 2 bytes each,
+                                     //   indexed by WMK_* — for dict_set calls
+                                     // $081C-$081F reserved (zero)
+
+// --- window manager: fixed RAM shared with the WM plugin ---------------------
+// (plugins/wmcore.asm; kernel side in src/wmcore.asm — PLANS/multitasking.md
+// ch. 8). $02A7-$02FF is RAM no C64 ROM uses; it survives $01 banking.
+//
+// Repaint request flag: the kernel sets it when the desktop needs a repaint
+// it cannot do itself (focus change, task exit, panic, EDIT unlock); the WM
+// plugin's REFRESH clears it. Admiral code polls it with PEEK(679) — the
+// shell loop (examples/shell.admiral) does.
+.const WM_PENDING_ADDR = $02A7
+
+// Scratch block. WM ops never yield (statement-level preemption, no blocking
+// call inside an op), so one block serves every task — the same contract the
+// kernel's own WM statics had. Plugins may use WMS_PLUGIN.. freely and must
+// treat WMS_T0..T3 as clobbered by every SYS_WM_* call.
+.const WM_SCRATCH  = $02A8
+.const WMS_IX      = WM_SCRATCH + 0  // SYS_WM_INTERIOR output: interior x
+.const WMS_IY      = WM_SCRATCH + 1  //   interior y
+.const WMS_IW      = WM_SCRATCH + 2  //   interior width
+.const WMS_IH      = WM_SCRATCH + 3  //   interior height
+.const WMS_CUR     = WM_SCRATCH + 4  // word: the running task's current
+                                     //   window handle (0 = fullscreen)
+.const WMS_T0      = WM_SCRATCH + 6  // kernel scratch (blit, find_idx)
+.const WMS_T1      = WM_SCRATCH + 7
+.const WMS_T2      = WM_SCRATCH + 8
+.const WMS_T3      = WM_SCRATCH + 9
+.const WMS_PLUGIN  = WM_SCRATCH + 10 // 30 bytes for the plugin, to $02CF
+.const WM_SCRATCH_END = $02D0
+
+// Window-dict keys for SYS_WM_DGET_X / SYS_WM_DSET_*: X = one of these.
+.const WMK_X   = 0
+.const WMK_Y   = 2
+.const WMK_W   = 4
+.const WMK_H   = 6
+.const WMK_T   = 8
+.const WMK_R   = 10
+.const WMK_C   = 12
+.const WMK_BUF = 14
+
+// Kernel root slots: 8 handle words at KROOTS (fixed RAM, zeroed at boot)
+// that the GC marks on behalf of plugins — write the handle, 0 clears. Slots
+// 0-3 are read by kernel hooks (PLANS/multitasking.md 8.3); 4-7 are free
+// for plugins. Plugins address them as KROOTS + 2*KROOT_*.
+.const KROOTS        = $02D0
+.const KROOT_MAP     = 0             // TYPE_STR, 1000 B: per-cell owner z-index
+.const KROOT_CURBUF  = 1             // the running task's window BUF (set by
+                                     //   SYS_WM_REACTIVATE; GC re-deref)
+.const KROOT_WINDOWS = 2             // TYPE_LIST, z-order (last = topmost)
+.const KROOT_ROOT    = 3             // TYPE_DICT, the fullscreen ROOT window
+.const KROOT_COUNT   = 8
+.const KROOTS_END    = KROOTS + 2*KROOT_COUNT   // = $02E0
 
 // --- jump slots --------------------------------------------------------------
 .const SYS_TAB                  = $0820
@@ -80,5 +134,29 @@
 .const SYS_GATE                 = SYS_TAB + 3*38  // jsr SYS_GATE ; .word SYS_X → call a GATE slot
 .const SYS_HEAP_REALLOC         = SYS_TAB + 3*39  // GATE: alloc.asm: grow RS-top object to ALLOC_SIZE
                                                   // bytes; A = 1 grown / 0 no room (no panic)
-                                                  // slots 40-47 reserved
-.const SYS_TAB_END              = SYS_TAB + 3*48  // = $08B0 (kernel code start)
+// Window-manager core (wmcore.asm) + heap/collection services. Contracts are
+// the target routines' own (wmcore.asm, dict.asm, array.asm, list.asm,
+// alloc.asm, stacks.asm).
+.const SYS_WM_ON                = SYS_TAB + 3*40  // GATE: KROOTS 0,2,3 set → WM_FLAGS bit 0,
+                                                  // global ROOT bound, other tasks' window := ROOT
+.const SYS_WM_REACTIVATE        = SYS_TAB + 3*41  // (WMS_CUR) → output-target cache + slot 1; keeps W0-W3
+.const SYS_DICT_GET             = SYS_TAB + 3*42  // RS [dict, key] → RV (NONE if absent)
+.const SYS_DICT_SET             = SYS_TAB + 3*43  // GATE: RS [dict, key, value]
+.const SYS_DICT_ALLOC           = SYS_TAB + 3*44  // GATE: → RV = empty dict
+.const SYS_LIST_ALLOC           = SYS_TAB + 3*45  // GATE: A = N → RV = list of N nulls
+.const SYS_LIST_APPEND          = SYS_TAB + 3*46  // GATE: RS [list, child]
+.const SYS_LIST_GET             = SYS_TAB + 3*47  // RS [list], FS [index word] → RV
+.const SYS_LIST_DEL             = SYS_TAB + 3*48  // RS [list], FS [index word]
+.const SYS_LIST_LEN             = SYS_TAB + 3*49  // RS [list] → A
+.const SYS_ALLOC                = SYS_TAB + 3*50  // GATE: ALLOC_SIZE/ALLOC_TYPE → RV
+.const SYS_ALLOC_INLINE_INT     = SYS_TAB + 3*51  // GATE: W2:W3 (32-bit) → RV
+.const SYS_WM_DGET_X            = SYS_TAB + 3*52  // W0 = dict, X = WMK_* → RV; W0 kept
+.const SYS_WM_DGET_BYTE_X       = SYS_TAB + 3*53  // W0 = dict, X = WMK_* → A = int lo; W0 kept
+.const SYS_WM_INTERIOR          = SYS_TAB + 3*54  // W0 = window → WMS_IX..IH, C = bordered
+.const SYS_WM_ROW40             = SYS_TAB + 3*55  // A = screen row → WM_SCR_PTR/WM_MAP_PTR
+.const SYS_WM_FIND_IDX_C        = SYS_TAB + 3*56  // W0 = window → C=1, A = z-index; C=0 absent
+.const SYS_WM_BLIT_INTERIOR     = SYS_TAB + 3*57  // W0 = window, A = z: buffer → owned cells
+.const SYS_WM_FOCUS_CUR         = SYS_TAB + 3*58  // W0 = focused task's current window (0 = none)
+.const SYS_FS_PUSH_AX           = SYS_TAB + 3*59  // push word A (lo) X (hi) on FS
+                                                  // slots 60-63 reserved
+.const SYS_TAB_END              = SYS_TAB + 3*64  // = $08E0 (kernel code start)

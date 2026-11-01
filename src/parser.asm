@@ -2595,13 +2595,13 @@ _llp_str_prefix:
 
     jmp _llp_str_call
 
-// --- TYPE_CODE: positional, JSR into payload, up to 5 args -----------------
+// --- TYPE_CODE: positional, JSR into payload, up to 6 args -----------------
 // RS at entry: [LHS = code handle]. led_lparen is V4'-wrapped so the
 // postamble unwinds RS to just past LHS automatically.
 //
-// Layout: consume `(`, parse up to 5 positional args (each evaluated and
-// pushed on RS), then marshal handles into W1 / W2 / W3 / B0:B1 / B2:B3
-// — slot for arg I is at ZP $12 + 2*(I-1). W0 carries the code's own
+// Layout: consume `(`, parse up to 6 positional args (each evaluated and
+// pushed on RS), then marshal handles into W1 / W2 / W3 / B0:B1 / B2:B3 /
+// B4:B5 — slot for arg I is at ZP $12 + 2*(I-1). W0 carries the code's own
 // payload base (for `JMP (zp)` style loops in big extensions). The 16-bit
 // value the routine leaves in W0 becomes a non-negative inline-int result.
 //
@@ -2631,7 +2631,7 @@ _llp_code_call:
 
 _llcc_arg_loop:
     lda B6
-    cmp #5
+    cmp #6
     bcs _llcc_arity_err
     lda #LBP_COMMA
     sta B7

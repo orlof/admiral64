@@ -1,0 +1,666 @@
+// -----------------------------------------------------------------------------
+// wmcore.asm — the kernel-resident half of the window manager
+// (PLANS/multitasking.md ch. 8). The desktop itself — WINDOW/USE/CLOSE/AT/
+// ATTR/CUR/REFRESH, borders, MAP rebuild, colour pass — is the WM plugin
+// (plugins/wmcore.asm, loaded as the dict `LOAD("WM")`). The kernel keeps only
+// what its own hooks need:
+//   screen.asm      write-through target cache (wm_buf/wm_w/.. live there),
+//                   wm_blit_window after a scroll
+//   gc.asm          kroots_mark (root slots), wm_gc_rederef (moved payloads)
+//   task.asm        wm_reactivate (switch-in), wm_task_release (exit),
+//                   KROOTS[ROOT] as a new task's default window
+//   admiral.asm     wm_panic_reset(_task) from error_handler
+//   systab.asm      the SYS_WM_* / SYS_ROOT_* slots the plugin calls
+//
+// Model (unchanged): WINDOWS (TYPE_LIST, root slot 2) is the z-order, last =
+// topmost. A window is a TYPE_DICT {"X","Y","W","H" outer rect, "T" title
+// (bordered only), "BUF" interior cell buffer, "R","C" cursor}. MAP (TYPE_STR,
+// 1000 B, root slot 0) holds per screen cell the z-index of the owning
+// window. ROOT (root slot 3) is the fullscreen borderless window index 0.
+//
+// State the plugin and kernel share lives at fixed RAM addresses (sys.inc):
+// WMS_CUR = the running task's current window handle (saved per task in its
+// block, TB_WMCUR), WMS_IX..IH = wm_interior's output, WMS_T0..T3 scratch,
+// WM_PENDING_ADDR = "repaint wanted" flag the plugin's REFRESH clears.
+// -----------------------------------------------------------------------------
+
+#importonce
+#import "defs.asm"
+#import "sys.inc"
+
+.label wm_cur_h = WMS_CUR            // word; 0 = fullscreen (WM off or boot)
+.label WM_REFRESH_PENDING = WM_PENDING_ADDR
+.label KROOTS_BASE = KROOTS          // (exported for the tests; code uses KROOTS)
+
+// --- kernel root slots -------------------------------------------------------
+// 8 handle words at KROOTS ($02D0, sys.inc) the GC treats as roots
+// (kroots_mark); zeroed by task_init. Slots 0-3 are read by the kernel hooks
+// below (KROOT_* in sys.inc); 4-7 belong to plugins, which write them
+// directly (a handle, or 0 to release).
+
+// kroots_mark — gray every non-null root slot plus the running task's current
+// window. Called from gc_mark phase 1. Clobbers A, X, Y, W1.
+kroots_mark:
+    ldx #2*KROOT_COUNT
+_krm_loop:
+    dex
+    dex
+    bmi _krm_cur                     // X runs 14..0, then $FE
+    lda KROOTS,x
+    sta W1
+    lda KROOTS+1,x
+    sta W1+1
+    jsr _tgma_gray_w1                // (task.asm; preserves X)
+    jmp _krm_loop
+_krm_cur:
+    lda wm_cur_h
+    sta W1
+    lda wm_cur_h+1
+    sta W1+1
+    jmp _tgma_gray_w1
+
+// --- dict key statics (handle struct + inline payload, like statics.asm) ----
+WM_STR_X:
+    .word WM_STR_X_OBJ
+    .word 3
+    .word 0
+    .byte TYPE_STR
+    .byte 0
+WM_STR_X_OBJ:
+    .word 1
+    .text "X"
+
+WM_STR_Y:
+    .word WM_STR_Y_OBJ
+    .word 3
+    .word 0
+    .byte TYPE_STR
+    .byte 0
+WM_STR_Y_OBJ:
+    .word 1
+    .text "Y"
+
+WM_STR_W:
+    .word WM_STR_W_OBJ
+    .word 3
+    .word 0
+    .byte TYPE_STR
+    .byte 0
+WM_STR_W_OBJ:
+    .word 1
+    .text "W"
+
+WM_STR_H:
+    .word WM_STR_H_OBJ
+    .word 3
+    .word 0
+    .byte TYPE_STR
+    .byte 0
+WM_STR_H_OBJ:
+    .word 1
+    .text "H"
+
+WM_STR_T:
+    .word WM_STR_T_OBJ
+    .word 3
+    .word 0
+    .byte TYPE_STR
+    .byte 0
+WM_STR_T_OBJ:
+    .word 1
+    .text "T"
+
+WM_STR_R:
+    .word WM_STR_R_OBJ
+    .word 3
+    .word 0
+    .byte TYPE_STR
+    .byte 0
+WM_STR_R_OBJ:
+    .word 1
+    .text "R"
+
+WM_STR_C:
+    .word WM_STR_C_OBJ
+    .word 3
+    .word 0
+    .byte TYPE_STR
+    .byte 0
+WM_STR_C_OBJ:
+    .word 1
+    .text "C"
+
+WM_STR_BUF:
+    .word WM_STR_BUF_OBJ
+    .word 5
+    .word 0
+    .byte TYPE_STR
+    .byte 0
+WM_STR_BUF_OBJ:
+    .word 3
+    .text "BUF"
+
+WM_STR_ROOT:
+    .word WM_STR_ROOT_OBJ
+    .word 6
+    .word 0
+    .byte TYPE_STR
+    .byte 0
+WM_STR_ROOT_OBJ:
+    .word 4
+    .text "ROOT"
+
+// key table for wm_dget_x and the plugin's dict_set calls (SYSD_WM_KEYS;
+// X = WMK_* byte offset)
+wm_key_tab:
+    .word WM_STR_X, WM_STR_Y, WM_STR_W, WM_STR_H
+    .word WM_STR_T, WM_STR_R, WM_STR_C, WM_STR_BUF
+
+// -----------------------------------------------------------------------------
+// wm_dget_x — RV = dict[key]. Plain subroutine (dict_get is V4' and so
+// preserves the caller's W file; W1 is clobbered here, W0 kept). The kernel
+// only reads window dicts; writes (X, Y, R, C, BUF, ...) are the plugin's.
+//   in:  W0 = dict handle, X = WMK_* key index.
+//   out: RV = value handle (NONE if absent).
+// -----------------------------------------------------------------------------
+wm_dget_x:
+    rs_push(W0)
+    lda wm_key_tab,x
+    ldy wm_key_tab+1,x
+    sta W1
+    sty W1+1
+    rs_push(W1)
+    jmp dict_get                     // consumes 2; RV = value; rts from there
+
+// wm_dget_byte_x — A = low byte of int dict[key]. W0 kept.
+wm_dget_byte_x:
+    jsr wm_dget_x
+    ldy #0
+    lda (RV),y
+    rts
+
+// -----------------------------------------------------------------------------
+// wm_interior — read the window in W0's geometry into WMS_IX/IY/IW/IH
+// (interior) and set C = border flag (set = bordered).
+//   in:  W0 = window dict.   clobbers: A, X, Y, W1. W0 kept.
+// -----------------------------------------------------------------------------
+wm_interior:
+    ldx #WMK_X
+    jsr wm_dget_byte_x
+    sta WMS_IX
+    ldx #WMK_Y
+    jsr wm_dget_byte_x
+    sta WMS_IY
+    ldx #WMK_W
+    jsr wm_dget_byte_x
+    sta WMS_IW
+    ldx #WMK_H
+    jsr wm_dget_byte_x
+    sta WMS_IH
+    // bordered? ("T" present and != NONE)
+    ldx #WMK_T
+    jsr wm_dget_x
+    lda RV
+    cmp #<NONE
+    bne _wi_bordered
+    lda RV+1
+    cmp #>NONE
+    bne _wi_bordered
+    clc
+    rts
+_wi_bordered:
+    inc WMS_IX
+    inc WMS_IY
+    dec WMS_IW
+    dec WMS_IW
+    dec WMS_IH
+    dec WMS_IH
+    sec
+    rts
+
+// -----------------------------------------------------------------------------
+// wm_row40 — WM_SCR_PTR = $0400 + A*40, WM_MAP_PTR = map_base + A*40.
+// Absolute screen row helpers for refresh/blit. Leaf.
+//   in: A = absolute row 0..24.  clobbers: A, X.
+// -----------------------------------------------------------------------------
+wm_row40:
+    tax
+    lda screen_row_lo,x
+    sta WM_SCR_PTR
+    lda screen_row_hi,x
+    sta WM_SCR_PTR+1
+    // WM_MAP_PTR = map_base + row*40 = map_base + (table[x] - SCREEN_BASE)
+    sec
+    lda screen_row_lo,x
+    sbc #<SCREEN_BASE
+    sta WM_MAP_PTR
+    lda screen_row_hi,x
+    sbc #>SCREEN_BASE
+    sta WM_MAP_PTR+1
+    clc
+    lda WM_MAP_PTR
+    adc wm_map_base
+    sta WM_MAP_PTR
+    lda WM_MAP_PTR+1
+    adc wm_map_base+1
+    sta WM_MAP_PTR+1
+    rts
+
+// -----------------------------------------------------------------------------
+// wm_gc_rederef — refresh the raw payload pointers (wm_map_base in screen.asm,
+// wm_buf) from root slots 0 (MAP) and 1 (CURBUF) after a compaction moved
+// heap payloads. Called from gc_compact's tail and from wm_on. No-op while
+// the WM is off; a null slot is skipped. Leaf; clobbers A, X, Y, W1.
+// -----------------------------------------------------------------------------
+wm_gc_rederef:
+    lda WM_FLAGS
+    lsr
+    bcc _wgr_done
+    ldx #2*KROOT_MAP
+    jsr _wgr_payload
+    beq !+
+    sta wm_map_base
+    sty wm_map_base+1
+!:
+    ldx #2*KROOT_CURBUF
+    jsr _wgr_payload
+    beq _wgr_done
+    sta wm_buf
+    sty wm_buf+1
+_wgr_done:
+    rts
+// A:Y = KROOTS[x]->H_PTR + O_HEADER, Z = slot null (A:Y = 0 then)
+_wgr_payload:
+    lda KROOTS,x
+    sta W1
+    lda KROOTS+1,x
+    sta W1+1
+    ora W1
+    beq _wgp_rts
+    ldy #H_PTR
+    lda (W1),y
+    clc
+    adc #O_HEADER
+    pha
+    iny
+    lda (W1),y
+    adc #0
+    tay
+    pla
+    // Z must be clear: a payload address is never 0
+_wgp_rts:
+    rts
+
+// -----------------------------------------------------------------------------
+// wm_find_idx_c — C=1 and A = z-index if the window in W0 is in WINDOWS,
+// C=0 if it is not (closed by another task, say). Plain subroutine (V4' list
+// ops; clobbers W1, W2, WMS_T2; W0 kept).
+// -----------------------------------------------------------------------------
+wm_find_idx_c:
+    lda #0
+    sta WMS_T2                       // index
+_wfi_loop:
+    jsr _wm_push_windows
+    jsr list_len                     // A = count (consumes arg)
+    cmp WMS_T2
+    beq _wfi_missing
+    jsr _wm_push_windows
+    lda WMS_T2
+    ldx #0
+    jsr _fs_push_ax
+    jsr list_get                     // RV = WINDOWS[T2]
+    lda RV
+    cmp W0
+    bne _wfi_next
+    lda RV+1
+    cmp W0+1
+    bne _wfi_next
+    lda WMS_T2
+    sec
+    rts
+_wfi_next:
+    inc WMS_T2
+    jmp _wfi_loop
+_wfi_missing:
+    clc
+    rts
+
+// _wm_push_windows — rs_push(KROOTS[WINDOWS]). Clobbers A, Y, W1.
+_wm_push_windows:
+    lda KROOTS+2*KROOT_WINDOWS
+    sta W1
+    lda KROOTS+2*KROOT_WINDOWS+1
+    sta W1+1
+    jmp rs_push_w1
+
+// _wm_root_to_cur — wm_cur_h = KROOTS[ROOT]. Leaf.
+_wm_root_to_cur:
+    lda KROOTS+2*KROOT_ROOT
+    sta wm_cur_h
+    lda KROOTS+2*KROOT_ROOT+1
+    sta wm_cur_h+1
+    rts
+
+// _wm_cur_to_w0 — W0 = wm_cur_h; Z = fullscreen (0). Leaf.
+_wm_cur_to_w0:
+    lda wm_cur_h
+    sta W0
+    lda wm_cur_h+1
+    sta W0+1
+    ora W0
+    rts
+
+// -----------------------------------------------------------------------------
+// wm_blit_interior — copy the window in W0's buffer to the screen cells the
+// window owns per MAP (interior only; the border is the plugin's business).
+//   in: W0 = window dict, A = its z-index. Plain subroutine (V4' sub-calls).
+// -----------------------------------------------------------------------------
+wm_blit_interior:
+    sta WMS_T3                       // z-index
+    jsr wm_interior                  // WMS_I*
+    ldx #WMK_BUF
+    jsr wm_dget_x
+    lda RV
+    sta W0
+    lda RV+1
+    sta W0+1
+    jsr deref_W0_to_W2
+    lda W2
+    sta W3
+    lda W2+1
+    sta W3+1                         // W3 = BUF payload (row 0)
+    ldx #0                           // interior row
+_wb_row:
+    cpx WMS_IH
+    bcs _wb_done
+    txa
+    pha
+    clc
+    adc WMS_IY
+    jsr wm_row40                     // WM_SCR_PTR/WM_MAP_PTR for abs row
+    ldy WMS_IW
+_wb_cell:
+    dey
+    bmi _wb_row_next                 // iw <= 40
+    sty WMS_T1                       // interior column
+    tya
+    clc
+    adc WMS_IX
+    tay                              // absolute column
+    lda (WM_MAP_PTR),y
+    cmp WMS_T3
+    bne _wb_skip
+    sty WMS_T0
+    ldy WMS_T1
+    lda (W3),y
+    ldy WMS_T0
+    sta (WM_SCR_PTR),y
+_wb_skip:
+    ldy WMS_T1
+    jmp _wb_cell
+_wb_row_next:
+    clc
+    lda W3
+    adc WMS_IW
+    sta W3
+    bcc !+
+    inc W3+1
+!:
+    pla
+    tax
+    inx
+    jmp _wb_row
+_wb_done:
+    rts
+
+// -----------------------------------------------------------------------------
+// wm_blit_window — repaint the CURRENT window's interior. Called from
+// screen_scroll_up after the buffer moved. V4'-wrapped so the print/put_char
+// callers' W/B file survives (RV is clobbered — volatile by convention).
+// -----------------------------------------------------------------------------
+wm_blit_window:
+    preamble_args(0, 0)
+    jsr _wm_cur_to_w0
+    beq !+
+    lda wm_idx
+    jsr wm_blit_interior
+!:
+    jmp postamble
+
+// -----------------------------------------------------------------------------
+// wm_reactivate — set the live output-target statics (wm_buf/w/h/x0/y0/idx in
+// screen.asm, KROOTS[CURBUF]) from the current window handle in wm_cur_h,
+// WITHOUT touching the cursor (SCREEN_ROW/COL are per-task ZP state). Used by
+// the task switch to reattach a task to its window (re-derives buf from the
+// handle, so a GC-moved buffer is handled) and by the plugin's USE. A window
+// that is no longer in WINDOWS (closed by another task) falls back to ROOT.
+// wm_cur_h == 0 -> fullscreen ($0400, 40x25). Plain subroutine that keeps
+// W0..W3: the task switch calls it after restoring the target's ZP file, and
+// a task parked inside RECV holds its channel in W0 across the switch.
+// -----------------------------------------------------------------------------
+wm_reactivate:
+    ldx #7
+!:
+    lda W0,x
+    pha
+    dex
+    bpl !-
+    jsr _wm_reactivate_body
+    ldx #0
+!:
+    pla
+    sta W0,x
+    inx
+    cpx #8
+    bne !-
+    rts
+
+_wm_reactivate_body:
+    jsr _wm_cur_to_w0
+    bne _wra_windowed
+    // fullscreen pseudo-window
+    lda #<SCREEN_BASE
+    sta wm_buf
+    lda #>SCREEN_BASE
+    sta wm_buf+1
+    lda #SCREEN_COLS
+    sta wm_w
+    lda #SCREEN_ROWS
+    sta wm_h
+    lda #0
+    sta wm_x0
+    sta wm_y0
+    sta wm_idx
+    rts
+_wra_windowed:
+    jsr wm_find_idx_c
+    bcs _wra_have_idx
+    jsr _wm_root_to_cur              // ROOT is immortal (index 0)
+    jmp _wm_reactivate_body
+_wra_have_idx:
+    sta wm_idx
+    jsr wm_interior
+    lda WMS_IX
+    sta wm_x0
+    lda WMS_IY
+    sta wm_y0
+    lda WMS_IW
+    sta wm_w
+    lda WMS_IH
+    sta wm_h
+    ldx #WMK_BUF
+    jsr wm_dget_x                    // RV = buf handle
+    lda RV
+    sta W0
+    sta KROOTS+2*KROOT_CURBUF
+    lda RV+1
+    sta W0+1
+    sta KROOTS+2*KROOT_CURBUF+1
+    jsr deref_W0_to_W2
+    lda W2
+    sta wm_buf
+    lda W2+1
+    sta wm_buf+1
+    rts
+
+// -----------------------------------------------------------------------------
+// wm_task_release — the running task is exiting. If its current window is a
+// real window other than ROOT, remove it from WINDOWS (the handle dies with
+// the task's scope, so nobody could ever CLOSE it) and request a repaint.
+// The target-cache is left for the switch-in of the next task. No-op while
+// the WM is off. Plain subroutine (V4' sub-calls).
+// -----------------------------------------------------------------------------
+wm_task_release:
+    lda WM_FLAGS
+    lsr
+    bcc _wtr_done
+    jsr _wm_cur_to_w0
+    beq _wtr_done
+    lda W0
+    cmp KROOTS+2*KROOT_ROOT
+    bne !+
+    lda W0+1
+    cmp KROOTS+2*KROOT_ROOT+1
+    beq _wtr_done
+!:
+    jsr wm_find_idx_c
+    bcc _wtr_flag                    // already gone: nothing to remove
+    pha
+    jsr _wm_push_windows
+    pla
+    ldx #0
+    jsr _fs_push_ax
+    jsr list_del                     // WINDOWS.del(idx)
+_wtr_flag:
+    lda #1
+    sta WM_REFRESH_PENDING
+_wtr_done:
+    rts
+
+// -----------------------------------------------------------------------------
+// wm_on — SYS_WM_ON: the plugin has filled root slots 0, 2 and 3 (MAP,
+// WINDOWS, ROOT; CURBUF may still be 0). Flip WM_FLAGS bit 0, derive wm_map_base, bind
+// the global name ROOT in the root scope, and point every other active task
+// (fullscreen until now) at ROOT. Panics ERR_TYPE if a required slot is 0.
+// May GC (dict_set).
+// -----------------------------------------------------------------------------
+wm_on:
+    ldx #2*KROOT_ROOT
+_won_chk:
+    cpx #2*KROOT_CURBUF
+    beq _won_next
+    lda KROOTS,x
+    ora KROOTS+1,x
+    beq _won_bad
+_won_next:
+    dex
+    dex
+    bpl _won_chk
+    lda WM_FLAGS
+    ora #1
+    sta WM_FLAGS
+    jsr wm_gc_rederef
+    // ROOT_SCOPE["ROOT"] = KROOTS[ROOT]
+    lda ROOT_SCOPE
+    sta W1
+    lda ROOT_SCOPE+1
+    sta W1+1
+    rs_push(W1)
+    lda #<WM_STR_ROOT
+    sta W1
+    lda #>WM_STR_ROOT
+    sta W1+1
+    rs_push(W1)
+    lda KROOTS+2*KROOT_ROOT
+    sta W1
+    lda KROOTS+2*KROOT_ROOT+1
+    sta W1+1
+    rs_push(W1)
+    jsr dict_set
+    lda KROOTS+2*KROOT_ROOT
+    ldx KROOTS+2*KROOT_ROOT+1
+    jmp task_set_others_root_window  // (task.asm; rts from there)
+_won_bad:
+    jmp panic_type
+
+// wm_focus_cur — SYS_WM_FOCUS_CUR: W0 = the focused task's current window
+// (live for the running task, block-saved for a suspended one; 0 = none).
+wm_focus_cur:
+    ldx TASK_FOCUS
+    jmp task_get_wmcur
+
+// -----------------------------------------------------------------------------
+// wm_screen_lock / wm_screen_unlock — the EDIT plugin's whole-screen mode
+// (SYS_SCREEN_LOCK / SYS_SCREEN_UNLOCK slots). While locked, write-through
+// and windowed row math are suppressed (screen.asm treats the target as the
+// raw screen). Unlock requests a desktop repaint (the plugin's REFRESH).
+// -----------------------------------------------------------------------------
+wm_screen_lock:
+    lda WM_FLAGS
+    ora #2
+    sta WM_FLAGS
+    rts
+
+wm_screen_unlock:
+    lda WM_FLAGS
+    and #$FF-2
+    sta WM_FLAGS
+    lsr                              // bit0 → C: WM live?
+    bcc !+
+    lda #1
+    sta WM_REFRESH_PENDING
+!:
+    rts
+
+// -----------------------------------------------------------------------------
+// wm_panic_reset — error_handler hook (task 0): clear the screen lock and make
+// ROOT the output target, cursor where ROOT left it, so the panic message is
+// visible; request a repaint. No-op while WM is off.
+// -----------------------------------------------------------------------------
+wm_panic_reset:
+    lda WM_FLAGS
+    and #$FF-2                       // drop a stale EDIT lock
+    sta WM_FLAGS
+    lsr
+    bcc _wpr_done
+    jsr _wm_root_to_cur
+    jsr wm_reactivate
+    jsr _wm_cur_to_w0
+    ldx #WMK_R
+    jsr wm_dget_byte_x
+    sta SCREEN_ROW
+    ldx #WMK_C
+    jsr wm_dget_byte_x
+    sta SCREEN_COL
+    lda #1
+    sta WM_REFRESH_PENDING
+_wpr_done:
+    rts
+
+// -----------------------------------------------------------------------------
+// wm_panic_reset_task — error_handler hook for a spawned task: drop a stale
+// screen lock, reattach to the task's current window (ROOT if it vanished)
+// and clamp the cursor into it — a panic mid-USE can leave the old window's
+// cursor against the new window's geometry.
+// -----------------------------------------------------------------------------
+wm_panic_reset_task:
+    lda WM_FLAGS
+    and #$FF-2
+    sta WM_FLAGS
+    lsr
+    bcc _wprt_done
+    jsr wm_reactivate
+    lda SCREEN_ROW
+    cmp wm_h
+    bcc !+
+    ldx wm_h
+    dex
+    stx SCREEN_ROW
+!:
+    lda SCREEN_COL
+    cmp wm_w
+    bcc _wprt_done
+    lda #0
+    sta SCREEN_COL
+_wprt_done:
+    rts

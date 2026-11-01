@@ -1,8 +1,9 @@
-# UI - WINDOWS AND MENUS ON TOP OF THE KERNEL WM BUILTINS.
-# PACKED AS A SERIALIZED OBJECT (OBJECT_EXAMPLES IN THE MAKEFILE), SO:
+# UI - WINDOWS AND MENUS ON TOP OF THE WM LIBRARY (LOAD("WM")).
+# PACKED AS A SERIALIZED OBJECT (OBJECT_EXAMPLES IN THE MAKEFILE) WITH ITS
+# OWN COPY OF WM INSIDE (U.WM), SO:
 #   UI = LOAD("UI")
 #   P = UI.OPEN(T="LOG", X=2, Y=2, W=20, H=8)   BORDERED WINDOW, UI METHODS
-#   P.PRINT(S="HI")                             PRINT WITHOUT SWITCHING TARGET
+#   P.WRITE(S="HI")                             PRINT WITHOUT SWITCHING TARGET
 #   C = UI.POPUP(T="FILE", I=["LOAD","SAVE","QUIT"], X=2, Y=2, W=12)
 #   UI.ALERT(T="OOPS", M="DISK ERROR")
 #   N = UI.ASK(T="LOAD", M="NAME?")
@@ -13,15 +14,16 @@
 # METHOD HERE IS ALSO A WINDOW METHOD. ADD YOUR OWN: UI.FOO = "..."
 
 U = <>
+U["WM"] = LOAD("WM")
 
-U["OPEN"] = "P = WINDOW(X, Y, W, H, T)\nP._ = ME\nRETURN P"
-U["CLOSE"] = "CLOSE(ME)\nRETURN NONE"
-U["USE"] = "USE(ME)\nRETURN NONE"
+U["OPEN"] = "P = ME.WM.WINDOW(X=X, Y=Y, W=W, H=H, T=T)\nP._ = ME\nRETURN P"
+U["CLOSE"] = "ME.WM.CLOSE(P=ME)\nRETURN NONE"
+U["USE"] = "ME.WM.USE(P=ME)\nRETURN NONE"
 
-U["WRITE"] = "Q = CUR()\nUSE(ME)\nPRINT S\nUSE(Q)\nRETURN NONE"
-U["STATUS"] = "Q = CUR()\nUSE(ME)\nAT(ME, 0, 0)\nPRINT S\nUSE(Q)\nRETURN NONE"
+U["WRITE"] = "Q = ME.WM.CUR()\nME.WM.USE(P=ME)\nPRINT S\nME.WM.USE(P=Q)\nRETURN NONE"
+U["STATUS"] = "Q = ME.WM.CUR()\nME.WM.USE(P=ME)\nME.WM.AT(P=ME, X=0, Y=0)\nPRINT S\nME.WM.USE(P=Q)\nRETURN NONE"
 
-U["MENU"] = "K = 0\nWHILE K < LEN(I):\n  AT(ME, 0, K)\n  PRINT I[K],\n  K = K + 1\nS = 0\nW = ME.W - 2\nATTR(ME, 0, 0, W, 1)\nWHILE 1:\n  C = ORD(GETC())\n  ATTR(ME, 0, S, W, 2)\n  IF C == 17:\n    S = (S + 1) % LEN(I)\n  ELIF C == 145:\n    S = (S + LEN(I) - 1) % LEN(I)\n  ELIF C == 13:\n    RETURN S\n  ELIF C == 134:\n    RETURN 0 - 1\n  ATTR(ME, 0, S, W, 1)"
+U["MENU"] = "K = 0\nWHILE K < LEN(I):\n  ME.WM.AT(P=ME, X=0, Y=K)\n  PRINT I[K],\n  K = K + 1\nS = 0\nW = ME.W - 2\nME.WM.ATTR(P=ME, X=0, Y=0, W=W, F=1)\nWHILE 1:\n  C = ORD(GETC())\n  ME.WM.ATTR(P=ME, X=0, Y=S, W=W, F=2)\n  IF C == 17:\n    S = (S + 1) % LEN(I)\n  ELIF C == 145:\n    S = (S + LEN(I) - 1) % LEN(I)\n  ELIF C == 13:\n    RETURN S\n  ELIF C == 134:\n    RETURN 0 - 1\n  ME.WM.ATTR(P=ME, X=0, Y=S, W=W, F=1)"
 
 U["POPUP"] = "P = ME.OPEN(T=T, X=X, Y=Y, W=W, H=LEN(I) + 2)\nR = P.MENU(I=I)\nP.CLOSE()\nRETURN R"
 

@@ -1,4 +1,4 @@
-"""examples/ui.admiral — the disk-loaded UI library over the WM builtins.
+"""examples/ui.admiral — the disk-loaded UI library over the WM library.
 
 Loaded through the KernalDiskMock like any user library; keys arrive through
 the GETIN stub (see test_parser._stub_getin_queue).
@@ -25,23 +25,28 @@ F3 = 0x86
 
 
 @pytest.fixture(scope="session")
-def ui_record(built) -> bytes:
+def ui_record(built, wm_record) -> bytes:
     # UI ships as a serialized OBJECT (like hires/mc/text): pack_object runs
     # the source in py65 against the freshly built PRG and captures the
-    # SAVE'd dict record. `built` guarantees build/admiral.prg + .vs exist.
+    # SAVE'd dict record. The WM library record is seeded on the pack-time
+    # disk, so the UI dict embeds its own copy (U.WM). `built` guarantees
+    # build/admiral.prg + .vs exist.
     out = ROOT / "build" / "ui_test.bin"
     r = subprocess.run(
         [sys.executable, str(ROOT / "tools" / "pack_object.py"),
-         str(ROOT / "examples" / "ui.admiral"), str(out), "UI"],
+         str(ROOT / "examples" / "ui.admiral"), str(out), "UI",
+         "--code", f"WM={ROOT / 'build' / 'wm_test.bin'}"],
         cwd=ROOT, capture_output=True, text=True)
     assert r.returncode == 0, r.stdout + r.stderr
     return out.read_bytes()
 
 
 @pytest.fixture
-def hu(hd, ui_record):
-    hd.kernal_mock.files[b"UI"] = ui_record
-    return hd
+def hu(hw, ui_record):
+    # `hw` carries WM too: test_wm.run binds WM first, and the direct
+    # WM.USE/WM.AT calls below need it.
+    hw.kernal_mock.files[b"UI"] = ui_record
+    return hw
 
 
 LOADU = 'UI = LOAD("UI")\n'
@@ -64,9 +69,9 @@ def test_window_print_method_keeps_target(hu):
     # first, then P.WRITE must land in P and leave ROOT current.
     src = (LOADU +
            'P = UI.OPEN(T="LOG", X=2, Y=2, W=20, H=8)\n'
-           'USE(ROOT)\n'
+           'WM.USE(P=ROOT)\n'
            'P.WRITE(S="HI")\n'
-           'AT(ROOT, 0, 20)\n'
+           'WM.AT(P=ROOT, X=0, Y=20)\n'
            'PRINT "R"')
     run(hu, src, max_steps=80_000_000)
     assert scr(hu, 3, 3) == 0x08      # 'H' in P's interior
@@ -132,7 +137,7 @@ def test_popup_restores_screen_under_it(hu):
 
 def test_alert_waits_key_and_closes(hu):
     _stub_getin_queue(hu, b"\x20")
-    src = LOADU + 'UI.ALERT(T="E", M="MSG")\nAT(ROOT, 0, 0)\nPRINT "A"'
+    src = LOADU + 'UI.ALERT(T="E", M="MSG")\nWM.AT(P=ROOT, X=0, Y=0)\nPRINT "A"'
     run(hu, src, max_steps=80_000_000)
     assert scr(hu, 0, 0) == 0x01      # back on ROOT, alert gone
     assert scr(hu, 5, 10) != 0x70

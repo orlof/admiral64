@@ -473,15 +473,20 @@ ympärillä ja kutsuu `WM.REFRESH()`. Lipun lukemiseen `SYS_WM_PENDING`
 (palauttaa ja nollaa) tai `PEEK` ABI-vakio-osoitteesta. Callback-slotti
 (kernel kutsuu TYPE_CODE-handlea) jää myöhemmäksi, jos tarvetta tulee.
 
-### 8.6 Arvio
+### 8.6 Arvio — ja toteutuma (2026-11-01, vaihe 5)
 
-| | tavuja |
-|---|---|
-| wm.asm pois | −3 252 |
-| kohdekerros jää (reactivate, task_release, blit_one, find_idx_c, rederef, panic, lock) | +650 |
-| juurislotit + 4 SYS-slottia + 8 dict/list/alloc-slottia | +120 |
-| 7 TST-merkintää pois | −100 |
-| **netto** | **≈ −2 600** |
+| | arvio | toteutunut |
+|---|---|---|
+| wm.asm pois | −3 252 | −3 252 |
+| kohdekerros jää (`src/wmcore.asm`: reactivate, task_release, blit_interior, find_idx_c, rederef, panic, lock, wm_on, dget-apurit, **avainstaticit 120 t**) | +650 | +900 |
+| juurislotit + SYS-slotit (20 slottia à 3 t; juurislotit kiinteässä RAMissa, ei set/get-slotteja) | +120 | +60 |
+| 7 nimitaulumerkintää pois | −100 | −51 |
+| NMI-banneri pois (pause + punainen reunus jää) | −300 | −228 |
+| BASIC-stubin SYS-kohde, parserin 6. argumentti, task_init-nollaukset | — | +46 |
+| **netto** | **≈ −2 600** | **−2 525** |
+
+Plugin `plugins/wmcore.asm`: 2 088 t koodia; levyolio `WM` (ydin +
+kääreet) 2 495 t.
 
 Budjetti kokonaisuutena (PRG-tavuja; raja alle $8000 = 30 720):
 
@@ -494,6 +499,11 @@ Budjetti kokonaisuutena (PRG-tavuja; raja alle $8000 = 30 720):
 | TST → nimitaulu | −430 | 31 060 |
 | NMI-banneri pois | −300 | 30 760 |
 | RND/HEX laihdutus tai DIR/RM pluginiksi | −200..−300 | ≈ 30 500 |
+
+Toteutunut polku: 33 760 → 34 021 (lohkot, +261) → 34 554 (kanavat, +533)
+→ 34 015 (nimitaulu, −539) → 33 847 (RND/HEX, −168) → **31 322** (vaihe 5,
+−2 525). Yläraja $8259: tavoitteesta (< $8000, 30 720 t) jäätiin **602 t**
+— ks. luvun 10 kohta 11.
 
 Kanavat (+180) tehdään kokonaisina kernel-builtineina — ne eivät ole
 oikea säästökohde — ja marginaali otetaan RND/HEX/DIR-rivistä. Koska
@@ -594,17 +604,32 @@ tapahtumakanavan.
    jiffy-IRQ lipun asettajaksi vai tuleeko WM:n myötä jotain muuta?
 5. ~~Paniikki keskellä pluginia toisen taskin ollessa pinnattuna samassa
    payloadissa~~ — rauennut 2026-11-01: pinnausta ei ole (PIC-ABI).
-6. Task 0:n pinokoko: 1024+1024 (`TASK0_BLOCK_SIZE`, luku 1.2). Pudotus
-   512+512:een (+1 KB heapia) päätetään FS/RS-käyttömittauksella oikeista
-   ohjelmista; yhden boot-vakion muutos.
-7. Ajonaikaisen task-lohkon pinokoko (oletus 512+512, luku 1.2) — sama
-   mittaus; lohkon koko on vakio vapaalistan vuoksi.
-8. Siirto nykyisestä kiinteästä task-alueesta ($9800-$A46F, beb9744)
-   lohkomalliin — toteutusjärjestyksen kohta 4b.
-9. Juurislottien määrä (8?) ja pluginien slottien varausprotokolla
-   (kiinteät numerot sys.inc:ssä vs. dynaaminen varaus) — luku 8.3.
+6. ~~Task 0:n pinokoko~~ — RATKAISTU 2026-11-01 mittauksella (vaihe 1):
+   FS 2 KB + RS 1 KB (`TASK0_BLOCK_SIZE` = $DA0).
+7. ~~Ajonaikaisen task-lohkon pinokoko~~ — RATKAISTU 2026-11-01: FS 1,5 KB +
+   RS 512 (`TASK_BLOCK_SIZE` = $9A0).
+8. ~~Siirto kiinteästä task-alueesta lohkomalliin~~ — TEHTY vaiheessa 1
+   (d296f3a).
+9. ~~Juurislottien määrä ja varausprotokolla~~ — PÄÄTETTY 2026-11-01:
+   8 slottia kiinteässä RAMissa (`KROOTS` = $02D0, sys.inc), numerot 0–3
+   ABI-vakioita (MAP, CURBUF, WINDOWS, ROOT), 4–7 vapaita; plugin kirjoittaa
+   handlen suoraan, 0 vapauttaa. Dynaamista varausta ei tarvittu.
 10. RECV useasta kanavasta (select) — tarvitaanko, vai riittää yksi
    kanava per odottaja?
+11. **Kernelin koko vaiheen 5 jälkeen: 31 322 t, yläraja $8259 — tavoite
+   < $8000 (30 720 t) jäi 602 t päähän.** Syyt (8.6): kerneliin jäänyt osa
+   on 900 t arvioidun 650 sijaan (ikkunadictin avainstaticit 120 t,
+   `wm_on`, dget-apurit, W0–W3:n säilytys `wm_reactivate`ssa), NMI-säästö
+   228 arvioidun 300 sijaan ja nimitaulun säästö 51 arvioidun 100 sijaan.
+   Ehdokkaita loppumatkalle: avainstaticit heap-listaksi juurislottiin 4
+   (≈ −95 t), `wm_panic_reset`in kursorilataus pois (−14 t), DIR/RM
+   pluginiksi (≈ −250 t), `builtin_str`/`led_lparen` laihdutus.
+12. Kernelin käynnistämä repaint-callback (luku 8.5): nyt kernel jättää
+   lipun ($02A7) ja shell-silmukka kutsuu `WM.REFRESH()`. Kuolleen taskin
+   ikkuna ja EDITin jäljet näkyvät siihen asti, kunnes fokusoitu shell
+   palaa INPUT:sta; kernelin REPL (ilman levyn SHELLiä) ei pollaa lainkaan.
+   Jos tämä häiritsee, `kbd_getchar_spin` voisi kutsua juurislottiin 4
+   talletettua TYPE_CODE-handlea (~40 t kernelissä).
 
 ## 11. Toteutusohje (runbook, 2026-11-01)
 
@@ -815,3 +840,98 @@ ollut yhtä suuri. `builtin_hex` 190 → **116 t**: nibble-merkit työnnetään
 FS-tavupinoon LSB-ensin ja jaettu `int_to_str_finish` (int_to_str.asm)
 lisää etumerkin, allokoi ja purkaa; itseisarvo jaetussa `int_abs_b0`:ssa
 (int_util.asm; int_to_str käyttää samaa, −22 t siellä).
+
+**Vaihe 5 — juurislotit, jump table, WM pluginiksi, NMI.** PRG **31 322 t**
+(−2 525), yläraja **$8259**. `MEM()` bootissa text **28 504** (+2 560), GFX
+**19 296** (+2 560). Task-lohkot ennallaan: task 0 $DA0 (3 488 t), muut
+$9A0 (2 464 t). Tavoite < $8000 **ei täyttynyt** (602 t yli) — kirjattu
+luvun 10 kohdaksi 11; kaikki vaiheen osat on silti toteutettu. Testejä
+1 853 → 1 872 (test_wm 22 → 31, uusi test_wmcore 6, test_task ja test_ui
+siirretty kirjastoon; test_code_type: kuuden argumentin paniikkitesti →
+kuusi argumenttia toimii, seitsemän panikoi).
+
+Toteutus ja poikkeamat suunnitelmasta:
+
+- *Plugin `plugins/wmcore.asm`* (2 088 t, PIC-tarkistettu) on **yksi ydin
+  valitsinargumentilla** `_C(op, …)`: 0 WINDOW, 1 USE, 2 CLOSE, 3 AT,
+  4 ATTR, 5 CUR, 6 REFRESH. Metodit ovat `examples/wm.admiral`-dictin
+  TYPE_STR-kääreitä avainsana-argumenteilla: `WM.WINDOW(X=,Y=,W=,H=[,T=])`,
+  `WM.USE(P=)`, `WM.CLOSE(P=)`, `WM.AT(P=,X=,Y=)`, `WM.ATTR(P=,X=,Y=,W=,F=)`,
+  `WM.CUR()`, `WM.REFRESH()`. `tools/pack_object.py` pakkaa dictin ja
+  ytimen levyolioksi `WM` (`--code WMCORE=build/plugin_wmcore.bin`;
+  uusi `NAME=polku`-muoto). Suunnitelman "metodit dictin jäseninä" oli
+  avoin sille, ovatko ne erillisiä TYPE_CODE-olioita; yksi ydin jakaa
+  apurutiinit (border, refresh, mkwin) ilman seitsemää kopiota.
+- *TYPE_CODE-argumentteja 5 → 6* (`B4:B5` = $1C:$1D), koska ATTR tarvitsee
+  valitsimen lisäksi viisi argumenttia. EXTENSIONS.md päivitetty.
+- *Kielirajoite:* NONE-arvoinen nimi luetaan sitomattomaksi (scope_getin
+  dokumentoitu kaveatti), joten `T=NONE` ei kulje kääreen läpi. Kääre
+  testaa `"T" IN LOCALS()`; reunaton ikkuna = T jätetään pois. Ydin
+  hyväksyy NONE-otsikon suoraan kutsuttuna (`WM._C(0, …, NONE)`).
+- *Pluginin tila kiinteässä RAMissa, ei SB-lokaaleissa.* WM-operaatiot
+  eivät koskaan luovuta vuoroa (lausetason preemptio, ei blokkaavia
+  kutsuja), joten yksi jaettu raapustuslohko `WM_SCRATCH` ($02A8–$02CF,
+  sys.inc) on turvallinen — sama sopimus kuin kernelin entisillä
+  staticeilla. Lohko on jaettu: `WMS_IX..IH` (`SYS_WM_INTERIOR`n tulos),
+  `WMS_CUR` (= `wm_cur_h`, ajossa olevan taskin ikkuna), kernelin
+  `WMS_T0..T3`, pluginin 30 tavua. Säästää ~30 % pluginin koodista
+  (`lds/sts` 4 t + Y:n tuhoutuminen vs. absoluuttinen 3 t). EDIT, joka
+  blokkaa näppäimistöön, pysyy SB-lokaaleissa.
+- *Juurislotit kiinteässä RAMissa* (`KROOTS` = $02D0–$02DF), plugin
+  kirjoittaa suoraan; `SYS_ROOT_SET/GET`-slotteja ei tarvittu. `task_init`
+  nollaa slotit, `wm_cur_h`:n ja lipun (eivät ole PRG-kuvassa).
+  `kroots_mark` harmaa slotit + `wm_cur_h`n (gc_mark, vaihe 1).
+- *`SYS_SCOPE_SET` jäi pois:* `SYS_WM_ON` sitoo globaalin `ROOT`in itse
+  (kernelin avainstatic `WM_STR_ROOT`, `dict_set` ROOT_SCOPEen), asettaa
+  `WM_FLAGS`in, johtaa `wm_map_base`n ja ohjaa muut taskit ROOTiin.
+  `SYS_WM_PENDING`-slottia ei tarvittu: lippu on `PEEK(679)` / suora osoite.
+- *Uudet slotit 40–59* (60/64 käytössä; 60–63 varattu): `SYS_WM_ON` (GATE),
+  `SYS_WM_REACTIVATE`, `SYS_DICT_GET/SET/ALLOC`, `SYS_LIST_ALLOC/APPEND/
+  GET/DEL/LEN`, `SYS_ALLOC`, `SYS_ALLOC_INLINE_INT`, `SYS_WM_DGET_X`,
+  `SYS_WM_DGET_BYTE_X`, `SYS_WM_INTERIOR`, `SYS_WM_ROW40`,
+  `SYS_WM_FIND_IDX_C`, `SYS_WM_BLIT_INTERIOR`, `SYS_WM_FOCUS_CUR`,
+  `SYS_FS_PUSH_AX`. Hakemistoon `SYSD_WM_KEYS` (avaintaulun osoite:
+  plugin tekee `dict_set`-kirjoitukset itse — kernel vain lukee
+  ikkunadictejä). Taulu $0810–$08DF; BASIC-stubin SYS 2224 → **2272**
+  ($08E0).
+- *Kerneliin jäi 900 t* (`src/wmcore.asm`), ei 650: avainstaticit + taulu
+  120 t, `wm_on` ~60, dget-apurit, `wm_focus_cur`, ja `wm_reactivate`
+  säilyttää nyt W0–W3 (22 t). Jälkimmäinen korjasi piilevän virheen:
+  task_switch kutsuu reactivatea ZP-tiedoston palautuksen *jälkeen*, ja
+  RECV pitää kanavaansa W0:ssa vaihdon yli — ikkunoidussa taskissa RECV
+  olisi lukenut roskaa (vanha koodi tuhosi W0:n ikkunapolulla).
+- *Repaint-sopimus (8.5):* kernel ei maalaa. `wm_task_release` poistaa
+  kuolevan taskin ikkunan WINDOWSista ja asettaa lipun; `wm_panic_reset`
+  ohjaa ROOTiin (kursori ROOTin R/C:stä) ja asettaa lipun;
+  `wm_screen_unlock` ja fokusvaihto asettavat lipun; `keyboard.asm`:n
+  refresh-kutsu poistettu. `examples/shell.admiral` pollaa:
+  `IF PEEK(679) AND "WM" IN GLOBALS(): WM.REFRESH()`. Näkyvä muutos:
+  kuolleen ikkunan kehys jää ruudulle, kunnes fokusoitu shell palaa
+  INPUT:sta (avoin kysymys 12). `test_task_exit_closes_its_window`
+  tarkistaa nyt lipun ja kehyksen katoamisen `WM.REFRESH()`n jälkeen.
+- *CLOSE/USE suljetulle ikkunalle* panikoi ERR_TYPE (plugin tarkistaa
+  `SYS_WM_FIND_IDX_C`llä ennen `SYS_WM_REACTIVATE`a, joka itse putoaa
+  hiljaa ROOTiin — task_switchin tarve).
+- *NMI:* banneri pois; RESTORE pysäyttää (reunus punaiseksi) ja toinen
+  painallus jatkaa. 276 → 48 t. $02A7–$02CE vapautui WM:n käyttöön.
+- *Esimerkit:* `shwin`, `wtest` lataavat WM:n (`WM = LOAD("WM")`); `ui`
+  upottaa oman WM-kopionsa (`U["WM"] = LOAD("WM")`, metodit `ME.WM.X(…)`);
+  Makefile: `OBJECT_EXAMPLES += wm`, `OBJECT_CODE_wm/ui`-seedit,
+  riippuvuudet `wm.bin ← plugin_wmcore.bin`, `ui.bin ← wm.bin`; `help`
+  päivitetty. Spawnattu task saa WM:n ENV-dictinä (`<"WM": WM>`).
+- *Testit:* conftest `wm_record` (session: build_plugin + pack_object
+  omiin `*_test.bin`-tiedostoihin) ja `hw`-fixture; `test_ui`n `ui_record`
+  seedaa WM:n; `test_shwin` ajaa `hw`:llä. Harnessin jokainen
+  `parser_eval`-kutsu saa tuoreen scopen, joten WM-testit aloittavat
+  lähteen `WM = LOAD("WM")`-rivillä. Uusi `test_wmcore.py`: slotit
+  kiinteässä RAMissa ja nollattuina, slotti pitää olion elossa / nollaus
+  vapauttaa, `kroots_mark`, `wm_gc_rederef` sloteista, kompaktointi +
+  ikkunatulostus, `wm_on` ilman slotteja panikoi.
+- *README/EXTENSIONS/CLAUDE.md:* ikkunaosio READMEen, EXTENSIONS 6
+  argumenttia + juurislotit/kiinteä RAM + WM-esimerkki, CLAUDE.md
+  muistikartta ($02A7–$02DF, taulu $0810–$08DF, SYS $08E0).
+
+**Lopputila:** commitit 7cfc20d (suunnitelma), d296f3a (vaihe 1),
+e45553e (vaihe 2), b06a8d1 (vaihe 3), 8458920 (vaihe 4) ja vaihe 5.
+PRG 31 322 t, yläraja $8259; `MEM()` bootissa text 28 504 / GFX 19 296;
+task-lohkot $DA0 / $9A0.

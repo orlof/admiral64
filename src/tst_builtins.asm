@@ -2,17 +2,15 @@
 // Builtin-name table for try_builtin_lookup: entries sorted by name
 // length; each is .byte len, chars, <impl, >impl; terminated by 0.
 
-// 53 names, 370 bytes
+// 46 names, 319 bytes
 
 builtin_names:
-    .byte 2, $41, $54, <builtin_at, >builtin_at
     .byte 2, $49, $44, <builtin_id, >builtin_id
     .byte 2, $52, $4D, <builtin_rm, >builtin_rm
     .byte 3, $41, $42, $53, <builtin_abs, >builtin_abs
     .byte 3, $43, $48, $52, <builtin_chr, >builtin_chr
     .byte 3, $43, $4D, $50, <builtin_cmp, >builtin_cmp
     .byte 3, $43, $4F, $53, <builtin_cos, >builtin_cos
-    .byte 3, $43, $55, $52, <builtin_cur, >builtin_cur
     .byte 3, $44, $49, $52, <builtin_dir, >builtin_dir
     .byte 3, $45, $58, $50, <builtin_exp, >builtin_exp
     .byte 3, $48, $45, $58, <builtin_hex, >builtin_hex
@@ -26,9 +24,7 @@ builtin_names:
     .byte 3, $53, $49, $4E, <builtin_sin, >builtin_sin
     .byte 3, $53, $54, $52, <builtin_str, >builtin_str
     .byte 3, $54, $41, $4E, <builtin_tan, >builtin_tan
-    .byte 3, $55, $53, $45, <builtin_use, >builtin_use
     .byte 4, $41, $54, $41, $4E, <builtin_atan, >builtin_atan
-    .byte 4, $41, $54, $54, $52, <builtin_attr, >builtin_attr
     .byte 4, $42, $4F, $4F, $4C, <builtin_bool, >builtin_bool
     .byte 4, $43, $4F, $44, $45, <builtin_code, >builtin_code
     .byte 4, $45, $58, $45, $43, <builtin_exec, >builtin_exec
@@ -44,7 +40,6 @@ builtin_names:
     .byte 4, $54, $59, $50, $45, <builtin_type, >builtin_type
     .byte 4, $57, $47, $45, $54, <builtin_wget, >builtin_wget
     .byte 4, $57, $53, $45, $54, <builtin_wset, >builtin_wset
-    .byte 5, $43, $4C, $4F, $53, $45, <builtin_close, >builtin_close
     .byte 5, $46, $4C, $4F, $41, $54, <builtin_float, >builtin_float
     .byte 5, $49, $4E, $50, $55, $54, <builtin_input, >builtin_input
     .byte 5, $52, $41, $4E, $47, $45, <builtin_range, >builtin_range
@@ -55,7 +50,5 @@ builtin_names:
     .byte 6, $43, $55, $52, $53, $4F, $52, <builtin_cursor, >builtin_cursor
     .byte 6, $46, $4F, $52, $4D, $41, $54, <builtin_format, >builtin_format
     .byte 6, $4C, $4F, $43, $41, $4C, $53, <builtin_locals, >builtin_locals
-    .byte 6, $57, $49, $4E, $44, $4F, $57, <builtin_window, >builtin_window
     .byte 7, $47, $4C, $4F, $42, $41, $4C, $53, <builtin_globals, >builtin_globals
-    .byte 7, $52, $45, $46, $52, $45, $53, $48, <builtin_refresh, >builtin_refresh
     .byte 0

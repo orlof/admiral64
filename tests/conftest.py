@@ -1040,6 +1040,36 @@ SB_ZP = 0x08
 
 
 @pytest.fixture(scope="session")
+def wm_record(built) -> bytes:
+    """The WM library record: plugins/wmcore.asm built as a TYPE_CODE plugin,
+    then examples/wm.admiral packed (pack_object) with that core seeded as
+    WMCORE — the same bytes `make` writes to the disk as WM. Own output names
+    (``*_test.bin``) so make's build/ products are never touched."""
+    core = ROOT / "build" / "plugin_wmcore_test.bin"
+    r = subprocess.run(
+        [sys.executable, str(ROOT / "tools" / "build_plugin.py"),
+         str(ROOT / "plugins" / "wmcore.asm"), str(core)],
+        cwd=ROOT, capture_output=True, text=True)
+    assert r.returncode == 0, f"build_plugin failed:\n{r.stdout}{r.stderr}"
+    out = ROOT / "build" / "wm_test.bin"
+    r = subprocess.run(
+        [sys.executable, str(ROOT / "tools" / "pack_object.py"),
+         str(ROOT / "examples" / "wm.admiral"), str(out), "WM",
+         "--code", f"WMCORE={core}"],
+        cwd=ROOT, capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout + r.stderr
+    return out.read_bytes()
+
+
+@pytest.fixture
+def hw(hd, wm_record) -> Harness:
+    """`hd` with the WM library on the mock disk: tests start with
+    ``WM = LOAD("WM")`` (test_wm.LOADW) and call ``WM.WINDOW(...)`` etc."""
+    hd.kernal_mock.files[b"WM"] = wm_record
+    return hd
+
+
+@pytest.fixture(scope="session")
 def edit_plugin_record() -> bytes:
     out = ROOT / "build" / "plugin_edit.bin"
     r = subprocess.run(

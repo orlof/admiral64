@@ -33,7 +33,8 @@ Admiral64 is a self-hosted environment that boots from a `.PRG` on disk and give
  - a mark-and-sweep garbage collector for the dynamic heap,
  - native 6510 extensions via `call()` — drop to machine code for inner loops (see [EXTENSIONS.md](EXTENSIONS.md)),
  - hi-res (320×200) and multicolor (160×200) bitmap graphics via a `BITMAP()` memory-mode switch plus on-disk drawing libraries (`hires`, `mc`, `text`) loaded as ready-to-use dicts,
- - preemptive multitasking (up to four tasks) with `SPAWN()` and list-backed channels (`SEND` / `RECV` / `SLEEP`) — see below.
+ - preemptive multitasking (up to four tasks) with `SPAWN()` and list-backed channels (`SEND` / `RECV` / `SLEEP`) — see below,
+ - overlapping text windows (`WM = LOAD("WM")`), each task printing into its own — see below.
 
 Everything is written in 6510 assembly and assembles into one ~30 KB `admiral.prg`. There is no operating system underneath — Admiral *is* the operating system once it loads.
 
@@ -57,6 +58,18 @@ SPAWN("WHILE 1:\n  SEND(D, RECV(Q) * 2)", <"Q": Q, "D": D>)
 SEND(Q, 21)
 RECV(D)                    # 42
 ```
+
+<h6>Windows</h6>
+
+The window manager is a disk library, not part of the kernel: `WM = LOAD("WM")`.
+
+ - `P = WM.WINDOW(X=5, Y=3, W=20, H=8, T="LOG")` — opens a bordered window (outer rect in screen cells, title `T`) and makes it the current output target; omit `T` for a borderless one. The first window starts the desktop: the screen as it was becomes the fullscreen window `ROOT`.
+ - `WM.USE(P=P)` — route `PRINT` and the prompt into `P`; `WM.CUR()` is the current window. Each task has its own current window, and a new task starts in `ROOT`.
+ - `WM.AT(P=P, X=0, Y=0)` moves `P`'s cursor; `WM.ATTR(P=P, X=0, Y=0, W=10, F=1)` reverses ten cells of row 0 (`F=2` clears); `WM.CLOSE(P=P)`.
+ - `WM.REFRESH()` repaints everything (a window is a dict with `X Y W H T BUF R C`, so you may edit it and refresh). The focused task's window is white, the rest green; CTRL+C= cycles the keyboard focus.
+ - The kernel sets `PEEK(679)` when the desktop needs a repaint it cannot do itself (focus change, a task's window closed, `EDIT` left); the shell loop calls `WM.REFRESH()` when it sees it, provided `WM` is bound.
+
+`UI = LOAD("UI")` adds menus and dialogs on top: `UI.POPUP(T="FILE", I=["LOAD","SAVE"], X=2, Y=2, W=12)`, `UI.ALERT(...)`, `UI.ASK(...)`; `SPAWN(LOAD("SHWIN"))` opens a second shell in a window.
 
 **Atomicity guarantee.** A task switch only happens between statements, never inside one, so every builtin and method call — `SEND`, `RECV`, `APPEND`, `POP`, a subscript assignment — is atomic with respect to other tasks. No locks exist and none are needed for a single statement; an invariant that spans several statements (read, modify, write) is not protected. `FOR X IN Q` while another task appends is safe: the loop re-reads the length every iteration and may see the new items. Channels are plain lists, so an unread channel grows without bound.
 
@@ -92,4 +105,5 @@ This is a personal-fun project, not a polished product:
  - The interpreter is one-pass and could be a lot faster.
  - Integers are fixed 32-bit and wrap on overflow (no arbitrary precision); only division by zero traps.
  - Error reporting is minimal. You get a one-byte error code and a recovery to the prompt.
+ - RESTORE pauses everything (red border) until pressed again; that is the only debugger.
  - Bitmap graphics exist (hi-res + multicolor) but switching into them is a `BITMAP()` into a smaller-heap memory config, not a live mode flip. No sprites, no sound, no virtual memory. Just enough to play with the language.

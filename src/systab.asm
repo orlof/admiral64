@@ -2,7 +2,8 @@
 // systab.asm — the fixed-address system table (see sys.inc for the ABI).
 //
 // Emitted at $0810, right after the BASIC stub, BEFORE all kernel code, so
-// its addresses never move when the kernel is reassembled. Append-only.
+// its addresses never move when the kernel is reassembled. Append-only;
+// 64 slots ($0820-$08DF), 60 in use — slots 60-63 are reserved.
 // -----------------------------------------------------------------------------
 #importonce
 #import "defs.asm"
@@ -16,7 +17,8 @@
 .word FALSE
 .word INT_0
 .word INT_1
-.word 0, 0, 0                       // reserved → pad to SYS_TAB ($0820)
+.word wm_key_tab                    // SYSD_WM_KEYS
+.word 0, 0                          // reserved → pad to SYS_TAB ($0820)
 
 // --- jump slots ($0820) ------------------------------------------------------
 jmp sys_unimpl                      //  0 retired (v2 SYS_RELOC)
@@ -59,7 +61,27 @@ jmp sys_ljmp                        // 36 SYS_LJMP
 jmp sys_ljmp_ax                     // 37 SYS_LJMP_AX
 jmp sys_gate                        // 38 SYS_GATE
 jmp heap_realloc                    // 39 SYS_HEAP_REALLOC
-.for (var i=40; i<48; i++) {
+jmp wm_on                           // 40 SYS_WM_ON
+jmp wm_reactivate                   // 41 SYS_WM_REACTIVATE
+jmp dict_get                        // 42 SYS_DICT_GET
+jmp dict_set                        // 43 SYS_DICT_SET
+jmp dict_alloc                      // 44 SYS_DICT_ALLOC
+jmp list_alloc                      // 45 SYS_LIST_ALLOC
+jmp list_append                     // 46 SYS_LIST_APPEND
+jmp list_get                        // 47 SYS_LIST_GET
+jmp list_del                        // 48 SYS_LIST_DEL
+jmp list_len                        // 49 SYS_LIST_LEN
+jmp alloc                           // 50 SYS_ALLOC
+jmp alloc_inline_int                // 51 SYS_ALLOC_INLINE_INT
+jmp wm_dget_x                       // 52 SYS_WM_DGET_X
+jmp wm_dget_byte_x                  // 53 SYS_WM_DGET_BYTE_X
+jmp wm_interior                     // 54 SYS_WM_INTERIOR
+jmp wm_row40                        // 55 SYS_WM_ROW40
+jmp wm_find_idx_c                   // 56 SYS_WM_FIND_IDX_C
+jmp wm_blit_interior                // 57 SYS_WM_BLIT_INTERIOR
+jmp wm_focus_cur                    // 58 SYS_WM_FOCUS_CUR
+jmp _fs_push_ax                     // 59 SYS_FS_PUSH_AX
+.for (var i=60; i<64; i++) {
 jmp sys_unimpl                      // reserved
 }
 

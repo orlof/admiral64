@@ -44,10 +44,10 @@
 // -----------------------------------------------------------------------------
 gc_mark:
     // --- Phase 1: roots → gray. ------------------------------------
-    // Kernel-held window handles are roots too. Marked here, NOT at
-    // gc_mark_phase2 — phase 2 re-enters that label until a clean pass,
-    // and re-graying the roots each pass would never converge.
-    jsr wm_gc_mark_roots
+    // Kernel root slots (KROOTS, wmcore.asm) are roots too. Marked here,
+    // NOT at gc_mark_phase2 — phase 2 re-enters that label until a clean
+    // pass, and re-graying the roots each pass would never converge.
+    jsr kroots_mark
     jsr task_gc_mark_all             // every active task's RS is a root set
     jmp gc_mark_phase2
 

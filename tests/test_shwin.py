@@ -25,7 +25,9 @@ def scr(h, col, row):
 
 
 @pytest.fixture
-def hs(hd):
+def hs(hw):
+    # SHWIN loads the WM library itself (WM = LOAD("WM")), so it needs the
+    # `hw` disk, which already carries WM.
     for name in ("shell", "shwin"):
         out = ROOT / "build" / f"{name}_test.bin"
         r = subprocess.run(
@@ -33,8 +35,8 @@ def hs(hd):
              str(ROOT / "examples" / f"{name}.admiral"), str(out)],
             cwd=ROOT, capture_output=True, text=True)
         assert r.returncode == 0, r.stdout + r.stderr
-        hd.kernal_mock.files[name.upper().encode()] = out.read_bytes()
-    return hd
+        hw.kernal_mock.files[name.upper().encode()] = out.read_bytes()
+    return hw
 
 
 def test_shwin_opens_shell_window_in_bottom_right(hs):
@@ -51,7 +53,7 @@ def test_shwin_opens_shell_window_in_bottom_right(hs):
     h.mpu.pc = h.sym["parser_eval"]
     pend = h.sym["TASK_SWITCH_PENDING"]
     n = 0
-    for _ in range(60_000_000):
+    for _ in range(120_000_000):
         if h.kernal_mock.step_hook():
             continue
         if h.mpu.pc == sentinel + 1:

@@ -62,8 +62,17 @@ def test_code_call_five_args_no_crash(h):
     assert _eval_int(h, src) != 0
 
 
-def test_code_call_six_args_panics(h):
-    src = 'F = CODE("\\x60")\nF(1, 2, 3, 4, 5, 6)'
+def test_code_call_six_args_reach_b4_b5(h):
+    # Arg 6 lands in B4:B5 ($1C:$1D) — the WM plugin's ATTR needs six.
+    # LDA B4 ; STA W0 ; LDA B5 ; STA W0+1 ; CLC ; RTS → returns arg 6's handle
+    # address, which is a nonzero heap address.
+    code = "\\xA5\\x1C\\x85\\x10\\xA5\\x1D\\x85\\x11\\x18\\x60"
+    src = 'F = CODE("' + code + '")\nF(1, 2, 3, 4, 5, 6)'
+    assert _eval_int(h, src) != 0
+
+
+def test_code_call_seven_args_panics(h):
+    src = 'F = CODE("\\x60")\nF(1, 2, 3, 4, 5, 6, 7)'
     payload = list(src.encode("ascii"))
     handle = h.alloc_str(len(payload))
     h.write_bytes(h.read_word(handle) + 2, payload)

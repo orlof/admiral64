@@ -10,16 +10,16 @@
 
 * = $0801 "Stub"
 
-// BASIC upstart stub: 10 SYS2224  → SYS $08B0 → label `cold`. The gap
-// between the stub and $0880 holds the fixed-address system table
+// BASIC upstart stub: 10 SYS2272  → SYS $08E0 → label `cold`. The gap
+// between the stub and $08E0 holds the fixed-address system table
 // (systab.asm) that disk-loaded TYPE_CODE plugins link against.
-// Layout: [link $080B][line 10][SYS $9E]["2224"][eol $00][eop $00 $00].
-.byte $0B, $08, $0A, $00, $9E, $32, $32, $32, $34, $00, $00, $00
+// Layout: [link $080B][line 10][SYS $9E]["2272"][eol $00][eop $00 $00].
+.byte $0B, $08, $0A, $00, $9E, $32, $32, $37, $32, $00, $00, $00
 
 #import "systab.asm"
 
 * = SYS_TAB_END "Code"
-.if (* != $08B0) .error "kernel code must start at $08B0 (BASIC stub SYS target)"
+.if (* != $08E0) .error "kernel code must start at $08E0 (BASIC stub SYS target)"
 
 // cold — the SYS / RESET entry. Defaults the heap config to text (full heap),
 // then falls into boot. BITMAP(bool) sets GFX_CONFIG itself and JMPs to `boot`
@@ -292,9 +292,9 @@ _eh_unwound:
 
     // WM recovery: drop a stale EDIT screen lock and route the error output
     // to ROOT — a panic mid-program may have left an arbitrary window (or
-    // the locked fullscreen) as the target. wm_use/wm_refresh are V4' and
-    // the stacks were just reset, so calling them here is safe. A spawned
-    // task keeps its own window instead (re-derived; ROOT if it is gone).
+    // the locked fullscreen) as the target. The sub-calls are V4' and the
+    // stacks were just reset, so calling them here is safe. A spawned task
+    // keeps its own window instead (re-derived; ROOT if it is gone).
     lda ts_cur
     beq _eh_wm0
     jsr wm_panic_reset_task
@@ -646,219 +646,58 @@ SAVED_D016:      .byte $C8          // 40-col, MCM=0 (mono)
 SAVED_DD00_BANK: .byte $00          // CIA2 bank bits = bank 3
 
 // -----------------------------------------------------------------------------
-// nmi_handler — RESTORE key = pause + status banner. Press RESTORE once to
-// freeze execution and overlay a 4-word status line on row 0 (heap-free,
-// handle-table-bytes, FS depth, RS depth — each 4 hex chars in inverse video,
-// space-separated). Press RESTORE again to dismiss; row is restored from a
-// 40-byte scratch and execution resumes.
+// nmi_handler — RESTORE key = pause. Press RESTORE once to freeze execution
+// (the border turns red); press it again to resume. (The status banner that
+// used to overlay row 0 is gone — PLANS/multitasking.md stage 5; MEM() and the
+// WM plugin cover the heap figures.)
 //
 // Both entry paths ($FFFA direct via RAM, $0318 via KERNAL ROM's JMP) arrive
 // with identical stack state: only [PC_lo, PC_hi, P] from the NMI hardware
 // push. KERNAL's $FE43 entry is just SEI / JMP ($0318) — it does NOT push
-// A/X/Y, so we save them ourselves below.
+// A/X/Y, so we save what we use ourselves.
 //
 // Second-press detection is a software flag, not CIA2: RESTORE on the C64
 // is wired directly to /NMI through a 555 monostable, bypassing CIA2 ICR
 // entirely — there is no flag bit that latches "RESTORE was pressed". So
 // the first invocation sets NMI_PAUSED=1 and busy-waits for it to flip;
 // the second invocation re-enters via NMI, sees NMI_PAUSED!=0, clears it
-// and RTIs, freeing the first instance's wait loop to restore the screen.
+// and RTIs, freeing the first instance's wait loop.
 //
 // PAUSE_BLOCKED guard: while a disk operation is in flight, $01 may be set
-// to MEM_KERNAL by a kjsr_* wrapper. Writing $D800 then hits RAM under the
-// bank, not color RAM — banner would be invisible. When PAUSE_BLOCKED != 0
-// we silently dismiss after $01 normalisation.
+// to MEM_KERNAL by a kjsr_* wrapper and the drive is mid-transfer; a pause
+// there would time the bus out, so the press is silently ignored.
 nmi_handler:
     pha
-    txa
-    pha
-    tya
-    pha
+    lda NMI_PAUSED
+    beq _nmi_first                   // 0 → first press: pause
+    // Second press while paused: clear the flag and RTI; the first
+    // instance's wait loop then exits.
+    lda #0
+    sta NMI_PAUSED
+    beq _nmi_exit
+_nmi_first:
+    lda PAUSE_BLOCKED
+    bne _nmi_exit                    // disk I/O in flight — ignore
     lda $01
     pha
     lda #MEM_IO                      // I/O at $D000 — steady-state $34 has no I/O
     sta $01
-    // Save W0 — the banner math (NEXT_HANDLE - NEXT_DATA etc.) stashes results
-    // there before calling _nmi_word_at_x. The interrupted V4' routine is
-    // allowed to hold live state in W0..W3 / B0..B7 (preamble preserves them
-    // across calls), so we must not clobber W0 asynchronously.
-    lda W0
+    lda $D020
     pha
-    lda W0+1
-    pha
-
-    lda NMI_PAUSED
-    beq _nmi_first                   // 0 → first press, draw banner & wait
-    // Second press while banner showing: clear flag and RTI; the first
-    // instance's wait loop will then exit and restore the screen.
-    lda #0
-    sta NMI_PAUSED
-    jmp _nmi_exit
-
-_nmi_first:
-    lda PAUSE_BLOCKED
-    beq _nmi_run                     // not blocked — show banner
-    jmp _nmi_exit                    // disk I/O in flight — silent dismiss
-_nmi_run:
-
-    // Save row 0 (40 chars).
-    ldy #39
-_nmi_save:
-    lda $0400,y
-    sta NMI_SCRATCH,y
-    dey
-    bpl _nmi_save
-
-    // Build banner: "nnnn nnnn nnnn nnnn" at cols 0-18, spaces 19-39.
-    sec
-    lda NEXT_HANDLE
-    sbc NEXT_DATA
-    sta W0
-    lda NEXT_HANDLE+1
-    sbc NEXT_DATA+1
-    sta W0+1
-    ldx #0
-    jsr _nmi_word_at_x
-    lda #$20
-    sta $0400+4
-
-    sec
-    lda HEAP_TOP                       // dynamic ceiling (config-dependent)
-    sbc NEXT_HANDLE
-    sta W0
-    lda HEAP_TOP+1
-    sbc NEXT_HANDLE+1
-    sta W0+1
-    ldx #5
-    jsr _nmi_word_at_x
-    lda #$20
-    sta $0400+9
-
-    // FS / RS depth of the running task, from its block (W0 is saved).
-    ldx ts_cur
-    lda #1
-    jsr _tb_end                      // W0 = FS end
-    sec
-    lda W0
-    sbc FSP
-    sta W0
-    lda W0+1
-    sbc FSP+1
-    sta W0+1
-    ldx #10
-    jsr _nmi_word_at_x
-    lda #$20
-    sta $0400+14
-
-    ldx ts_cur
-    lda #0
-    jsr _tb_end                      // W0 = RS end
-    sec
-    lda W0
-    sbc RSP
-    sta W0
-    lda W0+1
-    sbc RSP+1
-    sta W0+1
-    ldx #15
-    jsr _nmi_word_at_x
-
-    // Pad cols 19..39 with spaces.
-    ldy #19
-    lda #$20
-_nmi_pad:
-    sta $0400,y
-    iny
-    cpy #40
-    bne _nmi_pad
-
-    // Inverse-video colour overlay on row 0 (red, COLOR_RED=2).
-    lda #2
-    ldy #39
-_nmi_red:
-    sta $D800,y
-    dey
-    bpl _nmi_red
-
-    // Mark paused, then busy-wait for second RESTORE press. The second NMI
-    // re-enters this handler, clears NMI_PAUSED, and RTIs back here.
+    lda #2                           // red border = paused
+    sta $D020
     lda #1
     sta NMI_PAUSED
 _nmi_wait:
     lda NMI_PAUSED
     bne _nmi_wait
-
-    // Restore row 0 chars and default colour.
-    ldy #39
-_nmi_restore:
-    lda NMI_SCRATCH,y
-    sta $0400,y
-    dey
-    bpl _nmi_restore
-
-    lda #COLOR_FG
-    ldy #39
-_nmi_uncolor:
-    sta $D800,y
-    dey
-    bpl _nmi_uncolor
-
-_nmi_exit:
     pla
-    sta W0+1
-    pla
-    sta W0
+    sta $D020
     pla
     sta $01
-    pla
-    tay
-    pla
-    tax
+_nmi_exit:
     pla
     rti
-
-// Helper: write 4 hex screen-codes from W0 starting at column X on row 0.
-_nmi_word_at_x:
-    lda W0+1
-    pha
-    lsr
-    lsr
-    lsr
-    lsr
-    jsr _nmi_nib
-    sta $0400,x
-    inx
-    pla
-    and #$0F
-    jsr _nmi_nib
-    sta $0400,x
-    inx
-    lda W0
-    pha
-    lsr
-    lsr
-    lsr
-    lsr
-    jsr _nmi_nib
-    sta $0400,x
-    inx
-    pla
-    and #$0F
-    jsr _nmi_nib
-    sta $0400,x
-    rts
-
-// Convert nibble 0..15 in A to screen code in upper-case charset.
-//   0..9  → $30..$39 (digits)
-//   A..F  → $01..$06 (uppercase letters)
-_nmi_nib:
-    cmp #10
-    bcc !+
-    sbc #9                           // carry already set
-    rts
-!:
-    adc #$30                         // carry clear from cmp
-    rts
 
 #import "plugin_rt.asm"
 #import "stacks.asm"
@@ -890,7 +729,7 @@ _nmi_nib:
 #import "statics.asm"
 #import "int_to_str.asm"
 #import "screen.asm"
-#import "wm.asm"
+#import "wmcore.asm"
 #import "task.asm"
 #import "keyboard.asm"
 #import "print.asm"

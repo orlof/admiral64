@@ -29,6 +29,7 @@
 
 #importonce
 #import "defs.asm"
+#import "sys.inc"
 #import "stacks.asm"
 #import "preamble.asm"
 #import "handle.asm"
@@ -209,7 +210,8 @@ TASK_TICKS:          .byte 0
 // via the IRQ. CBM_LAST latches the chord level for edge detection.
 TASK_FOCUS: .byte 0
 CBM_LAST:   .byte 0
-WM_REFRESH_PENDING: .byte 0          // focus changed -> repaint colors
+// WM_REFRESH_PENDING ($02A7, sys.inc WM_PENDING_ADDR): focus changed / window
+// gone -> the WM plugin's REFRESH repaints. Defined in wmcore.asm.
 
 // -----------------------------------------------------------------------------
 // task_init — boot: task 0 = the running REPL; others free.
@@ -221,6 +223,13 @@ task_init:
     sta TASK_FOCUS
     sta CBM_LAST
     sta WM_REFRESH_PENDING
+    sta wm_cur_h                     // fullscreen (fixed RAM: not in the PRG image)
+    sta wm_cur_h+1
+    ldx #2*KROOT_COUNT-1
+!:
+    sta KROOTS,x                     // root slots empty (fixed RAM too)
+    dex
+    bpl !-
     lda #TASK_SLICE_TICKS
     sta TASK_TICKS
     ldx #MAX_TASKS-1
@@ -984,10 +993,10 @@ _bsp_zero:
     lda WM_FLAGS
     lsr
     bcc _bsp_win0
-    lda wm_root_h
+    lda KROOTS+2*KROOT_ROOT
     sta ($4C),y
     iny
-    lda wm_root_h+1
+    lda KROOTS+2*KROOT_ROOT+1
     sta ($4C),y
     jmp _bsp_win_done
 _bsp_win0:

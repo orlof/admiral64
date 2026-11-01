@@ -13,6 +13,7 @@ from __future__ import annotations
 import pytest
 
 from test_parser import _eval, _eval_str
+from test_wm import run as wrun
 
 SCREEN = 0x0400
 
@@ -161,17 +162,19 @@ def test_getc_yields_to_task_while_waiting(hd):
     assert scr(hd, 0, 14) == 0x19       # 'Y' — task ran during the GETC wait
 
 
-def test_each_task_writes_to_its_own_window(h):
+def test_each_task_writes_to_its_own_window(hw):
     # The crash fix: current-window is per-task. Task 1 opens window A and
     # prints into it; main opens window B and prints into it. Neither's output
     # lands in the other's window (shared global current-window used to cross
     # them and overflow a heap buffer -> GC JAM).
-    # (The task stays alive on a YIELD: a task's window closes when it exits.)
-    src = ('SPAWN("A = WINDOW(2, 2, 8, 4, \\"A\\")\\nPRINT \\"X\\"\\nYIELD()")\n'
+    # (The task stays alive on a YIELD: a task's window closes when it exits.
+    # The WM library is handed to the task through its ENV.)
+    h = hw
+    src = ('SPAWN("A = WM.WINDOW(X=2, Y=2, W=8, H=4, T=\\"A\\")\\nPRINT \\"X\\"\\nYIELD()", <"WM": WM>)\n'
            'YIELD()\n'                                   # task: opens A, prints X, parks
-           'B = WINDOW(20, 2, 8, 4, "B")\n'
+           'B = WM.WINDOW(X=20, Y=2, W=8, H=4, T="B")\n'
            'PRINT "Y"')
-    run(h, src, max_steps=20_000_000)
+    wrun(h, src, max_steps=40_000_000)
     # A interior origin (3,3); X there. B interior origin (21,3); Y there.
     assert scr(h, 3, 3) == 0x18       # 'X' in task's window A
     assert scr(h, 21, 3) == 0x19      # 'Y' in main's window B
@@ -261,36 +264,46 @@ def test_line_editor_state_is_per_task(h):
 
 # --- window lifecycle across tasks -------------------------------------------
 
+def _windows_handle(h):
+    return h.read_word(h.sym["KROOTS_BASE"] + 2 * 2)        # KROOT_WINDOWS
+
+
 def _windows_len(h):
-    wl = h.read_word(h.sym["wm_windows"])
-    ptr = h.read_word(wl)              # H_PTR
-    return h.read_word(ptr)            # O_LEN
+    ptr = h.read_word(_windows_handle(h))              # H_PTR
+    return h.read_word(ptr)                            # O_LEN
 
 
-def test_resume_after_window_closed_falls_back_to_root(h):
+def test_resume_after_window_closed_falls_back_to_root(hw):
     """A task suspended with window A current; A vanishes from WINDOWS while
     it sleeps (another task closed it). On resume the task must reattach to
     ROOT instead of panicking in wm_reactivate → error_handler."""
-    src = ('SPAWN("W = WINDOW(2, 2, 10, 5, \\"A\\")\\nYIELD()\\nCURSOR(0, 20)\\nPRINT \\"K\\"")\n'
+    h = hw
+    src = ('SPAWN("W = WM.WINDOW(X=2, Y=2, W=10, H=5, T=\\"A\\")\\nYIELD()\\nCURSOR(0, 20)\\nPRINT \\"K\\"", <"WM": WM>)\n'
            'YIELD()')
-    run(h, src, max_steps=20_000_000)
+    wrun(h, src, max_steps=40_000_000)
     assert _windows_len(h) == 2
     # Drop the task's window from WINDOWS (last element): O_LEN = 1.
-    wl = h.read_word(h.sym["wm_windows"])
-    h.write_word(h.read_word(wl), 1)
+    h.write_word(h.read_word(_windows_handle(h)), 1)
     # Resume the task from a fresh main program.
     run(h, 'YIELD()', max_steps=20_000_000)
     assert scr(h, 0, 20) == 0x0B        # 'K' printed via ROOT, no panic
     assert h.mpu.memory[h.sym["t_state"] + 1] == 0     # ...and the task ran to its end
 
 
-def test_task_exit_closes_its_window(h):
-    """A task that opened a window and exits normally: the window leaves
-    WINDOWS and the screen is repainted (its frame corner disappears)."""
-    run(h, 'SPAWN("W = WINDOW(2, 2, 10, 5, \\"A\\")")\nYIELD()', max_steps=20_000_000)
+def test_task_exit_closes_its_window(hw):
+    """A task that opened a window and exits normally: the kernel drops the
+    window from WINDOWS and requests a repaint (WM_REFRESH_PENDING); the
+    WM library's REFRESH then erases its frame."""
+    h = hw
+    wrun(h, 'SPAWN("W = WM.WINDOW(X=2, Y=2, W=10, H=5, T=\\"A\\")", <"WM": WM>)\nYIELD()',
+         max_steps=40_000_000)
     assert h.mpu.memory[h.sym["t_state"] + 1] == 0     # task exited
     assert _windows_len(h) == 1                        # only ROOT left
+    assert h.mpu.memory[h.sym["WM_REFRESH_PENDING"]] == 1
+    assert scr(h, 2, 2) == 0x70                        # stale frame until a repaint
+    wrun(h, 'WM.REFRESH()')
     assert scr(h, 2, 2) != 0x70                        # frame corner repainted
+    assert h.mpu.memory[h.sym["WM_REFRESH_PENDING"]] == 0
 
 
 # --- panics inside a spawned task --------------------------------------------
@@ -352,12 +365,14 @@ def test_panic_in_task_restarts_task_shell(hd):
     assert hd.mpu.memory[hd.sym["t_state"] + 1] == 1   # task parked in its shell
 
 
-def test_panic_in_windowed_task_keeps_its_window(hd):
+def test_panic_in_windowed_task_keeps_its_window(hw):
     """The task's output target after a panic is its own window, not ROOT."""
-    body = ('W = WINDOW(2, 2, 12, 6, "A")\n'
+    hd = hw
+    body = ('W = WM.WINDOW(X=2, Y=2, W=12, H=6, T="A")\n'
             'SHELL = "PRINT \\"Z\\"\\nYIELD()"\n'
             'FOO')
-    src = ('SPAWN("' + _q(body) + '")\n'
+    src = ('WM = LOAD("WM")\n'
+           'SPAWN("' + _q(body) + '", <"WM": WM>)\n'
            'YIELD()')
     _run_through_panics(hd, src)
     # The error text and the 'Z' both landed inside A's interior (cols 3..12,
