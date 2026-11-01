@@ -109,10 +109,12 @@ def test_insert_newline_marks_screen_dirty(h):
     assert h.mpu.memory[a["edit_dirty"]] & 0x02  # full screen dirty
 
 
-def test_insert_full_buffer_no_op(h):
-    """Insert into a buffer with no gap is a silent no-op."""
+def test_insert_full_buffer_without_handle_is_no_op(h):
+    """A full buffer that has no backing heap handle (hand-set, as here)
+    cannot grow: the insert is a silent no-op."""
     base = 0xC800
     a = _addrs(h)
+    h.write_word(h.sym["edit_buf_handle"], 0)
     # Buffer fully populated: gap_start == gap_end == buf_end.
     h.write_word(a["edit_buf_start"], base)
     h.write_word(a["edit_buf_end"], base + 4)
@@ -123,6 +125,92 @@ def test_insert_full_buffer_no_op(h):
         h.mpu.memory[base + i] = ch
     h.call("edit_insert_char", a=ord("E"))
     assert _logical(h) == b"ABCD"
+
+
+# --- edit_grow via SYS_HEAP_REALLOC ----------------------------------------
+
+H_PTR = 0
+H_SIZE = 2
+O_LEN = 0
+O_HEADER = 2
+NEXT_DATA_ZP = 0x22
+NEXT_HANDLE_ZP = 0x20
+RESERVED_TAIL_ZP = 0x2D
+GROW_BY = 1024
+
+
+def _heap_buffer(h, capacity: int) -> int:
+    """Allocate a real TYPE_STR buffer like the EDIT prologue does, init the
+    editor state on it and record the handle for edit_grow. Returns handle."""
+    handle = h.alloc_str(capacity)
+    h.write_word(W0, h.read_word(handle + H_PTR) + O_HEADER)
+    h.write_word(W2, capacity)
+    h.call("edit_init")
+    h.write_word(h.sym["edit_buf_handle"], handle)
+    return handle
+
+
+def _type(h, text: bytes) -> None:
+    for ch in text:
+        h.call("edit_insert_char", a=ch, max_steps=5_000_000)
+
+
+def test_insert_full_buffer_grows_in_place_when_topmost(h):
+    """Buffer is the topmost heap block: the 5th char into a 4-byte buffer
+    grows it by GROW_BY without moving it (NEXT_DATA just bumps)."""
+    handle = _heap_buffer(h, 4)
+    ptr = h.read_word(handle + H_PTR)
+    nd = h.read_word(NEXT_DATA_ZP)
+    a = _addrs(h)
+    _type(h, b"ABCDE")
+    assert _logical(h) == b"ABCDE"
+    assert h.read_word(handle + H_PTR) == ptr
+    assert h.read_word(handle + H_SIZE) == 4 + GROW_BY + O_HEADER
+    assert h.read_word(ptr + O_LEN) == 4 + GROW_BY
+    assert h.read_word(NEXT_DATA_ZP) == nd + GROW_BY
+    assert h.read_word(a["edit_buf_start"]) == ptr + O_HEADER
+    assert h.read_word(a["edit_buf_end"]) == ptr + O_HEADER + 4 + GROW_BY
+    # gap now holds GROW_BY - 1 bytes (one consumed by 'E'); cursor at end.
+    assert h.read_word(a["edit_gap_end"]) - h.read_word(a["edit_gap_start"]) == GROW_BY - 1
+    assert h.read_word(a["edit_pos"]) == h.read_word(a["edit_gap_end"])
+
+
+def test_insert_full_buffer_grows_by_copy_when_buried(h):
+    """Something allocated above the buffer (another task, say): the grow
+    falls back to carve+copy; every editor pointer is rebased onto the new
+    payload and the text survives, gap in the middle included."""
+    handle = _heap_buffer(h, 4)
+    blocker = h.alloc_str(3)
+    bptr = h.read_word(blocker + H_PTR)
+    a = _addrs(h)
+    _type(h, b"ABCD")
+    # Cursor between B and C, then type X → gap sits mid-buffer when it fills.
+    h.write_word(a["edit_pos"], h.read_word(a["edit_buf_start"]) + 2)
+    _type(h, b"X")
+    assert _logical(h) == b"ABXCD"
+    new_ptr = h.read_word(handle + H_PTR)
+    assert new_ptr > bptr                                    # moved above
+    assert h.read_word(handle + H_SIZE) == 4 + GROW_BY + O_HEADER
+    assert h.read_word(a["edit_buf_start"]) == new_ptr + O_HEADER
+    assert h.read_word(a["edit_buf_end"]) == new_ptr + O_HEADER + 4 + GROW_BY
+    assert h.read_word(a["edit_line"]) == new_ptr + O_HEADER
+    assert h.read_word(a["edit_view_start"]) == new_ptr + O_HEADER
+    assert h.read_word(RESERVED_TAIL_ZP) == handle
+    assert h.read_word(blocker + H_PTR) == bptr              # untouched
+
+
+def test_insert_full_buffer_drops_char_when_heap_full(h):
+    """No room anywhere: the grow is refused and the char is dropped — the
+    editor keeps running instead of OOM-panicking the text away."""
+    handle = _heap_buffer(h, 4)
+    _type(h, b"ABCD")
+    h.write_word(NEXT_HANDLE_ZP, h.read_word(NEXT_DATA_ZP) + 6)   # gap = 6
+    nd = h.read_word(NEXT_DATA_ZP)
+    _type(h, b"E")
+    assert _logical(h) == b"ABCD"
+    assert h.read_word(handle + H_SIZE) == 4 + O_HEADER
+    assert h.read_word(NEXT_DATA_ZP) == nd
+    assert h.mpu.memory[0x27] == 0                              # ERROR_CODE
 
 
 # --- edit_gap_move ---------------------------------------------------------

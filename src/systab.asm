@@ -58,7 +58,8 @@ jmp sys_lcall                       // 35 SYS_LCALL
 jmp sys_ljmp                        // 36 SYS_LJMP
 jmp sys_ljmp_ax                     // 37 SYS_LJMP_AX
 jmp sys_gate                        // 38 SYS_GATE
-.for (var i=39; i<48; i++) {
+jmp heap_realloc                    // 39 SYS_HEAP_REALLOC
+.for (var i=40; i<48; i++) {
 jmp sys_unimpl                      // reserved
 }
 

@@ -117,10 +117,11 @@ jälkeen. Pinnausta ei ole.
 
 Slotit (`sys.inc`, append-only): 0 poistettu käytöstä (oli `SYS_RELOC`,
 osoittaa `sys_unimpl`iin), 34 `SYS_LENTER`, 35 `SYS_LCALL`, 36 `SYS_LJMP`,
-37 `SYS_LJMP_AX`, 38 `SYS_GATE`. `sys_lret` on kernelin sisäinen osoite,
-jonka `lcall` ja portti pushaavat. GATE-merkityt slotit: `SYS_STR_ALLOC`,
-`SYS_ARRAY_REPEAT`, `SYS_SCREEN_LOCK`, `SYS_SCREEN_UNLOCK`. Merkintä on
-osa ABI-sopimusta: slotti, joka alkaa allokoida, on merkittävä.
+37 `SYS_LJMP_AX`, 38 `SYS_GATE`, 39 `SYS_HEAP_REALLOC`. `sys_lret` on
+kernelin sisäinen osoite, jonka `lcall` ja portti pushaavat. GATE-merkityt
+slotit: `SYS_STR_ALLOC`, `SYS_ARRAY_REPEAT`, `SYS_HEAP_REALLOC`,
+`SYS_SCREEN_LOCK`, `SYS_SCREEN_UNLOCK`. Merkintä on osa ABI-sopimusta:
+slotti, joka alkaa allokoida, on merkittävä.
 Toteutus `plugin_rt.asm`.
 
 `CODE(s)` kehystää blobin kolmella tavulla (`jsr SYS_LENTER`); vanha

@@ -503,86 +503,83 @@ edit_init:
 
 
 // -----------------------------------------------------------------------------
-// edit_grow — extend the buffer by EDIT_BUF_GROW_BY bytes IN PLACE.
+// edit_grow — extend the buffer by EDIT_BUF_GROW_BY bytes via SYS_HEAP_REALLOC.
 //
-// The editor's main loop has a strict "no allocation" invariant, so the
-// editor's buffer is guaranteed to be the topmost heap allocation while
-// editing. That means the free region just above edit_buf_end (between
-// NEXT_DATA and NEXT_HANDLE) is unclaimed — we can simply bump NEXT_DATA up
-// by GROW_BY bytes, update the handle's H_SIZE / O_LEN, shift the post-gap
-// region of the buffer upward by GROW_BY (reverse copy), and widen the gap.
-// No alloc, no GC, no handle re-deref — pointers stay valid throughout.
+// The kernel grows the buffer in place when it is the topmost heap block (the
+// usual case: nothing allocates during an edit session) and falls back to
+// carve-and-copy when something else — another task, typically — has
+// allocated above it. Either way the handle stays put; the payload may move
+// and the realloc may run the GC, which may also move this code (hence
+// scall). After the call every editor pointer is rebased through the handle,
+// then the post-gap text is shifted up by GROW_BY to widen the gap.
 //
 //   in:  buffer is gap-full (caller already detected gap_start == gap_end).
-//   out: gap is GROW_BY bytes wide, post-gap content shifted up, all
-//        editor pointers other than gap_end/buf_end unchanged.
-//        Silent no-op if NEXT_DATA + GROW_BY > NEXT_HANDLE (heap full).
+//   out: gap is GROW_BY bytes wide, post-gap content shifted up, all editor
+//        pointers rebased onto the (possibly moved) payload.
+//        Silent no-op when the heap cannot supply the bytes — the caller
+//        drops the char; an editor must not OOM-panic the user's text away —
+//        or when there is no buffer handle (unit tests driving a hand-set
+//        buffer).
+//   clobbers: A, X, Y, W0, W1, W2, W3.
 // -----------------------------------------------------------------------------
 edit_grow:
-    // ---- Safety: only grow if the buffer is the topmost heap allocation
-    // (edit_buf_end == NEXT_DATA). The editor's main-loop "no alloc"
-    // invariant guarantees this in normal use; we check it anyway so a
-    // misuse (e.g., test calling edit_insert_char directly with a hand-set
-    // buffer not anchored to NEXT_DATA) silently no-ops instead of stomping
-    // other heap data.
-    ldy #edit_buf_end
-    lda (SB),y
-    cmp NEXT_DATA
-    bne _eg_bail
-    iny
-    lda (SB),y
-    cmp NEXT_DATA+1
-    beq _eg_at_top
-_eg_bail:
-    rts
-_eg_at_top:
-
-    // ---- Headroom check: gap = NEXT_HANDLE - NEXT_DATA; need GROW_BY. ----
-    sec
-    lda NEXT_HANDLE
-    sbc NEXT_DATA
-    tay                              // Y = gap low
-    lda NEXT_HANDLE+1
-    sbc NEXT_DATA+1
-    tax                              // X = gap high
-    // Compare gap (X:Y) vs GROW_BY.
-    tya
-    cmp #<EDIT_BUF_GROW_BY
-    txa
-    sbc #>EDIT_BUF_GROW_BY
-    bcs _eg_have_room
-    rts                              // not enough room — silent no-op
-_eg_have_room:
-
-    // ---- Bump NEXT_DATA by GROW_BY. ----
-    clc
-    lda NEXT_DATA
-    adc #<EDIT_BUF_GROW_BY
-    sta NEXT_DATA
-    lda NEXT_DATA+1
-    adc #>EDIT_BUF_GROW_BY
-    sta NEXT_DATA+1
-
-    // ---- Update handle's H_SIZE (+= GROW_BY). ----
     ldws(edit_buf_handle, W0)
+    lda W0
+    ora W0+1
+    bne _eg_have_handle
+    rts
+_eg_have_handle:
+    jsr SYS_RS_PUSH_W0               // RS: [.., buf] — realloc pops it
+    // ALLOC_SIZE = new payload size = (H_SIZE - O_HEADER) + GROW_BY
     ldy #H_SIZE
     clc
     lda (W0),y
-    adc #<EDIT_BUF_GROW_BY
-    sta (W0),y
+    adc #<(EDIT_BUF_GROW_BY - O_HEADER)
+    sta ALLOC_SIZE
     iny
     lda (W0),y
-    adc #>EDIT_BUF_GROW_BY
-    sta (W0),y
+    adc #>(EDIT_BUF_GROW_BY - O_HEADER)
+    sta ALLOC_SIZE+1
+    scall(SYS_HEAP_REALLOC)          // A = 1 grown, 0 refused
+    tax
+    bne _eg_grown
+    rts
+_eg_grown:
 
-    // ---- Update O_LEN at the payload header (= buf_start - O_HEADER). ----
+    // ---- Rebase the seven pointer words (buf_start .. view_start) by
+    // delta = current payload base - buf_start (0 when grown in place). ----
+    ldws(edit_buf_handle, W0)
+    jsr SYS_DEREF_W0_TO_W2           // W2 = current payload base
     sec
     ldy #edit_buf_start
+    lda W2
+    sbc (SB),y
+    sta W1
+    iny
+    lda W2+1
+    sbc (SB),y
+    sta W1+1                         // W1 = delta
+    ldy #edit_buf_start
+_eg_rebase:
+    clc
     lda (SB),y
-    sbc #O_HEADER
-    sta W0
+    adc W1
+    sta (SB),y
     iny
     lda (SB),y
+    adc W1+1
+    sta (SB),y
+    iny
+    cpy #edit_buf_start + 14
+    bne _eg_rebase
+
+    // ---- O_LEN (capacity, as alloc wrote it) += GROW_BY. The header sits
+    // O_HEADER bytes below the payload base. ----
+    sec
+    lda W2
+    sbc #O_HEADER
+    sta W0
+    lda W2+1
     sbc #0
     sta W0+1
     ldy #O_LEN
@@ -747,10 +744,9 @@ edit_insert_char:
     cmpss(edit_gap_start, edit_gap_end)
     bne _eic_have_room
     // Gap collapsed — buffer full. Try to grow it by EDIT_BUF_GROW_BY bytes.
-    // edit_grow may refuse (e.g., heap full, or the buffer isn't actually
-    // the topmost heap allocation), in which case the gap stays empty and
-    // we silently drop the char — same fail-safe behaviour as before grow
-    // existed.
+    // edit_grow may refuse (heap full, or no buffer handle), in which case
+    // the gap stays empty and we silently drop the char — same fail-safe
+    // behaviour as before grow existed.
     lcall(edit_grow)
     cmpss(edit_gap_start, edit_gap_end)
     bne _eic_have_room

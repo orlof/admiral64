@@ -44,7 +44,7 @@ The 64 KB address space is partitioned at assembly time, with the C64's ROM over
 - `$9800 .. $A470` — task save area (`TASK_AREA_START`, `task.asm`): tasks 1-3's FS/RS plus every task's switch images (HW stack, ZP file, lexer indent state, line editor).
 - `$A470 .. $FFF8` — data heap. Data blocks grow UP from `$A470`; handle table grows DOWN from `$FFF8` (just below the IRQ/NMI/RESET vectors at `$FFFA-$FFFF`). Net heap is ~30 KB.
 
-Heap allocation uses handle indirection (handles grow down from `HEAP_HANDLE_START = $FFF8`; data blocks grow up from `HEAP_DATA_START = $A470`, read at runtime from the `HEAP_BASE` static so tests can relocate it). Mark-and-sweep GC triggers every `HEAP_GC_TRIGGER` allocations. Allocation is in `alloc.asm`; GC lives in `gc.asm`.
+Heap allocation uses handle indirection (handles grow down from `HEAP_HANDLE_START = $FFF8`; data blocks grow up from `HEAP_DATA_START = $A470`, read at runtime from the `HEAP_BASE` static so tests can relocate it). Mark-and-sweep GC triggers every `HEAP_GC_TRIGGER` allocations. Allocation is in `alloc.asm`; GC lives in `gc.asm`. Growing an existing object (list append, the EDIT buffer) goes through `heap_realloc` (`SYS_HEAP_REALLOC` for plugins): in place when the object is the topmost data block, otherwise carve + copy + relink to the RESERVED tail; it returns A=0 instead of panicking when the heap is full.
 
 ### $01 banking — load-bearing
 Steady state is `$01 = $34` (MEM_NORMAL): BASIC + KERNAL + I/O all banked OUT. Brief bracketed flips:

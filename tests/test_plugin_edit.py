@@ -7,8 +7,8 @@ from __future__ import annotations
 
 import pytest
 
-from test_parser import _stub_getin_queue, _eval_to_str, place_str
-from conftest import RV
+from test_parser import _stub_getin_queue, _eval_to_str, place_str, KERNAL_GETIN
+from conftest import RV, NEXT_HANDLE_ZP
 
 pytestmark = []
 
@@ -20,6 +20,33 @@ def he(hd, edit_plugin_record):
 
 
 LOADE = 'E = LOAD("EDIT")\n'
+
+
+def _stub_getin_queue_big_heap(h, bytes_in: bytes) -> None:
+    """Same GETIN stub as test_parser's, but with the key queue at $FD00
+    (cursor $FCFF) and NEXT_HANDLE at $FC00, so the heap runs $A470-$FC00
+    (~22 KB) instead of ending at $C000. The growth tests need the room: the
+    3 KB plugin, a >1 KB seed string, the buffer grown to 2 KB and the
+    result string do not fit in 7 KB."""
+    h.write_word(NEXT_HANDLE_ZP, 0xFC00)
+    assert len(bytes_in) <= 255
+    h.mpu.memory[0xFCFF] = 0
+    for i, b in enumerate(bytes_in):
+        h.mpu.memory[0xFD00 + i] = b
+    stub = [
+        0xAE, 0xFF, 0xFC,   # ldx $FCFF
+        0xBD, 0x00, 0xFD,   # lda $FD00,x
+        0x48,               # pha
+        0xE8,               # inx
+        0xE0, len(bytes_in),  # cpx #queue_len
+        0xD0, 0x02,         # bne +2
+        0xA2, 0x00,         # ldx #0
+        0x8E, 0xFF, 0xFC,   # stx $FCFF
+        0x68,               # pla — Z/N from the byte
+        0x60,               # rts
+    ]
+    for i, b in enumerate(stub):
+        h.mpu.memory[KERNAL_GETIN + i] = b
 
 # --- edit() builtin --------------------------------------------------------
 
@@ -44,6 +71,23 @@ def test_edit_with_long_text_preload(he):
     _stub_getin_queue(he, bytes([F1_SAVE]))
     src = LOADE + 's = "k" * 400\nE(s)'
     assert _eval_to_str(he, src, max_steps=20_000_000) == b'k' * 400
+
+
+def test_edit_grows_past_initial_buffer(he):
+    """The editor buffer starts at 1 KB; seeding 1100 chars must grow it
+    (via SYS_HEAP_REALLOC, in place — nothing else allocates during the
+    preload) and F1 returns every one of them."""
+    _stub_getin_queue_big_heap(he, bytes([F1_SAVE]))
+    src = LOADE + 's = "k" * 1100\nE(s)'
+    assert _eval_to_str(he, src, max_steps=60_000_000) == b'k' * 1100
+
+
+def test_edit_grows_while_typing(he):
+    """Seed 1000 chars, then type past 1024: the grow happens inside the
+    interactive loop, with screen redraws around it."""
+    _stub_getin_queue_big_heap(he, b'A' * 30 + bytes([F1_SAVE]))
+    src = LOADE + 's = "k" * 1000\nE(s)'
+    assert _eval_to_str(he, src, max_steps=100_000_000) == b'k' * 1000 + b'A' * 30
 
 
 def test_edit_type_chars_then_save(he):

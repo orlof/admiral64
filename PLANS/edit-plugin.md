@@ -132,3 +132,10 @@ Kriittinen löydös: `edit_grow`in paikallaan-bump ja "ei allokaatioita
 sessiossa" -invariantti eivät kestä toista taskia — sekä bump-törmäys
 että GC-siirto suspendin aikana. Korjaus multitasking-vaiheessa
 pakollinen ennen kuin EDIT-sessio saa elää taustalla.
+
+**Toteutettu (2026-11-01):** `edit_grow` kutsuu `SYS_HEAP_REALLOC`ia
+(`heap_realloc`, alloc.asm). Kernel kasvattaa puskurin paikallaan kun se on
+ylin lohko ja muuten lohkaisee uuden alueen ja kopioi; kahva pysyy, ja EDIT
+rebasee osoitinsanansa kutsun jälkeen samalla koodilla kuin `_bedit_save`.
+Pinnausta ei tarvita, koska GC saa siirtää puskurin. Heap täynnä → realloc
+palauttaa 0 eikä paniikkia, ja merkki pudotetaan kuten ennenkin.

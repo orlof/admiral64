@@ -188,6 +188,42 @@ def test_append_to_empty_list_grows_and_writes(h):
     assert list_capacity(h, L) >= 4   # grew to floor
 
 
+def test_append_grow_in_place_when_list_is_topmost(h):
+    """A list that is the topmost heap block grows in place: appending past
+    capacity doubles H_SIZE but leaves H_PTR alone (no copy, no orphan)."""
+    child = h.alloc_str(1)
+    h.rs_push(child)
+    L = h.alloc_list(0)
+    ptr = h.read_word(L + H_PTR)
+    nd = h.read_word(0x22)                       # NEXT_DATA
+    for i in range(1, 6):                        # capacity 0 → 4 → 8
+        _call_list_append(h, L, child)
+        assert h.read_word(L + H_PTR) == ptr
+    obj = h.read_word(L + H_PTR)
+    assert h.read_word(obj + O_LEN) == 5
+    assert list_capacity(h, L) == 8
+    assert h.read_word(0x22) == nd + 16          # 8 slots × 2 bytes, no header twice
+
+
+def test_append_grow_copies_when_list_is_buried(h):
+    """Something allocated above the list: growth carves a new area above it,
+    copies the elements and leaves the list at the RESERVED tail."""
+    child = h.alloc_str(1)
+    h.rs_push(child)
+    L = h.alloc_list(0)
+    h.rs_push(L)
+    blocker = h.alloc_str(3)
+    h.rs_pop()
+    bptr = h.read_word(blocker + H_PTR)
+    _call_list_append(h, L, child)
+    assert h.read_word(L + H_PTR) > bptr
+    assert list_capacity(h, L) == 4
+    obj = h.read_word(L + H_PTR)
+    assert h.read_word(obj + O_LEN) == 1
+    assert h.read_word(obj + O_HEADER) == child
+    assert h.read_word(0x2D) == L                # RESERVED_TAIL
+
+
 def test_append_within_capacity_no_grow(h):
     """List with slack capacity: append must not realloc."""
     a = place_int(h, 0x8C00, [0x11])

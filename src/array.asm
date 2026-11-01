@@ -703,12 +703,12 @@ _asd_done:
 // = 4 elements). Preserves O_LEN and existing element values.
 //
 //   pre: container rooted on RS at offset 1.
-//   post: container.H_PTR points at fresh, larger payload area;
-//         H_SIZE updated. Old payload becomes orphan (next gc_compact
-//         reclaims).
+//   post: container.H_SIZE doubled; H_PTR unchanged when the container was
+//         the topmost heap block (heap_realloc grew it in place), else it
+//         points at a fresh, larger payload area and the old one is an
+//         orphan until the next gc_compact.
 //
-// Reuses `heap_carve_payload` (data-only allocation) so we don't strand a
-// throwaway handle for the dead old area.
+// OOM is fatal here, as for every other list allocation.
 // -----------------------------------------------------------------------------
 _array_grow:
     preamble_args(0, 0)
@@ -738,91 +738,16 @@ _array_grow:
     sta B1
 _ag_size_ok:
 
-    // Save current O_LEN (heap_carve_payload writes a fresh O_LEN that we
-    // overwrite back to the live element count). 16-bit.
-    ldy #H_PTR
-    lda (W0),y
-    sta W2
-    iny
-    lda (W0),y
-    sta W2+1
-    ldy #O_LEN
-    lda (W2),y
-    sta B2
-    iny
-    lda (W2),y
-    sta B3                       // B2:B3 = saved O_LEN word
-
+    jsr rs_push_w0               // heap_realloc consumes the handle
     lda B0
     sta ALLOC_SIZE
     lda B1
     sta ALLOC_SIZE+1
-
-    jsr heap_carve_payload       // RV = new object base. May trigger GC.
-
-    // GC during retry may have moved old data — re-read.
-    rs_peek_at(W0, 1)
-    ldy #H_PTR
-    lda (W0),y
-    sta W2
-    iny
-    lda (W0),y
-    sta W2+1
-
-    ldy #H_PTR
-    lda RV
-    sta (W0),y
-    iny
-    lda RV+1
-    sta (W0),y
-
-    ldy #H_SIZE
-    lda ALLOC_SIZE
-    clc
-    adc #O_HEADER
-    sta (W0),y
-    iny
-    lda ALLOC_SIZE+1
-    adc #0
-    sta (W0),y
-
-    ldy #O_LEN
-    lda B2
-    sta (RV),y
-    iny
-    lda B3
-    sta (RV),y
-
-    // Copy old elements: src = old + O_HEADER, dst = RV + O_HEADER,
-    // count = 2 * (B2:B3) word. Forward copy is safe — regions disjoint.
-    clc
-    lda W2
-    adc #O_HEADER
-    sta W2
-    bcc !+
-    inc W2+1
-!:
-    clc
-    lda RV
-    adc #O_HEADER
-    sta GC_DEST
-    lda RV+1
-    adc #0
-    sta GC_DEST+1
-    lda B2
-    asl
-    sta W3
-    lda B3
-    rol
-    sta W3+1
-    jsr mem_copy_down
-
-    // The handle's new H_PTR is the highest in the heap (heap_carve_payload
-    // always carves at NEXT_DATA). Move it to the tail of RESERVED so the
-    // list stays in H_PTR-ascending order — gc_compact requires this.
-    rs_peek_at(W0, 1)
-    jsr _relink_to_tail
-
+    jsr heap_realloc             // may trigger GC; A = 0 → heap exhausted
+    tax
+    bne _ag_done
+    jmp panic_oom
+_ag_done:
     jmp postamble
 
 // -----------------------------------------------------------------------------

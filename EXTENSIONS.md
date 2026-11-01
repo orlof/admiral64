@@ -124,7 +124,8 @@ discard the result — see how the wrappers in `examples/hires.admiral` end with
    collector, and compaction moves heap payloads — the one you are editing,
    and **your own code's**. Nothing is pinned. Two consequences:
    - Slots marked `GATE` in `src/sys.inc` (`SYS_STR_ALLOC`,
-     `SYS_ARRAY_REPEAT`, `SYS_SCREEN_LOCK/UNLOCK`) may allocate and must be
+     `SYS_ARRAY_REPEAT`, `SYS_HEAP_REALLOC`, `SYS_SCREEN_LOCK/UNLOCK`) may
+     allocate and must be
      called with `scall(SYS_X)` (= `jsr SYS_GATE ; .word SYS_X`), never a
      bare `jsr`: the gate keeps only a payload-relative return offset on the
      hardware stack, so the call returns into your code wherever the GC

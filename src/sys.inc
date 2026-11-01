@@ -78,5 +78,7 @@
 .const SYS_LJMP                 = SYS_TAB + 3*36  // jsr SYS_LJMP  ; .word off → jump base+off
 .const SYS_LJMP_AX              = SYS_TAB + 3*37  // jmp SYS_LJMP_AX, A/X = off → jump base+off
 .const SYS_GATE                 = SYS_TAB + 3*38  // jsr SYS_GATE ; .word SYS_X → call a GATE slot
-                                                  // slots 39-47 reserved
+.const SYS_HEAP_REALLOC         = SYS_TAB + 3*39  // GATE: alloc.asm: grow RS-top object to ALLOC_SIZE
+                                                  // bytes; A = 1 grown / 0 no room (no panic)
+                                                  // slots 40-47 reserved
 .const SYS_TAB_END              = SYS_TAB + 3*48  // = $08B0 (kernel code start)
