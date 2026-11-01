@@ -68,6 +68,30 @@ int_index_w1_b5b6:
     sta B6
     rts
 
+// int_abs_b0 — B0..B3 = |B0..B3|, B5 = $FF if the value was negative else 0.
+//   clobbers: A. (INT_MIN stays INT_MIN, as two's complement does.)
+int_abs_b0:
+    lda #0
+    sta B5
+    lda B3
+    bpl _iab_done
+    dec B5
+    sec
+    lda #0
+    sbc B0
+    sta B0
+    lda #0
+    sbc B1
+    sta B1
+    lda #0
+    sbc B2
+    sta B2
+    lda #0
+    sbc B3
+    sta B3
+_iab_done:
+    rts
+
 // alloc_int_b0 — materialize B0..B3 (LE 32-bit) as a fresh inline TYPE_INT.
 //   out: RV = new handle. Tail-calls alloc_inline_int (its postamble returns
 //        to OUR caller; RV survives).

@@ -803,3 +803,15 @@ Tiedosto- ja työkalunimet (`tst_builtins.asm`, `build_tst.py`) säilytettiin
 Makefile-/CLAUDE.md-viittausten vuoksi; sisältö ja kommentit päivitetty.
 Arvio −430 ylittyi (−539), koska kolmen uuden nimen TST-kustannus (+56 t
 vaiheessa 2) poistui samalla.
+
+**Vaihe 4 — RND ja HEX.** PRG 33 847 t (−168), yläraja $8C36. `MEM()`
+bootissa text 25 944 / GFX 16 736 (sama sivu kuin vaiheessa 3).
+`builtin_rnd` 292 → **199 t**: `rnd(end)` ajetaan muotona `rnd(INT_0, end)`
+ja INT-/FLOAT-haarat jakavat RS-pinoamisen apurutiinit (`_brnd_push_*`);
+tulokset bittitarkasti samat (nolla lisätään/vähennetään tarkasti, yksi
+satunnaisveto per kutsu). Tavoite ≤ 180 ei aivan täyttynyt: kahden
+tyyppihaaran 8 kutsua eivät jaa enempää ilman hyppytaulua, joka olisi
+ollut yhtä suuri. `builtin_hex` 190 → **116 t**: nibble-merkit työnnetään
+FS-tavupinoon LSB-ensin ja jaettu `int_to_str_finish` (int_to_str.asm)
+lisää etumerkin, allokoi ja purkaa; itseisarvo jaetussa `int_abs_b0`:ssa
+(int_util.asm; int_to_str käyttää samaa, −22 t siellä).

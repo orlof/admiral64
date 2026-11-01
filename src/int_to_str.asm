@@ -8,6 +8,10 @@
 // divide-by-10 (_div10), pushed onto the FS byte-stack; then drained back
 // (LIFO → MSB-first) into an exact-size string. Sign in B5, count in B4.
 // No per-digit heap allocation. Zero falls out naturally (one '0').
+//
+// int_to_str_finish is shared with builtin_hex: with B4 bytes pushed on the
+// FS byte-stack and the sign in B5, it prepends '-', allocates the string,
+// drains the bytes into it and runs the caller's postamble.
 // -----------------------------------------------------------------------------
 
 #importonce
@@ -21,31 +25,7 @@ int_to_str:
     preamble_args(1, 0)
     rs_peek(W0)
     jsr int_load_a               // B0..B3 = value
-
-    // Sign → B5; negate to magnitude if negative.
-    lda B3
-    bpl _i2s_pos
-    lda #$FF
-    sta B5
-    sec
-    lda #0
-    sbc B0
-    sta B0
-    lda #0
-    sbc B1
-    sta B1
-    lda #0
-    sbc B2
-    sta B2
-    lda #0
-    sbc B3
-    sta B3
-    jmp _i2s_digits
-_i2s_pos:
-    lda #0
-    sta B5
-
-_i2s_digits:
+    jsr int_abs_b0               // B5 = sign, B0..B3 = magnitude
     lda #0
     sta B4                       // digit count
 _i2s_dloop:
@@ -61,6 +41,7 @@ _i2s_dloop:
     bne _i2s_dloop
 
     // Leading '-' for negatives.
+int_to_str_finish:
     lda B5
     beq _i2s_nosign
     lda #'-'

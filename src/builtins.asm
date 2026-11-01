@@ -1060,146 +1060,100 @@ _brd_close:
 // BOOL is rejected with ERR_TYPE in any bounded form (matches Admiral's
 // `ifc c, TYPE_INT + TYPE_FLOAT` check). STR / containers also panic.
 //
-// Distribution: INT path allocates a random integer of `(diff_size + 1)`
-// bytes and computes `rand % diff`, mirroring Admiral's `int_random`. The
-// `+1` byte is held at zero so the random is always non-negative; full
-// `8 * diff_size` entropy bits cover the diff's range with at most ~1/256
-// modulo bias for any payload size. FLOAT path uses 31-bit mantissa
-// entropy via the new `float_random` (4× rand8 + FSUB by 1.0).
+// rnd(end) is run as rnd(0, end): the INT path then computes
+// 0 + rand31 % (end - 0) and the FLOAT path 0.0 + random() * (end - 0.0),
+// both bit-identical to the dedicated one-arg forms (BASIC FP adds and
+// subtracts zero exactly). One rand draw per call either way.
+//
+// Distribution: INT path allocates a non-negative 31-bit random integer and
+// computes `rand % diff` (at most ~1/256 modulo bias for any payload size),
+// mirroring Admiral's `int_random`. FLOAT path uses 31-bit mantissa entropy
+// via `float_random` (4× rand8 + FSUB by 1.0).
 // =============================================================================
 builtin_rnd:
     preamble_call(0, 2)
     lda B7
     bne _brnd_bounded
-
-    // 0 args: tail into float_random.
-    jsr float_random
+    jsr float_random                  // rnd() → FLOAT in [0, 1)
     jmp postamble
-
-_brnd_panic_type:
-    jmp panic_type
 
 _brnd_bounded:
-    // Validate arg[0] type. INT or FLOAT only — BOOL / STR / etc. panic.
-    arg_get(0, W0)
-    ldy #H_TYPE
-    lda (W0),y
-    cmp #TYPE_INT
-    beq _brnd_arg0_ok
-    cmp #TYPE_FLOAT
-    beq _brnd_arg0_ok
-    jmp _brnd_panic_type
-_brnd_arg0_ok:
-
-    lda B7
+    // Normalise to RS: [args, start, end]; rnd(end) = rnd(INT_0, end).
     cmp #2
-    beq _brnd_two_arg
-
-    // 1-arg path. Re-read arg[0] type to dispatch.
-    arg_get(0, W0)
-    ldy #H_TYPE
-    lda (W0),y
-    cmp #TYPE_FLOAT
-    beq _brnd_one_float
-
-    // rnd(end) INT: rand31 % end.
-    jsr _brnd_alloc_rand              // RV = non-negative 31-bit rand
-    rs_push(RV)                       // RS: [args, rand]
-    // Re-deref the args tuple into W3 — _brnd_alloc_rand's alloc clobbered it.
-    rs_peek_at(W0, 1)                 // W0 = args tuple
-    jsr deref_W0_to_W2
-    lda W2
-    sta W3
-    lda W2+1
-    sta W3+1
-    jsr arg0_w0_push                       // RS: [args, rand, end]
-    jsr int_mod                       // RV = rand % end
-    jmp postamble
-
-_brnd_one_float:
-    // rnd(end) FLOAT: result = float_random() * end.
-    jsr float_random
-    rs_push(RV)                       // RS: [args, frnd]
-    jsr arg0_w0_push                       // RS: [args, frnd, end]
-    jsr float_mul
-    jmp postamble
-
-_brnd_two_arg:
-    // Validate arg[1] type.
-    arg_get(1, W1)
-    ldy #H_TYPE
-    lda (W1),y
-    cmp #TYPE_INT
-    beq _brnd_arg1_ok
-    cmp #TYPE_FLOAT
-    beq _brnd_arg1_ok
-    jmp _brnd_panic_type
-_brnd_arg1_ok:
-
-    // Push start, end onto RS and let cast_common_number_type promote.
-    arg_get(0, W0)
-    arg_get(1, W1)
-    rs_push(W0)                       // RS: [args, start]
-    rs_push(W1)                       // RS: [args, start, end]
-    jsr cast_common_number_type       // both promoted to common numeric
-
-    // Dispatch on the (now-common) type, peeking at the top.
+    beq _brnd_two
+    rs_push_const(INT_0)
+    jsr _brnd_push_arg0
+    jmp _brnd_common
+_brnd_two:
+    jsr _brnd_push_arg0
+    ldy #2
+    jsr arg_get_w0
+    jsr _brnd_push_num
+_brnd_common:
+    jsr cast_common_number_type       // both INT or both FLOAT
     rs_peek(W0)
     ldy #H_TYPE
     lda (W0),y
     cmp #TYPE_FLOAT
-    beq _brnd_two_float
+    beq _brnd_float
 
-    // -------- 2-arg INT path --------
-    // RS: [args, start, end]. diff = end - start (int_sub: minuend deeper).
-    rs_peek_at(W0, 1)                 // start
-    rs_peek_at(W1, 0)                 // end
-    rs_push(W1)                       // RS: [args, start, end, end]
-    rs_push(W0)                       // RS: [args, start, end, end, start]
-    jsr int_sub                       // RV = end - start
+    // -------- INT: start + rand31 % (end - start) --------
+    jsr _brnd_push_end_start          // RS: [args, start, end, end, start]
+    jsr int_sub                       // RV = diff
     rs_push(RV)                       // RS: [args, start, end, diff]
-
-    // Allocate a non-negative 31-bit rand.
-    jsr _brnd_alloc_rand              // RV = rand
-    rs_push(RV)                       // RS: [args, start, end, diff, rand]
-
-    // mod_result = rand % diff. int_mod: dividend deeper, divisor top.
-    rs_peek_at(W0, 1)                 // diff
-    rs_push(W0)                       // RS: [.., diff, rand, diff]
-    jsr int_mod                       // RV = rand % diff. RS: [args, start, end, diff]
-
-    // result = start + mod_result.
-    rs_peek_at(W0, 2)                 // start (depth 2 above end, diff)
-    rs_push(W0)                       // RS: [.., diff, start]
-    rs_push(RV)                       // RS: [.., diff, start, mod_result]
-    jsr int_add                       // RV = start + mod_result
+    jsr _brnd_alloc_rand              // RV = rand31
+    jsr _brnd_push_rv_diff            // RS: [.., diff, rand, diff]
+    jsr int_mod                       // RV = rand % diff; RS: [.., diff]
+    jsr _brnd_push_start_rv           // RS: [.., diff, start, mod]
+    jsr int_add
     jmp postamble
 
-_brnd_two_float:
-    // -------- 2-arg FLOAT path --------
-    // RS: [args, start, end]. diff = end - start.
-    rs_peek_at(W0, 1)                 // start
-    rs_peek_at(W1, 0)                 // end
-    rs_push(W1)                       // RS: [args, start, end, end]
-    rs_push(W0)                       // RS: [args, start, end, end, start]
-    jsr float_sub                     // RV = end - start
-    rs_push(RV)                       // RS: [args, start, end, diff]
-
-    // frnd = float_random()
-    jsr float_random
-    rs_push(RV)                       // RS: [args, start, end, diff, frnd]
-
-    // scaled = frnd * diff
-    rs_peek_at(W0, 1)                 // diff
-    rs_push(W0)                       // RS: [.., diff, frnd, diff]
-    jsr float_mul                     // RV = frnd * diff
-
-    // result = start + scaled
-    rs_peek_at(W0, 2)                 // start
-    rs_push(W0)
+_brnd_float:
+    // -------- FLOAT: start + random() * (end - start) --------
+    jsr _brnd_push_end_start
+    jsr float_sub                     // RV = diff
     rs_push(RV)
-    jsr float_add                     // RV = start + scaled
+    jsr float_random                  // RV = frnd
+    jsr _brnd_push_rv_diff
+    jsr float_mul                     // RV = frnd * diff
+    jsr _brnd_push_start_rv
+    jsr float_add
     jmp postamble
+
+// _brnd_push_arg0 / _brnd_push_num — push args[0] / W0 after checking it is
+// INT or FLOAT (anything else, BOOL included, is ERR_TYPE).
+_brnd_push_arg0:
+    ldy #0
+    jsr arg_get_w0
+_brnd_push_num:
+    ldy #H_TYPE
+    lda (W0),y
+    cmp #TYPE_INT
+    beq _brnd_num_ok
+    cmp #TYPE_FLOAT
+    beq _brnd_num_ok
+    jmp panic_type
+_brnd_num_ok:
+    jmp rs_push_w0
+
+// RS: [.., start, end] → push end, start (for sub: minuend deeper).
+_brnd_push_end_start:
+    rs_peek_at(W0, 1)
+    rs_peek_at(W1, 0)
+    rs_push(W1)
+    jmp rs_push_w0
+
+// RS: [.., diff] + RV → push RV, diff (for mod/mul: RV deeper).
+_brnd_push_rv_diff:
+    rs_push(RV)
+    rs_peek_at(W0, 1)
+    jmp rs_push_w0
+
+// RS: [.., start, end, diff] + RV → push start, RV (for add).
+_brnd_push_start_rv:
+    rs_peek_at(W0, 2)
+    rs_push(W0)
+    jmp rs_push_rv
 
 // Leaf helper: build a non-negative 31-bit random inline INT.
 //   out: RV = new INT handle (0 .. 2^31-1).
@@ -1342,6 +1296,10 @@ builtin_cmp:
 // builtin_hex(x) — render INT/BOOL as a hex string. Format: "0xDD…" for
 // non-negative values, "-0xDD…" for negatives. Two hex chars per significant
 // magnitude byte (leading all-zero bytes trimmed; minimum one byte → "0x00").
+//
+// Shares int_to_str's machinery: digits go LSB-first onto the FS byte-stack
+// (count B4, sign B5) and int_to_str_finish prepends '-', allocates the
+// exact-size string and drains the stack MSB-first.
 // =============================================================================
 builtin_hex:
     jsr preamble_call_1_1_w0
@@ -1363,110 +1321,53 @@ _bhex_bool:
     sta B1
     sta B2
     sta B3
-    jmp _bhex_value
+    beq _bhex_value                      // always
 _bhex_int:
-    jsr int_load_a                      // B0..B3 = value
+    jsr int_load_a                       // B0..B3 = value
 _bhex_value:
-    // Sign → B6; magnitude into B0..B3.
-    lda B3
-    bpl _bhex_pos
-    lda #$FF
-    sta B6
-    sec
+    jsr int_abs_b0                       // B5 = sign, B0..B3 = magnitude
     lda #0
-    sbc B0
+    sta B4                               // byte count
+_bhex_byte:
+    // Two digits for the lowest byte (low nibble first = printed last),
+    // then shift the magnitude right by 8 until nothing is left.
+    lda B0
+    and #$0F
+    jsr _bhex_digit
+    lda B0
+    lsr
+    lsr
+    lsr
+    lsr
+    jsr _bhex_digit
+    lda B1
     sta B0
-    lda #0
-    sbc B1
+    lda B2
     sta B1
-    lda #0
-    sbc B2
+    lda B3
     sta B2
     lda #0
-    sbc B3
     sta B3
-    jmp _bhex_sig
-_bhex_pos:
-    lda #0
-    sta B6
-_bhex_sig:
-    // Highest non-zero byte index → B7 (sig_len = B7 + 1; minimum 1).
-    ldx #3
-_bhex_findsig:
-    lda B0,x
-    bne _bhex_found
-    dex
-    bne _bhex_findsig
-_bhex_found:
-    stx B7
+    lda B0
+    ora B1
+    ora B2
+    bne _bhex_byte
+    lda #$78                             // 'x'
+    jsr _bhex_push
+    lda #$30                             // '0'
+    jsr _bhex_push
+    jmp int_to_str_finish
 
-    // ALLOC_SIZE = (2 or 3 for "0x"/"-0x") + 2*(B7+1).
-    txa
-    clc
-    adc #1
-    asl                                  // 2 * sig_len
-    sta B5
-    lda B6
-    bpl _bhex_plen
-    lda #3
-    jmp _bhex_dlen
-_bhex_plen:
-    lda #2
-_bhex_dlen:
-    clc
-    adc B5
-    sta ALLOC_SIZE
-    lda #0
-    sta ALLOC_SIZE+1
-    lda #TYPE_STR
-    sta ALLOC_TYPE
-    jsr alloc                           // RV = new STR (B regs preserved — V4')
-    jsr deref_RV_to_W3                  // W3 = dst payload base
-
-    ldy #0
-    lda B6
-    bpl _bhex_no_minus
-    lda #$2D                            // '-'
-    sta (W3),y
-    iny
-_bhex_no_minus:
-    lda #$30                            // '0'
-    sta (W3),y
-    iny
-    lda #$78                            // 'x'
-    sta (W3),y
-    iny
-
-    // Emit magnitude bytes from B7 (MSB) down to 0. X = byte index, Y = output
-    // offset (carried across _bhex_emit_digit, which only iny's and clobbers A).
-    ldx B7
-_bhex_byte_loop:
-    lda B0,x
-    pha
-    lsr
-    lsr
-    lsr
-    lsr
-    jsr _bhex_emit_digit
-    pla
-    and #$0F
-    jsr _bhex_emit_digit
-    dex
-    bpl _bhex_byte_loop
-    jmp postamble
-
-// Leaf: emit hex digit (A=0..15) at (W3),Y; bump Y. Clobbers A only.
-_bhex_emit_digit:
+_bhex_digit:
     cmp #10
-    bcc !num+
-    adc #($61 - 10 - 1)                  // carry was set; +($61-10-1)+1 = +($61-10) → 'a'..'f'
-    sta (W3),y
-    iny
-    rts
-!num:
-    adc #$30                             // '0'..'9' (carry was clear)
-    sta (W3),y
-    iny
+    bcc _bhex_num
+    adc #($61 - 10 - 1)                  // C=1: 10..15 → 'a'..'f'
+    bne _bhex_push                       // always
+_bhex_num:
+    adc #$30                             // C=0: 0..9 → '0'..'9'
+_bhex_push:
+    jsr fs_push_byte_call
+    inc B4
     rts
 
 // =============================================================================
