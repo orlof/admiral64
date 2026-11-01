@@ -25,6 +25,13 @@ PLUGIN_BINS  := $(patsubst plugins/%.asm,$(BUILD)/plugin_%.bin,$(PLUGIN_SRCS))
 PLUGIN_WRITES = $(foreach src,$(PLUGIN_SRCS),\
     -write $(BUILD)/plugin_$(basename $(notdir $(src))).bin $(basename $(notdir $(src))),s)
 
+# Graphics primitives: one TYPE_CODE plugin per routine (plugins/gfx/*.asm),
+# built exactly like the disk plugins above but never written to the disk on
+# their own — pack_object.py seeds them onto the pack-time disk so the
+# OBJECT_EXAMPLES libraries can LOAD() them into the dict they SAVE.
+GFX_SRCS := $(wildcard plugins/gfx/*.asm)
+GFX_BINS := $(patsubst plugins/gfx/%.asm,$(BUILD)/gfx/%.bin,$(GFX_SRCS))
+
 EXAMPLE_SRCS := $(wildcard $(EXAMPLES_DIR)/*.admiral)
 EXAMPLE_BINS := $(patsubst $(EXAMPLES_DIR)/%.admiral,$(BUILD)/%.bin,$(EXAMPLE_SRCS))
 # Build the per-file `-write hostfile cbmname,s` trio for each example.
@@ -55,18 +62,22 @@ $(PRG): $(SOURCES) | $(BUILD)
 $(BUILD)/plugin_%.bin: plugins/%.asm $(SRC)/sys.inc tools/build_plugin.py | $(BUILD)
 	$(PYTHON) tools/build_plugin.py $< $@
 
+$(BUILD)/gfx/%.bin: plugins/gfx/%.asm plugins/gfx/gfx.inc $(SRC)/sys.inc $(SRC)/pic.inc tools/build_plugin.py | $(BUILD)/gfx
+	$(PYTHON) tools/build_plugin.py $< $@
+
 # Pack one .admiral source into a single-record TYPE_STR stream that
 # `LOAD("<name>")` deserializes into a callable/editable string. The
 # explicit rules below override this for OBJECT_EXAMPLES.
 $(BUILD)/%.bin: $(EXAMPLES_DIR)/%.admiral $(PACK) | $(BUILD)
 	$(PYTHON) $(PACK) $< $@
 
-# Object-serialized extensions: run the source through admiral.prg in py65,
-# call SAVE on its RETURN value, capture the on-disk bytes. The user does
-# `LOAD("HIRES")` (no parens) and gets the dict directly.
+# Object-serialized extensions: run the source through admiral.prg in py65
+# with the plugins/gfx records on the mock disk, call SAVE on its RETURN
+# value, capture the on-disk bytes. The user does `LOAD("HIRES")` (no parens)
+# and gets the dict directly.
 define OBJECT_RULE
-$$(BUILD)/$1.bin: $$(EXAMPLES_DIR)/$1.admiral $$(PACK_OBJ) $$(PRG) | $$(BUILD)
-	$$(VENV_PY) $$(PACK_OBJ) $$< $$@ $(shell echo $1 | tr a-z A-Z)
+$$(BUILD)/$1.bin: $$(EXAMPLES_DIR)/$1.admiral $$(PACK_OBJ) $$(PRG) $$(GFX_BINS) | $$(BUILD)
+	$$(VENV_PY) $$(PACK_OBJ) $$< $$@ $(shell echo $1 | tr a-z A-Z) --code $$(GFX_BINS)
 endef
 $(foreach name,$(OBJECT_EXAMPLES),$(eval $(call OBJECT_RULE,$(name))))
 
@@ -82,6 +93,9 @@ $(DISK): $(PRG) $(EXAMPLE_BINS) $(PLUGIN_BINS) | $(BUILD)
 	  $(PLUGIN_WRITES)
 
 $(BUILD):
+	mkdir -p $@
+
+$(BUILD)/gfx:
 	mkdir -p $@
 
 test: $(PRG)

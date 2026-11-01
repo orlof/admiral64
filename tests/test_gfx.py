@@ -1,9 +1,11 @@
 """RAM-level tests for the graphics extensions (examples/{hires,mc,text}.admiral).
 
-These run the CALL-asm routines in py65 and check their memory effects. py65 has
-no VIC and no $01 banking, but the routines write plain RAM — including the VIC
-registers ($D018 etc., which are just RAM here) — so SHOW/CLS/COLOR/PLOT are all
-verifiable. Actual on-screen rendering is confirmed under VICE.
+These run the library sources, which LOAD() their TYPE_CODE primitives
+(plugins/gfx/*.asm) from the mocked 1541, and check the primitives' memory
+effects in py65. py65 has no VIC and no $01 banking, but the routines write
+plain RAM — including the VIC registers ($D018 etc., which are just RAM here)
+— so SHOW/CLS/COLOR/PLOT are all verifiable. Actual on-screen rendering is
+confirmed under VICE.
 
 Each test runs in the graphics heap config (handle ceiling $DC00) so the heap
 never collides with the bitmap ($E000), matrix ($DC00) or row table ($FF40).
@@ -12,6 +14,10 @@ never collides with the bitmap ($E000), matrix ($DC00) or row table ($FF40).
 from __future__ import annotations
 
 import os
+
+import pytest
+
+from conftest import seed_gfx
 
 _EX = os.path.join(os.path.dirname(__file__), "..", "examples")
 
@@ -36,6 +42,14 @@ def _run(h, source: str, max_steps: int = 30_000_000):
 
 def _byte(h, addr: int) -> int:
     return h.mpu.memory[addr]
+
+
+@pytest.fixture
+def h(hd, gfx_records):
+    """Overrides conftest's plain `h`: the library sources LOAD() their
+    primitives, so every test here runs on the disk-mocked harness with the
+    plugins/gfx records seeded."""
+    return seed_gfx(hd, gfx_records)
 
 
 HIRES = _body("hires.admiral", "H")

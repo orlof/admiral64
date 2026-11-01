@@ -384,8 +384,9 @@
 // Graphics-config handle ceiling. BITMAP(TRUE) reserves $DC00-$FFFF (~9KB) for
 // a VIC bank-3 hi-res bitmap + color matrix; the handle table then grows down
 // from $DC00 instead of $FFF8. The actual VIC setup + drawing are user-space
-// CALL-asm extensions (examples/{text,hires,mc}.admiral). Layout (for those
-// extensions / EXTENSIONS.md — not used by core):
+// graphics libraries (plugins/gfx/*.asm, assembled into dicts by
+// examples/{text,hires,mc}.admiral). Layout (for those extensions /
+// EXTENSIONS.md — not used by core):
 //   GFX_MATRIX_BASE  $DC00  color matrix (1000 B, $DC00-$DFE7)
 //   GFX_BITMAP_BASE  $E000  bitmap       (8000 B, $E000-$FF3F)
 //   GFX_YTBL         $FF40  free scratch ($FF40-$FFF9, ~186 B): row-addr table

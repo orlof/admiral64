@@ -130,9 +130,12 @@ Build-työkalu `tools/build_plugin.py`: kolmen basen diffin on oltava tyhjä;
 jokainen vuotanut tavu raportoidaan offsettina ja lähimpänä edeltävänä
 labelina (`entry+1`). Sama tarkistus nappaa `#<label`-vuodot ja
 SMC-kirjoitukset ilman erillistä lintteriä. Lisäksi lähdetason lint hylkää
-paljaan `jsr`:n GATE-slottiin. `tools/gfx_pack.py` tekee saman kolmen basen
-tarkistuksen `gfx.asm`:lle (löysi `HIRES_TEXT`/`MC_TEXT`in absoluuttisen
-`jmp`:n).
+paljaan `jsr`:n GATE-slottiin. Grafiikkaprimitiivit (`plugins/gfx/*.asm`, yksi
+rutiini per tiedosto) kulkevat 2026-11-01 alkaen saman `build_plugin.py`:n
+läpi; erillinen `tools/gfx_pack.py` poistui (sen kolmen basen tarkistus löysi
+aikanaan `HIRES_TEXT`/`MC_TEXT`in absoluuttisen `jmp`:n). `pack_object.py`
+syöttää primitiivit pakkausajan mock-levylle, josta `examples/hires.admiral`
+`LOAD`aa ne dictiinsä.
 
 ## 5. Tila payloadin ulkopuolella: FS-locals
 

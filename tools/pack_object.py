@@ -7,15 +7,22 @@ list, whatever). Runs the source through admiral.prg in py65 with a mocked
 format LOAD will read back. Output is the binary record c1541 should add to
 the .d64 image.
 
-Usage:  pack_object.py <input.admiral> <output.bin> <save-name>
+Usage:  pack_object.py <input.admiral> <output.bin> <save-name> [--code REC...]
 
 The save-name is the filename Admiral uses for the SAVE call; it determines
 both the on-disk record header and (downstream) the LOAD lookup key. Use the
 same name the user will type into LOAD("...").
+
+--code seeds extra records onto the pack-time disk before the source runs,
+each under its file stem uppercased: `--code build/gfx/hires_plot.bin` makes
+`LOAD("HIRES_PLOT")` resolve inside the source. This is how the graphics
+libraries pull their TYPE_CODE primitives (plugins/gfx/*.asm, built by
+tools/build_plugin.py) into the dict they SAVE — the primitives never ship
+as separate disk files.
 """
 from __future__ import annotations
 
-import os
+import argparse
 import re
 import sys
 from pathlib import Path
@@ -29,12 +36,15 @@ from conftest import (                                     # noqa: E402
 )
 
 
-def pack(prg: Path, vs: Path, src: Path, save_name: str) -> bytes:
+def pack(prg: Path, vs: Path, src: Path, save_name: str,
+         extra_files: dict[bytes, bytes] | None = None) -> bytes:
     mpu = MPU()
     mpu.sp = 0xFF
     _load_prg(mpu, prg)
     syms = _load_symbols(vs)
     mock = KernalDiskMock(mpu)
+    for name, contents in (extra_files or {}).items():
+        mock.add_file(name, contents)
     h = Harness(mpu=mpu, sym=syms, kernal_mock=mock)
     h.call("rs_init")
     h.call("fs_init")
@@ -66,18 +76,28 @@ def pack(prg: Path, vs: Path, src: Path, save_name: str) -> bytes:
     return mock.files[key]
 
 
+def code_records(paths: list[str]) -> dict[bytes, bytes]:
+    """{b"HIRES_PLOT": bytes, ...} from build/gfx/hires_plot.bin etc."""
+    return {Path(p).stem.upper().encode("ascii"): Path(p).read_bytes() for p in paths}
+
+
 def main():
-    if len(sys.argv) != 4:
-        sys.exit(f"usage: {sys.argv[0]} <input.admiral> <output.bin> <save-name>")
-    src_path, out_path, name = sys.argv[1:]
+    ap = argparse.ArgumentParser()
+    ap.add_argument("src", type=Path)
+    ap.add_argument("out", type=Path)
+    ap.add_argument("name", help="SAVE name = the LOAD(...) key")
+    ap.add_argument("--code", nargs="*", default=[], metavar="REC",
+                    help="record files to seed onto the pack-time disk")
+    args = ap.parse_args()
     out = pack(
         prg=ROOT / "build" / "admiral.prg",
         vs=ROOT / "build" / "admiral.vs",
-        src=Path(src_path),
-        save_name=name,
+        src=args.src,
+        save_name=args.name,
+        extra_files=code_records(args.code),
     )
-    Path(out_path).write_bytes(out)
-    print(f"wrote {out_path} ({len(out)} bytes)")
+    args.out.write_bytes(out)
+    print(f"wrote {args.out} ({len(out)} bytes)")
 
 
 if __name__ == "__main__":

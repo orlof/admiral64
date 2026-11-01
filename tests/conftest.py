@@ -1022,3 +1022,40 @@ def inject_edit_image(h: "Harness", image: tuple[bytes, dict[str, int]]) -> "Har
     h.write_word(LH_ZP, EDIT_FAKE_HANDLE)
     h.write_word(SB_ZP, EDIT_STATE_BASE)      # state block for direct calls
     return h
+
+
+# --- Graphics primitives (plugins/gfx/*.asm) ---------------------------------
+# One TYPE_CODE plugin per routine. examples/{text,hires,mc}.admiral LOAD()
+# them by name (HIRES_PLOT, GFX_CLS, ...) while being packed, so any test that
+# runs those library sources needs the records on the mocked 1541.
+
+GFX_DIR = ROOT / "plugins" / "gfx"
+
+
+@pytest.fixture(scope="session")
+def gfx_records() -> dict[bytes, bytes]:
+    """{b"HIRES_PLOT": record, ...}: every plugins/gfx/*.asm built by
+    tools/build_plugin.py, keyed by the name the library sources LOAD()."""
+    from concurrent.futures import ThreadPoolExecutor
+    # Own directory, not make's build/gfx/: touching make's outputs would
+    # force it to repack hires/mc/text after every test session.
+    out_dir = ROOT / "build" / "gfx_test"
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    def build(src: pathlib.Path) -> tuple[bytes, bytes]:
+        out = out_dir / (src.stem + ".bin")
+        r = subprocess.run(
+            [sys.executable, str(ROOT / "tools" / "build_plugin.py"), str(src), str(out)],
+            cwd=ROOT, capture_output=True, text=True)
+        assert r.returncode == 0, f"build_plugin failed for {src.name}:\n{r.stdout}{r.stderr}"
+        return src.stem.upper().encode(), out.read_bytes()
+
+    with ThreadPoolExecutor() as ex:
+        return dict(ex.map(build, sorted(GFX_DIR.glob("*.asm"))))
+
+
+def seed_gfx(h: "Harness", records: dict[bytes, bytes]) -> "Harness":
+    """Put every graphics-primitive record on an `hd` harness's mock disk."""
+    for name, rec in records.items():
+        h.kernal_mock.add_file(name, rec)
+    return h

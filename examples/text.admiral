@@ -1,7 +1,11 @@
-# TEXT - restore the 40x25 text display in the graphics memory
-# config. Usage:  LOAD("TEXT").SHOW()
+# TEXT - restore the 40x25 text display in the graphics memory config.
+#   LOAD("TEXT").SHOW()
+# _SHOW is a TYPE_CODE plugin (plugins/gfx/text_show.asm). This file is packed
+# as a serialized object (OBJECT_EXAMPLES in the Makefile): tools/pack_object.py
+# runs it with the plugins/gfx records on the pack-time disk, so the LOAD below
+# resolves, and SAVEs the finished dict as the one TEXT file.
 
 T = <>
-T["_SHOW"] = CODE("\xE6\x01\xAD\x02\xDD\x09\x03\x8D\x02\xDD\xAD\x00\xDD\x09\x03\x8D\x00\xDD\xA9\x15\x8D\x18\xD0\xA9\x1B\x8D\x11\xD0\xA9\xC8\x8D\x16\xD0\xC6\x01\x18\x60")
+T["_SHOW"] = LOAD("TEXT_SHOW")
 T["SHOW"] = "ME._SHOW()\nRETURN NONE"
 RETURN T

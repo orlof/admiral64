@@ -17,7 +17,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 from pack_object import pack  # noqa: E402
 
 
-def test_pack_then_load_hires_dict(hd):
+def test_pack_then_load_hires_dict(hd, gfx_records):
     """Pack examples/hires.admiral as a serialized HIRES dict, then LOAD it via
     a fresh harness's mocked disk and exercise SHOW/COLOR/PLOT — same RAM
     effects as the inline-source path in test_gfx."""
@@ -26,6 +26,7 @@ def test_pack_then_load_hires_dict(hd):
         vs=ROOT / "build" / "admiral.vs",
         src=ROOT / "examples" / "hires.admiral",
         save_name="HIRES",
+        extra_files=gfx_records,     # the LOAD("HIRES_PLOT") etc. inside the source
     )
     # The pack() call left its own MPU state; we use a fresh `hd` harness for
     # the round-trip half. Seed the mock disk with the just-packed bytes.
