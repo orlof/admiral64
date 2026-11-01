@@ -160,9 +160,10 @@ _tpn_done:
 
 // -----------------------------------------------------------------------------
 // ts_save_cur_zp / ts_load_target_zp — copy the 53-byte ZP register file to/
-// from a task's save block. Run before the critical section (jsr-clean). Save
-// uses a $08/$09 pointer; load uses $4C/$4D (outside the $02-$1F range it
-// writes — WM_SCR_PTR, transient scratch).
+// from a task's save block. Run before the critical section (jsr-clean). Both
+// use $4C/$4D (WM_SCR_PTR, transient scratch) as the block pointer — it is
+// outside the saved ranges, so saving/restoring never clobbers a live cell
+// ($08/$09 is SB, a per-task plugin register, and must round-trip intact).
 // -----------------------------------------------------------------------------
 ts_save_cur_zp:
     // The four LEX_* payload pointers are absolute addresses into the source
@@ -177,14 +178,14 @@ ts_save_cur_zp:
 !:
     ldx ts_cur
     lda t_zpsave_lo,x
-    sta $08
+    sta $4C
     lda t_zpsave_hi,x
-    sta $09
+    sta $4D
     ldy #0
     ldx #ZPS_R1_LO
 _tscz_r1:
     lda $00,x
-    sta ($08),y
+    sta ($4C),y
     inx
     iny
     cpx #ZPS_R1_HI
@@ -192,7 +193,7 @@ _tscz_r1:
     ldx #ZPS_R2_LO
 _tscz_r2:
     lda $00,x
-    sta ($08),y
+    sta ($4C),y
     inx
     iny
     cpx #ZPS_R2_HI
@@ -200,39 +201,39 @@ _tscz_r2:
     // indent_stack(16)+indent_depth(1) -> t_indent[cur]
     ldx ts_cur
     lda t_indent_lo,x
-    sta $08
+    sta $4C
     lda t_indent_hi,x
-    sta $09
+    sta $4D
     ldy #16
 _tscz_ind:
     lda indent_stack,y               // indent_depth = indent_stack+16
-    sta ($08),y
+    sta ($4C),y
     dey
     bpl _tscz_ind
     // line editor: repl_line_buf(64) + repl_ledit_scalars(7) -> t_ledit[cur]
     ldx ts_cur
     lda t_ledit_lo,x
-    sta $08
+    sta $4C
     lda t_ledit_hi,x
-    sta $09
+    sta $4D
     ldy #T_LEDIT_BUF_N - 1
 _tscz_lbuf:
     lda repl_line_buf,y
-    sta ($08),y
+    sta ($4C),y
     dey
     bpl _tscz_lbuf
     // advance pointer past the 64-byte line buffer, then copy the 7 scalars
-    lda $08
+    lda $4C
     clc
     adc #T_LEDIT_BUF_N
-    sta $08
+    sta $4C
     bcc !+
-    inc $09
+    inc $4D
 !:
     ldy #T_LEDIT_SCAL_N - 1
 _tscz_lsc:
     lda repl_ledit_scalars,y
-    sta ($08),y
+    sta ($4C),y
     dey
     bpl _tscz_lsc
     // save current-window handle

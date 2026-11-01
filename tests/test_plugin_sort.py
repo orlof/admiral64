@@ -1,9 +1,10 @@
-"""SORT as a disk-loaded v2 TYPE_CODE plugin — end-to-end through LOAD().
+"""SORT as a disk-loaded PIC TYPE_CODE plugin — end-to-end through LOAD().
 
 Covers the whole plugin pipeline: tools/build_plugin.py (three-base assembly
-+ fixup table), the TYPE_CODE record framing, disk deserialization, the
-_llp_code_call v2 probe (pin + carry-set handle return), and SYS_RELOC
-re-linking after the payload moves in a GC compaction.
++ PIC verification), the TYPE_CODE record framing, disk deserialization, the
+_llp_code_call signature probe (LH/SB save + carry-set handle return), and
+the SYS_LENTER/SYS_LCALL/SYS_LJMP/SYS_GATE trampolines working after the payload
+moves in a GC compaction (nothing pinned, no re-linking needed).
 """
 
 import pathlib
@@ -82,7 +83,7 @@ def test_sort_tuple_copy(hs):
 
 def test_sort_mixed_calls_survive_gc(hs):
     # Enough churn between the two calls to trigger mark/sweep/compact —
-    # the payload moves and SYS_RELOC must re-link before the second call.
+    # the payload moves; v3 PIC code must keep working with no re-link.
     src = LOADS + (
         'i = 0\n'
         'WHILE i < 40:\n'

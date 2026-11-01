@@ -2626,31 +2626,36 @@ _llcc_args_done:
     lda W2+1
     sta _llcc_jsr+2
 
-    // Unified TYPE_CODE ABI: every payload must begin `jsr SYS_RELOC` —
-    // CODE() frames blobs this way and tools/build_plugin.py frames plugin
-    // images this way. Anything else is stale pre-unification data → a
-    // clear ERR_TYPE beats a jump into unframed bytes.
-    // The handle is pinned across the call so gc_compact can't move the
-    // executing payload (its own allocs may trigger GC).
+    // Unified TYPE_CODE ABI: every payload must begin `jsr SYS_LENTER`
+    // (plugin_rt.asm) — CODE() frames blobs this way and build_plugin.py
+    // frames plugin images this way. Anything else is stale pre-PIC data →
+    // a clear ERR_TYPE beats a jump into unframed bytes. Nothing is pinned:
+    // the payload may move while executing (see plugin_rt.asm).
     ldy #0
     lda (W2),y
     cmp #$20                        // JSR opcode
-    bne _llcc_bad_sig
+    bne _llcc_sig_fail
     iny
     lda (W2),y
-    cmp #<SYS_RELOC
-    bne _llcc_bad_sig
+    cmp #<SYS_LENTER
+    bne _llcc_sig_fail
     iny
     lda (W2),y
-    cmp #>SYS_RELOC
-    bne _llcc_bad_sig
-    ldy #H_FLAGS
-    lda (W0),y
-    ora #FLAG_PINNED
-    sta (W0),y
+    cmp #>SYS_LENTER
+    beq _llcc_sig_ok
+_llcc_sig_fail:
+    jmp _llcc_bad_sig
+_llcc_sig_ok:
     txa
     jsr fs_push_byte_call           // FS: [v2flag]
     fs_push(W0)                     // FS: [v2flag, code handle]
+    fs_push(LH)                     // FS: [.., caller's LH, caller's SB] — a
+    fs_push(SB)                     // payload called from inside another
+                                    // plugin must not clobber its registers
+    lda W0                          // LH = this code's handle (W0 = handle;
+    sta LH                          // deref_W0_to_W2 above left it intact)
+    lda W0+1
+    sta LH+1
 
     // Marshal: arg I at RS offset 2*(N-I), into ZP slot $12+2*(I-1).
     // X = $12-relative slot offset (starts at 2*(N-1), -=2 per iter).
@@ -2683,14 +2688,11 @@ _llcc_jsr:
     jsr $0000                       // → code; out: W0 = result (see probe above)
 
     php                             // preserve the callee's carry (the
-                                    // return convention) across the FS pop
-    fs_pop(W2)                      // W2 = code handle (clobbers C — hence php)
+                                    // return convention) across the FS pops
+    fs_pop(SB)                      // restore the caller's SB, LH
+    fs_pop(LH)
+    fs_pop(W2)                      // drop the code handle (clobbers C — hence php)
     plp
-    // unpin (ldy/lda/and/sta don't touch C)
-    ldy #H_FLAGS
-    lda (W2),y
-    and #~FLAG_PINNED
-    sta (W2),y
     bcc _llcc_wrap_int              // C clear → W0 = 16-bit int
 
     // C set → W0 is a handle. Validate the type tag before trusting it:

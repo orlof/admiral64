@@ -77,7 +77,7 @@ Offsets from a handle address; constants in `src/defs.asm`.
 |---|---|---|
 | $80 | `FLAG_MARKED` | Mark-sweep GC mark bit |
 | $40 | `FLAG_GRAY` | Reserved for tri-color marker (marked but children untraced) |
-| $20 | `FLAG_PINNED` | Reserved — don't relocate data during compact |
+| $20 | — | Free (was `FLAG_PINNED`; plugin payloads are no longer pinned) |
 | $00..$10 | free | Available for future use |
 
 ## Heap object layout

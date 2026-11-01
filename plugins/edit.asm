@@ -1,44 +1,82 @@
 // -----------------------------------------------------------------------------
-// plugins/edit.asm — EDIT() as a disk-loaded v2 TYPE_CODE plugin.
+// plugins/edit.asm — EDIT() as a disk-loaded PIC TYPE_CODE plugin.
 //
 // Usage from Admiral:   EDIT = LOAD("EDIT")
 //                       S = EDIT()          empty buffer
 //                       S = EDIT(TEXT)      pre-loaded buffer
 // F1 saves and returns the buffer; F3 cancels and returns the original arg
-// (or ""). Body = src edit core + the old builtin_edit driver, ported to
-// the v2 CODE ABI (args in W1, argc in B6, carry-set handle return).
+// (or ""). F5 kills to end of line into the clipboard (consecutive kills
+// append), F7 yanks it. The clipboard lives for one EDIT() session.
 //
-// See plugins/sort.asm for the plugin rules (SYS_*-only kernel access, no
-// 8-bit refs to internal labels).
+// PLUGIN RULES (position-independent, PLANS/pic-libraries.md, src/pic.inc):
+// the payload is read-only and may be shared by every task, so
+//   - internal calls/jumps go via lcall()/ljmp()/bra(), never bare jsr/jmp
+//     to a local label; no `#<label`/`#>label`; no writes into the payload;
+//   - ALL editor state lives in an FS-resident locals block addressed via
+//     SB (locals_alloc at entry, locals_free before the final rts). The
+//     `.label edit_* = off` definitions below are offsets into that block,
+//     accessed with the lds/sts/ldws/stws/cmpws/cmpss/movss/incws/decws
+//     macros (all clobber Y — re-load Y after them where it was live);
+//   - kernel calls ONLY through sys.inc SYS_* slots; the allocating ones
+//     (GATE: SYS_STR_ALLOC, SYS_SCREEN_LOCK/UNLOCK) through scall(), since
+//     their GC may move this very payload under us.
+//
+// CODE ABI (parser.asm _llp_code_call): B6 = argc (0..1), W1 = seed STR,
+// LH = this code's handle. Out: carry set, W0 = result handle.
 // -----------------------------------------------------------------------------
 #import "defs.asm"
 #import "sys.inc"
+#import "pic.inc"
 
 .const EDIT_BUF_SIZE     = 1024     // initial allocation
 .const EDIT_BUF_GROW_BY  = 1024     // grow increment per overflow
+.const EDIT_CLIP_CAP     = 80
+
+// --- editor state: offsets into the SB locals block --------------------------
+// All 16-bit pointers are absolute addresses into the buffer's payload.
+.label edit_argc        = 0        // 0 or 1 (B6 at entry)
+.label edit_buf_handle  = 1        // the TYPE_STR handle (stable across GC; re-deref
+                                   //  through this to refresh payload pointers)
+// The seven pointer words below are rebased as a block by _bedit_save
+// (`cpy #edit_buf_start+14`): keep them contiguous and in this order.
+.label edit_buf_start   = 3
+.label edit_buf_end     = 5
+.label edit_gap_start   = 7
+.label edit_gap_end     = 9
+.label edit_pos         = 11       // cursor's physical address
+.label edit_line        = 13       // start of current line
+.label edit_view_start  = 15       // top-left visible char
+.label edit_view_shift  = 17       // horizontal scroll (column 0..SCREEN_COLS-1)
+.label edit_scr_x       = 18       // cursor on-screen column
+.label edit_scr_y       = 19       // cursor on-screen row
+.label edit_dirty       = 20       // bit 0 = current line dirty, bit 1 = full screen dirty
+.label edit_clip_cut    = 21       // 1 if last key was kill-line (accumulating cuts)
+.label edit_clip_len    = 22
+.label edit_clip_buf    = 23       // EDIT_CLIP_CAP bytes
+.const EDIT_STATE_SIZE  = 23 + EDIT_CLIP_CAP
 
 .var pbase = $1000
 .if (cmdLineVars.containsKey("base")) .eval pbase = cmdLineVars.get("base").asNumber()
 
 * = pbase "Plugin"
 
-plugin_base:
-    jsr SYS_RELOC
-    .word plugin_base                 // +3 linked_base (rewritten on move)
-    .word fixup_table - plugin_base   // +5 fixup-table offset (relative: PIC)
+lib_base:
+    jsr SYS_LENTER                    // +0 signature (W0 := entry)
 
-// --- entry (= base+7): CODE ABI — B6 = argc (0..1), W1 = seed STR ---------
+// --- entry (= base+3) --------------------------------------------------------
 entry:
     lda B6
     cmp #2
     bcc !+
     jmp SYS_PANIC_ARITY
 !:
-    sta edit_argc
+    locals_alloc(EDIT_STATE_SIZE)     // SB = our state block (on this task's FS)
+    lda B6
+    sts(edit_argc)
     // Whole-screen mode: suppress WM write-through/refresh for the session.
     // A panic mid-session is fine — error_handler clears the lock.
-    jsr SYS_SCREEN_LOCK
-    lda edit_argc
+    scall(SYS_SCREEN_LOCK)
+    lds(edit_argc)
     tax                               // Z := (argc == 0)
     beq _bedit_no_arg
     // Root the seed arg on RS so F3-cancel can return it after the editor
@@ -61,15 +99,15 @@ _bedit_no_arg:
     sta ALLOC_SIZE
     lda #>EDIT_BUF_SIZE
     sta ALLOC_SIZE+1
-    jsr SYS_STR_ALLOC
+    scall(SYS_STR_ALLOC)
     jsr SYS_RS_PUSH_RV                // RS: [arg?, buf]
 
     // Cache the buffer handle so edit_grow can re-deref through it after a
     // GC-triggering alloc on overflow.
     lda RV
-    sta edit_buf_handle
+    sts(edit_buf_handle)
     lda RV+1
-    sta edit_buf_handle+1
+    sts(edit_buf_handle+1)
 
     // Init editor state.
     jsr SYS_RS_PEEK_W0
@@ -82,11 +120,11 @@ _bedit_no_arg:
     sta W2
     lda #>EDIT_BUF_SIZE
     sta W2+1
-    jsr edit_init
+    lcall(edit_init)
 
     // If 1 arg given, copy text into buffer via edit_insert_char.
     // (Type was checked at entry; the arg handle sits at RS depth 1.)
-    lda edit_argc
+    lds(edit_argc)
     beq _bedit_render_initial
     lda W1
     sta W0
@@ -102,12 +140,10 @@ _bedit_no_arg:
 _bedit_copy:
     lda B4
     ora B5
-    bne !go+
-    jmp _bedit_render_initial
-!go:
+    beq _bedit_render_initial
     ldy #0
     lda (B2),y
-    jsr edit_insert_char
+    lcall(edit_insert_char)
     // src++ (16-bit)
     inc B2
     bne !+
@@ -119,15 +155,15 @@ _bedit_copy:
     dec B5
 !:
     dec B4
-    jmp _bedit_copy
+    bra(_bedit_copy)
 
 _bedit_render_initial:
     jsr SYS_SCREEN_CLEAR
-    jsr edit_view_focus
-    jsr edit_draw_screen
-    lda edit_scr_x
+    lcall(edit_view_focus)
+    lcall(edit_draw_screen)
+    lds(edit_scr_x)
     sta SCREEN_COL
-    lda edit_scr_y
+    lds(edit_scr_y)
     sta SCREEN_ROW
 
 _bedit_loop:
@@ -147,10 +183,8 @@ _bedit_poll:
     dec $01
     dec $01
     pla
-    bne _bedit_got_key
-    jmp _bedit_poll
+    beq _bedit_poll
 
-_bedit_got_key:
     // Hide the cursor before any redraw — key handlers that mutate the
     // buffer call edit_draw_line / edit_draw_screen, which overwrite cells
     // unconditionally; if the cursor's bit-7 is still set on a cell those
@@ -161,32 +195,30 @@ _bedit_got_key:
     pla
 
 _bedit_dispatch:
-    // Branch range to handlers is too far for relative beq; trampoline
-    // through near JMPs.
     cmp #$85                           // F1 → save & exit
     bne !+
-    jmp _bedit_save
+    ljmp(_bedit_save)
 !:
     cmp #$86                           // F3 → cancel
     bne !+
-    jmp _bedit_cancel
+    ljmp(_bedit_cancel)
 !:
     // F5 (kill) is the only key that does NOT clear edit_clip_cut, so the
     // accumulating-cut behavior works. Handle it before the reset.
     cmp #$87                           // F5 → kill line
     bne !+
-    jsr edit_key_kill
-    jmp _bedit_after_key
+    lcall(edit_key_kill)
+    ljmp(_bedit_after_key)
 !:
     // Any other key resets clip_cut so the next F5 starts a fresh kill.
     pha
     lda #0
-    sta edit_clip_cut
+    sts(edit_clip_cut)
     pla
     cmp #$88                           // F7 → yank
     bne !+
-    jsr edit_key_yank
-    jmp _bedit_after_key
+    lcall(edit_key_yank)
+    ljmp(_bedit_after_key)
 !:
     cmp #$0D                           // RETURN
     beq _bedit_newline
@@ -202,40 +234,36 @@ _bedit_dispatch:
     beq _bedit_left
     // Printable PETSCII: $20-$7E (ASCII) or $A0-$FE (graphics).
     cmp #$20
-    bcs _bedit_check_printable
-    jmp _bedit_loop
-_bedit_check_printable:
+    bcc _bedit_ignore
     cmp #$7F
     bcc _bedit_insert
     cmp #$A0
-    bcs _bedit_check_high_printable
-    jmp _bedit_loop
-_bedit_check_high_printable:
+    bcc _bedit_ignore
     cmp #$FF
     bcc _bedit_insert
-    jmp _bedit_loop
+_bedit_ignore:
+    ljmp(_bedit_loop)
 
 _bedit_insert:
-    jsr edit_insert_char
-    jmp _bedit_after_key
+    lcall(edit_insert_char)
+    bra(_bedit_after_key)
 _bedit_newline:
-    jsr edit_key_newline
-    jmp _bedit_after_key
+    lcall(edit_key_newline)
+    bra(_bedit_after_key)
 _bedit_bs:
-    jsr edit_key_bs
-    jmp _bedit_after_key
+    lcall(edit_key_bs)
+    bra(_bedit_after_key)
 _bedit_left:
-    jsr edit_key_left
-    jmp _bedit_after_key
+    lcall(edit_key_left)
+    bra(_bedit_after_key)
 _bedit_right:
-    jsr edit_key_right
-    jmp _bedit_after_key
+    lcall(edit_key_right)
+    bra(_bedit_after_key)
 _bedit_up:
-    jsr edit_key_up
-    jmp _bedit_after_key
+    lcall(edit_key_up)
+    bra(_bedit_after_key)
 _bedit_down:
-    jsr edit_key_down
-    jmp _bedit_after_key
+    lcall(edit_key_down)
 
 _bedit_after_key:
     // Cursor moves alone don't set edit_dirty, so any key that slides the
@@ -243,64 +271,74 @@ _bedit_after_key:
     // or vertically (edit_view_start) when cursor crosses the visible top/
     // bottom — would otherwise leave the screen painted against the old
     // origin. Stash all 3 origin bytes on the HW stack across
-    // edit_view_focus (a leaf that balances the stack), XOR each post-JSR
-    // value against its saved twin into B0, and OR bit 1 (full-screen-dirty)
-    // if any byte differs.
-    lda edit_view_shift
+    // edit_view_focus, XOR each post-call value against its saved twin into
+    // B0, and OR bit 1 (full-screen-dirty) if any byte differs.
+    lds(edit_view_shift)
     pha
-    lda edit_view_start
+    lds(edit_view_start)
     pha
-    lda edit_view_start+1
+    lds(edit_view_start+1)
     pha
-    jsr edit_view_focus
+    lcall(edit_view_focus)
     pla
-    eor edit_view_start+1
+    ldy #edit_view_start+1
+    eor (SB),y
     sta B0
     pla
-    eor edit_view_start
+    ldy #edit_view_start
+    eor (SB),y
     ora B0
     sta B0
     pla
-    eor edit_view_shift
+    ldy #edit_view_shift
+    eor (SB),y
     ora B0
     beq _bedit_check_dirty
-    lda edit_dirty
+    lds(edit_dirty)
     ora #$02
-    sta edit_dirty
+    sts(edit_dirty)
 _bedit_check_dirty:
-    lda edit_dirty
+    lds(edit_dirty)
     and #$02
     beq _bedit_check_line_dirty
-    jsr edit_draw_screen
-    jmp _bedit_update_cursor
+    lcall(edit_draw_screen)
+    bra(_bedit_update_cursor)
 _bedit_check_line_dirty:
-    lda edit_dirty
+    lds(edit_dirty)
     and #$01
     beq _bedit_update_cursor
-    jsr edit_draw_current_line
+    lcall(edit_draw_current_line)
 _bedit_update_cursor:
-    lda edit_scr_x
+    lds(edit_scr_x)
     sta SCREEN_COL
-    lda edit_scr_y
+    lds(edit_scr_y)
     sta SCREEN_ROW
-    jmp _bedit_loop
+    ljmp(_bedit_loop)
 
 _bedit_save:
     jsr SYS_SCREEN_CLEAR
     // logical_size = (gap_start - buf_start) + (buf_end - gap_end)
     sec
-    lda edit_gap_start
-    sbc edit_buf_start
+    ldy #edit_gap_start
+    lda (SB),y
+    ldy #edit_buf_start
+    sbc (SB),y
     sta B0
-    lda edit_gap_start+1
-    sbc edit_buf_start+1
+    ldy #edit_gap_start+1
+    lda (SB),y
+    ldy #edit_buf_start+1
+    sbc (SB),y
     sta B1
     sec
-    lda edit_buf_end
-    sbc edit_gap_end
+    ldy #edit_buf_end
+    lda (SB),y
+    ldy #edit_gap_end
+    sbc (SB),y
     sta B2
-    lda edit_buf_end+1
-    sbc edit_gap_end+1
+    ldy #edit_buf_end+1
+    lda (SB),y
+    ldy #edit_gap_end+1
+    sbc (SB),y
     sta B3
     clc
     lda B0
@@ -309,37 +347,36 @@ _bedit_save:
     lda B1
     adc B3
     sta ALLOC_SIZE+1
-    jsr SYS_STR_ALLOC                      // RV = result handle
+    scall(SYS_STR_ALLOC)                  // RV = result handle
     jsr SYS_RS_PUSH_RV                 // RS: [arg?, buf, result]
 
     // That alloc may have run a GC compaction and MOVED the buffer: every
     // edit_* pointer is an absolute address into its payload. Re-derive
     // them from the handle (delta = current base - remembered base; the
     // seven pointer words are contiguous from edit_buf_start).
-    lda edit_buf_handle
-    sta W0
-    lda edit_buf_handle+1
-    sta W0+1
+    ldws(edit_buf_handle, W0)
     jsr SYS_DEREF_W0_TO_W2             // W2 = current payload base
     sec
+    ldy #edit_buf_start
     lda W2
-    sbc edit_buf_start
+    sbc (SB),y
     sta B0
+    iny
     lda W2+1
-    sbc edit_buf_start+1
+    sbc (SB),y
     sta B1                             // B0:B1 = delta (0 if it didn't move)
-    ldx #0
+    ldy #edit_buf_start
 _bsv_rebase:
     clc
-    lda edit_buf_start,x
+    lda (SB),y
     adc B0
-    sta edit_buf_start,x
-    inx
-    lda edit_buf_start,x
+    sta (SB),y
+    iny
+    lda (SB),y
     adc B1
-    sta edit_buf_start,x
-    inx
-    cpx #14                            // buf_start .. view_start = 7 words
+    sta (SB),y
+    iny
+    cpy #edit_buf_start + 14           // buf_start .. view_start = 7 words
     bne _bsv_rebase
 
     // Copy logical content into result. No further allocations from here,
@@ -352,18 +389,10 @@ _bsv_rebase:
     sta W3+1
 
     // pre-gap [buf_start..gap_start)
-    lda edit_buf_start
-    sta W0
-    lda edit_buf_start+1
-    sta W0+1
+    ldws(edit_buf_start, W0)
 _bedit_save_pre:
-    lda W0
-    cmp edit_gap_start
-    bne _bedit_save_pre_step
-    lda W0+1
-    cmp edit_gap_start+1
+    cmpws(W0, edit_gap_start)
     beq _bedit_save_post
-_bedit_save_pre_step:
     ldy #0
     lda (W0),y
     sta (W3),y
@@ -375,21 +404,13 @@ _bedit_save_pre_step:
     bne !+
     inc W3+1
 !:
-    jmp _bedit_save_pre
+    bra(_bedit_save_pre)
 
 _bedit_save_post:
-    lda edit_gap_end
-    sta W0
-    lda edit_gap_end+1
-    sta W0+1
+    ldws(edit_gap_end, W0)
 _bedit_save_post_loop:
-    lda W0
-    cmp edit_buf_end
-    bne _bedit_save_post_step
-    lda W0+1
-    cmp edit_buf_end+1
+    cmpws(W0, edit_buf_end)
     beq _bedit_finish
-_bedit_save_post_step:
     ldy #0
     lda (W0),y
     sta (W3),y
@@ -401,13 +422,13 @@ _bedit_save_post_step:
     bne !+
     inc W3+1
 !:
-    jmp _bedit_save_post_loop
+    bra(_bedit_save_post_loop)
 
 _bedit_finish:
     // RS: [arg?, buf, result] → return the result handle, drop the rest.
     jsr SYS_RS_POP_RV                  // RV = result
     jsr SYS_RS_POP_W0                  // drop buf
-    lda edit_argc
+    lds(edit_argc)
     beq _bedit_ret_rv
     jsr SYS_RS_POP_W0                  // drop arg
 _bedit_ret_rv:
@@ -417,96 +438,67 @@ _bedit_ret_rv:
     sta W0
     lda RV+1
     sta W0+1
-    jsr SYS_SCREEN_UNLOCK
+    scall(SYS_SCREEN_UNLOCK)
+    locals_free(EDIT_STATE_SIZE)       // the dispatcher restores the caller's SB
     sec                                // carry set → W0 is a handle
     rts
 
 _bedit_cancel:
     jsr SYS_SCREEN_CLEAR
     jsr SYS_RS_POP_W0                  // drop buf; RS: [arg?]
-    lda edit_argc
+    lds(edit_argc)
     beq _bedit_cancel_empty
     // Return the original seed arg (rooted on RS at entry — the editor
     // loop clobbered W1 long ago).
     jsr SYS_RS_POP_RV                  // RV = arg
-    jmp _bedit_ret_rv
+    bra(_bedit_ret_rv)
 _bedit_cancel_empty:
     lda #0
     sta ALLOC_SIZE
     sta ALLOC_SIZE+1
-    jsr SYS_STR_ALLOC                  // RV = fresh ""
-    jmp _bedit_ret_rv
-
-
-// --- plugin-local state ------------------------------------------------------
-edit_argc: .byte 0                    // 0 or 1 (B6 at entry)
-
-
-// --- editor state (static) --------------------------------------------------
-// All 16-bit pointers are absolute addresses into the buffer's payload.
-// Persistent across all editor sub-call invocations within a single edit()
-// session; not part of any V4' frame.
-edit_buf_handle:   .word 0     // the TYPE_STR handle (stable across GC; re-deref
-                                //  through this to refresh payload pointers).
-// The seven pointer words below are rebased as a block by _bedit_save
-// (`cpx #14`): keep them contiguous and in this order.
-edit_buf_start:    .word 0
-edit_buf_end:      .word 0
-edit_gap_start:    .word 0
-edit_gap_end:      .word 0
-edit_pos:          .word 0     // cursor's physical address
-edit_line:         .word 0     // start of current line (pre-gap reads, post-gap reads)
-edit_view_start:   .word 0     // top-left visible char (offset from buf_start)
-edit_view_shift:   .byte 0     // horizontal scroll (column 0..SCREEN_COLS-1)
-edit_scr_x:        .byte 0     // cursor on-screen column
-edit_scr_y:        .byte 0     // cursor on-screen row
-edit_dirty:        .byte 0     // bit 0 = current line dirty, bit 1 = full screen dirty
-edit_clip_cut:     .byte 0     // 1 if last key was kill-line (for accumulating cuts)
-
-// edit_grow doesn't need any extra scratch — it extends the buffer in
-// place by bumping NEXT_DATA into the free heap region just above it.
-// The editor's "no alloc in main loop" invariant guarantees the buffer is
-// the topmost heap allocation, so widening it doesn't collide with
-// anything else.
+    scall(SYS_STR_ALLOC)                  // RV = fresh ""
+    bra(_bedit_ret_rv)
 
 
 // -----------------------------------------------------------------------------
 // edit_init — populate state for a freshly allocated empty buffer.
 //   in:  W0 = buffer base address (heap object payload pointer)
 //        W2 = buffer size in bytes (typically EDIT_BUF_SIZE)
-//   out: gap covers the whole buffer; cursor at start; all flags clear.
-//   clobbers: A.
+//   out: gap covers the whole buffer; cursor at start; all flags clear;
+//        clipboard empty.
+//   clobbers: A, Y.
 // -----------------------------------------------------------------------------
 edit_init:
     lda W0
-    sta edit_buf_start
-    sta edit_gap_start
-    sta edit_line
-    sta edit_view_start
+    sts(edit_buf_start)
+    sts(edit_gap_start)
+    sts(edit_line)
+    sts(edit_view_start)
     lda W0+1
-    sta edit_buf_start+1
-    sta edit_gap_start+1
-    sta edit_line+1
-    sta edit_view_start+1
+    sts(edit_buf_start+1)
+    sts(edit_gap_start+1)
+    sts(edit_line+1)
+    sts(edit_view_start+1)
 
     clc
     lda W0
     adc W2
-    sta edit_buf_end
-    sta edit_gap_end
-    sta edit_pos
+    sts(edit_buf_end)
+    sts(edit_gap_end)
+    sts(edit_pos)
     lda W0+1
     adc W2+1
-    sta edit_buf_end+1
-    sta edit_gap_end+1
-    sta edit_pos+1
+    sts(edit_buf_end+1)
+    sts(edit_gap_end+1)
+    sts(edit_pos+1)
 
     lda #0
-    sta edit_view_shift
-    sta edit_scr_x
-    sta edit_scr_y
-    sta edit_dirty
-    sta edit_clip_cut
+    sts(edit_view_shift)
+    sts(edit_scr_x)
+    sts(edit_scr_y)
+    sts(edit_dirty)
+    sts(edit_clip_cut)
+    sts(edit_clip_len)
     rts
 
 
@@ -525,7 +517,6 @@ edit_init:
 //   out: gap is GROW_BY bytes wide, post-gap content shifted up, all
 //        editor pointers other than gap_end/buf_end unchanged.
 //        Silent no-op if NEXT_DATA + GROW_BY > NEXT_HANDLE (heap full).
-// Leaf — no V4' frame needed.
 // -----------------------------------------------------------------------------
 edit_grow:
     // ---- Safety: only grow if the buffer is the topmost heap allocation
@@ -534,10 +525,12 @@ edit_grow:
     // misuse (e.g., test calling edit_insert_char directly with a hand-set
     // buffer not anchored to NEXT_DATA) silently no-ops instead of stomping
     // other heap data.
-    lda edit_buf_end
+    ldy #edit_buf_end
+    lda (SB),y
     cmp NEXT_DATA
     bne _eg_bail
-    lda edit_buf_end+1
+    iny
+    lda (SB),y
     cmp NEXT_DATA+1
     beq _eg_at_top
 _eg_bail:
@@ -571,10 +564,7 @@ _eg_have_room:
     sta NEXT_DATA+1
 
     // ---- Update handle's H_SIZE (+= GROW_BY). ----
-    lda edit_buf_handle
-    sta W0
-    lda edit_buf_handle+1
-    sta W0+1
+    ldws(edit_buf_handle, W0)
     ldy #H_SIZE
     clc
     lda (W0),y
@@ -587,10 +577,12 @@ _eg_have_room:
 
     // ---- Update O_LEN at the payload header (= buf_start - O_HEADER). ----
     sec
-    lda edit_buf_start
+    ldy #edit_buf_start
+    lda (SB),y
     sbc #O_HEADER
     sta W0
-    lda edit_buf_start+1
+    iny
+    lda (SB),y
     sbc #0
     sta W0+1
     ldy #O_LEN
@@ -607,26 +599,17 @@ _eg_have_room:
     // We walk W2 down from buf_end (exclusive) toward gap_end (exclusive),
     // copying each byte to W3 = W2 + GROW_BY. dst = W2+GROW_BY computed
     // incrementally by decrementing alongside W2.
-    lda edit_buf_end
-    sta W2
-    lda edit_buf_end+1
-    sta W2+1
+    ldws(edit_buf_end, W2)
     clc
-    lda edit_buf_end
+    lda W2
     adc #<EDIT_BUF_GROW_BY
     sta W3
-    lda edit_buf_end+1
+    lda W2+1
     adc #>EDIT_BUF_GROW_BY
     sta W3+1
 _eg_shift:
-    // Stop when W2 == edit_gap_end.
-    lda W2
-    cmp edit_gap_end
-    bne _eg_shift_step
-    lda W2+1
-    cmp edit_gap_end+1
+    cmpws(W2, edit_gap_end)          // stop when W2 == gap_end
     beq _eg_shift_done
-_eg_shift_step:
     // Decrement W2, W3.
     lda W2
     bne !+
@@ -641,24 +624,28 @@ _eg_shift_step:
     ldy #0
     lda (W2),y
     sta (W3),y
-    jmp _eg_shift
+    bra(_eg_shift)
 _eg_shift_done:
 
     // ---- buf_end += GROW_BY; gap_end += GROW_BY. ----
+    ldy #edit_buf_end
     clc
-    lda edit_buf_end
+    lda (SB),y
     adc #<EDIT_BUF_GROW_BY
-    sta edit_buf_end
-    lda edit_buf_end+1
+    sta (SB),y
+    iny
+    lda (SB),y
     adc #>EDIT_BUF_GROW_BY
-    sta edit_buf_end+1
+    sta (SB),y
+    ldy #edit_gap_end
     clc
-    lda edit_gap_end
+    lda (SB),y
     adc #<EDIT_BUF_GROW_BY
-    sta edit_gap_end
-    lda edit_gap_end+1
+    sta (SB),y
+    iny
+    lda (SB),y
     adc #>EDIT_BUF_GROW_BY
-    sta edit_gap_end+1
+    sta (SB),y
     rts
 
 
@@ -680,18 +667,9 @@ _eg_shift_done:
 edit_gap_move:
     // Load gap_start → W0, gap_end → W1, pos → W2 for fast indirect access
     // and compares.
-    lda edit_gap_start
-    sta W0
-    lda edit_gap_start+1
-    sta W0+1
-    lda edit_gap_end
-    sta W1
-    lda edit_gap_end+1
-    sta W1+1
-    lda edit_pos
-    sta W2
-    lda edit_pos+1
-    sta W2+1
+    ldws(edit_gap_start, W0)
+    ldws(edit_gap_end, W1)
+    ldws(edit_pos, W2)
 
 _egm_loop:
     // Compare W1 (gap_end) vs W2 (pos). If W1 < W2 → move right.
@@ -727,7 +705,7 @@ _egm_left_yes:
     ldy #0
     lda (W0),y
     sta (W1),y
-    jmp _egm_loop
+    bra(_egm_loop)
 
 _egm_right:
     // *W0 = *W1; W0++; W1++.
@@ -742,20 +720,17 @@ _egm_right:
     bne !+
     inc W1+1
 !:
-    jmp _egm_loop
+    bra(_egm_loop)
 
 _egm_done:
     // Write W0/W1 back; pos = W1 (= gap_end after move).
-    lda W0
-    sta edit_gap_start
-    lda W0+1
-    sta edit_gap_start+1
+    stws(W0, edit_gap_start)
     lda W1
-    sta edit_gap_end
-    sta edit_pos
+    sts(edit_gap_end)
+    sts(edit_pos)
     lda W1+1
-    sta edit_gap_end+1
-    sta edit_pos+1
+    sts(edit_gap_end+1)
+    sts(edit_pos+1)
     rts
 
 
@@ -765,106 +740,78 @@ _egm_done:
 //   out: gap_start advanced by 1; pos = gap_end (still); buffer logical len += 1.
 //        If gap is full (gap_start == gap_end), the call is a silent no-op
 //        (matches Admiral's "buffer full" semantics).
-//   clobbers: A, X, Y, W0, W1, W2.
+//   clobbers: A, X, Y, W0, W1, W2, W3, B0.
 // -----------------------------------------------------------------------------
 edit_insert_char:
     pha                          // save char
-    lda edit_gap_start
-    cmp edit_gap_end
-    bne _eic_have_room
-    lda edit_gap_start+1
-    cmp edit_gap_end+1
+    cmpss(edit_gap_start, edit_gap_end)
     bne _eic_have_room
     // Gap collapsed — buffer full. Try to grow it by EDIT_BUF_GROW_BY bytes.
     // edit_grow may refuse (e.g., heap full, or the buffer isn't actually
     // the topmost heap allocation), in which case the gap stays empty and
     // we silently drop the char — same fail-safe behaviour as before grow
     // existed.
-    jsr edit_grow
-    lda edit_gap_start
-    cmp edit_gap_end
-    bne _eic_have_room
-    lda edit_gap_start+1
-    cmp edit_gap_end+1
+    lcall(edit_grow)
+    cmpss(edit_gap_start, edit_gap_end)
     bne _eic_have_room
     pla                          // discard saved char (grow refused)
     rts
 _eic_have_room:
-    jsr edit_gap_move
+    lcall(edit_gap_move)
 
     // *gap_start = saved char; gap_start++.
-    lda edit_gap_start
-    sta W0
-    lda edit_gap_start+1
-    sta W0+1
+    ldws(edit_gap_start, W0)
     pla
-    sta B0                       // save char (W0 deref might shadow A)
+    sta B0                       // save char
     ldy #0
-    lda B0
     sta (W0),y
 
     // Mark current line dirty; mark whole screen dirty if char was newline.
-    lda edit_dirty
+    lds(edit_dirty)
     ora #$01
-    sta edit_dirty
+    sts(edit_dirty)
     lda B0
     cmp #$0D
     bne _eic_inc
-    lda edit_dirty
+    lds(edit_dirty)
     ora #$02
-    sta edit_dirty
+    sts(edit_dirty)
 _eic_inc:
-    inc edit_gap_start
-    bne !+
-    inc edit_gap_start+1
-!:
+    incws(edit_gap_start)
     rts
 
 
 // -----------------------------------------------------------------------------
 // edit_remove_char — forward delete one byte at cursor (DEL key). Gap grows
 // by 1. No-op if cursor is already at end-of-buffer.
-//   clobbers: A, X, Y, W0, W1, W2.
+//   clobbers: A, X, Y, W0, W1, W2, B0.
 // -----------------------------------------------------------------------------
 edit_remove_char:
     // No-op if pos == buf_end (nothing to delete to the right).
-    lda edit_pos
-    cmp edit_buf_end
+    cmpss(edit_pos, edit_buf_end)
     bne _erc_proceed
-    lda edit_pos+1
-    cmp edit_buf_end+1
-    beq _erc_done
+    rts
 _erc_proceed:
-    jsr edit_gap_move
+    lcall(edit_gap_move)
     // After move, pos == gap_end. Read the byte we're about to swallow into
     // the gap so we can detect newline → full-screen dirty.
-    lda edit_gap_end
-    sta W0
-    lda edit_gap_end+1
-    sta W0+1
+    ldws(edit_gap_end, W0)
     ldy #0
     lda (W0),y
     sta B0
 
-    lda edit_dirty
+    lds(edit_dirty)
     ora #$01
-    sta edit_dirty
+    sts(edit_dirty)
     lda B0
     cmp #$0D
     bne _erc_inc
-    lda edit_dirty
+    lds(edit_dirty)
     ora #$02
-    sta edit_dirty
+    sts(edit_dirty)
 _erc_inc:
-    inc edit_gap_end
-    bne !+
-    inc edit_gap_end+1
-!:
-    inc edit_pos
-    bne !+
-    inc edit_pos+1
-!:
-_erc_done:
+    incws(edit_gap_end)
+    incws(edit_pos)
     rts
 
 
@@ -874,62 +821,36 @@ _erc_done:
 //   in:  W0 = pointer (somewhere in the buffer)
 //   out: W0 = pointer to first char of that line (or buf_start if W0 was
 //        already on the first line).
-//   clobbers: A, X, Y, W2.
+//   clobbers: A, Y.
 //
 // Note: gap-aware. If W0 == gap_end, treat it as gap_start for the walk
 // (i.e., the byte "before" gap_end is the byte before gap_start).
 // -----------------------------------------------------------------------------
 edit_bol:
     // If W0 == gap_end, jump to gap_start (cross the gap leftward).
-    lda W0
-    cmp edit_gap_end
-    bne _ebol_walk
-    lda W0+1
-    cmp edit_gap_end+1
+    cmpws(W0, edit_gap_end)
     bne _ebol_walk
     // W0 is at gap_end. If gap_start == buf_start, we're at line 0.
-    lda edit_gap_start
-    cmp edit_buf_start
-    bne _ebol_to_gap_start
-    lda edit_gap_start+1
-    cmp edit_buf_start+1
+    cmpss(edit_gap_start, edit_buf_start)
     bne _ebol_to_gap_start
     // gap_start == buf_start: copy buf_start into W0 (already at it logically).
-    lda edit_buf_start
-    sta W0
-    lda edit_buf_start+1
-    sta W0+1
+    ldws(edit_buf_start, W0)
     rts
 _ebol_to_gap_start:
-    lda edit_gap_start
-    sta W0
-    lda edit_gap_start+1
-    sta W0+1
+    ldws(edit_gap_start, W0)
 _ebol_walk:
     // Gap-transparent: if W0 == gap_end, hop to gap_start. The byte just
     // before gap_start is the logical predecessor of the byte at gap_end;
     // without this hop the dec below walks INTO the gap and reads stale
     // bytes, producing a bogus line_ptr that _evf_window then chases
     // forever (BS-then-RIGHT hang).
-    lda W0
-    cmp edit_gap_end
+    cmpws(W0, edit_gap_end)
     bne !+
-    lda W0+1
-    cmp edit_gap_end+1
-    bne !+
-    lda edit_gap_start
-    sta W0
-    lda edit_gap_start+1
-    sta W0+1
+    ldws(edit_gap_start, W0)
 !:
     // While W0 != buf_start AND *(W0-1) != '\n', W0--.
-    lda W0
-    cmp edit_buf_start
-    bne _ebol_step
-    lda W0+1
-    cmp edit_buf_start+1
+    cmpws(W0, edit_buf_start)
     beq _ebol_done
-_ebol_step:
     // Decrement W0 by 1, then read *W0 (= the char that was at W0-1 before).
     lda W0
     bne !+
@@ -946,16 +867,9 @@ _ebol_step:
     inc W0+1
 !:
     // If W0 == gap_start, jump to gap_end (cross the gap rightward).
-    lda W0
-    cmp edit_gap_start
+    cmpws(W0, edit_gap_start)
     bne _ebol_done
-    lda W0+1
-    cmp edit_gap_start+1
-    bne _ebol_done
-    lda edit_gap_end
-    sta W0
-    lda edit_gap_end+1
-    sta W0+1
+    ldws(edit_gap_end, W0)
 _ebol_done:
     rts
 
@@ -966,29 +880,17 @@ _ebol_done:
 //   in:  W0 = pointer
 //   out: W0 = pointer to the newline (or buf_end if line is the last and
 //        unterminated).
-//   clobbers: A, X, Y.
+//   clobbers: A, Y.
 // -----------------------------------------------------------------------------
 edit_eol:
     // If W0 == gap_start, jump to gap_end first.
-    lda W0
-    cmp edit_gap_start
+    cmpws(W0, edit_gap_start)
     bne _eeol_loop
-    lda W0+1
-    cmp edit_gap_start+1
-    bne _eeol_loop
-    lda edit_gap_end
-    sta W0
-    lda edit_gap_end+1
-    sta W0+1
+    ldws(edit_gap_end, W0)
 _eeol_loop:
     // If W0 == buf_end, done.
-    lda W0
-    cmp edit_buf_end
-    bne _eeol_step
-    lda W0+1
-    cmp edit_buf_end+1
+    cmpws(W0, edit_buf_end)
     beq _eeol_done
-_eeol_step:
     ldy #0
     lda (W0),y
     cmp #$0D
@@ -998,17 +900,10 @@ _eeol_step:
     inc W0+1
 !:
     // After increment, if W0 == gap_start, jump to gap_end.
-    lda W0
-    cmp edit_gap_start
+    cmpws(W0, edit_gap_start)
     bne _eeol_loop
-    lda W0+1
-    cmp edit_gap_start+1
-    bne _eeol_loop
-    lda edit_gap_end
-    sta W0
-    lda edit_gap_end+1
-    sta W0+1
-    jmp _eeol_loop
+    ldws(edit_gap_end, W0)
+    bra(_eeol_loop)
 _eeol_done:
     rts
 
@@ -1020,41 +915,25 @@ _eeol_done:
 //   out: W0 = previous line start (or buf_start)
 // -----------------------------------------------------------------------------
 edit_prevline:
-    jsr edit_bol
+    lcall(edit_bol)
     // If W0 == buf_start, we're at line 0 — done.
-    lda W0
-    cmp edit_buf_start
-    bne _eprev_back
-    lda W0+1
-    cmp edit_buf_start+1
+    cmpws(W0, edit_buf_start)
     beq _eprev_done
-_eprev_back:
     // W0 currently points at a line-start. Step back over the newline that
-    // ended the previous line, then bol() again.
-    //
-    // Compare W0 vs gap_end as a 16-bit value — checking the low byte alone
-    // mis-triggered the cross-gap path whenever a regular line-start happened
-    // to share its low byte with gap_end (e.g. $C220 vs $C320), which sent
-    // prevline back to the LAST line of the buffer instead of the previous
-    // one.
-    lda W0
-    cmp edit_gap_end
-    bne _eprev_dec
-    lda W0+1
-    cmp edit_gap_end+1
+    // ended the previous line, then bol() again. Full 16-bit compare
+    // against gap_end — a low-byte-only check mis-fired whenever a
+    // line-start shared its low byte with gap_end.
+    cmpws(W0, edit_gap_end)
     bne _eprev_dec
     // W0 == gap_end → cross the gap leftward.
-    lda edit_gap_start
-    sta W0
-    lda edit_gap_start+1
-    sta W0+1
+    ldws(edit_gap_start, W0)
 _eprev_dec:
     lda W0
     bne !+
     dec W0+1
 !:
     dec W0
-    jsr edit_bol
+    lcall(edit_bol)
 _eprev_done:
     rts
 
@@ -1063,34 +942,22 @@ _eprev_done:
 // edit_nextline — return start of the line *after* the line containing W0.
 // If already on the last line, W0 is left at buf_end.
 //   in:  W0 = pointer
-//   out: W0 = next line start (or buf_end)
+//   out: W0 = next line start (or buf_end). X preserved.
 // -----------------------------------------------------------------------------
 edit_nextline:
-    jsr edit_eol
+    lcall(edit_eol)
     // If W0 == buf_end, no next line.
-    lda W0
-    cmp edit_buf_end
-    bne _enext_step
-    lda W0+1
-    cmp edit_buf_end+1
+    cmpws(W0, edit_buf_end)
     beq _enext_done
-_enext_step:
     // *W0 is a newline (eol stops on '\n' or buf_end). Step past it.
     inc W0
     bne !+
     inc W0+1
 !:
     // After step, if W0 == gap_start, cross the gap.
-    lda W0
-    cmp edit_gap_start
+    cmpws(W0, edit_gap_start)
     bne _enext_done
-    lda W0+1
-    cmp edit_gap_start+1
-    bne _enext_done
-    lda edit_gap_end
-    sta W0
-    lda edit_gap_end+1
-    sta W0+1
+    ldws(edit_gap_end, W0)
 _enext_done:
     rts
 
@@ -1100,24 +967,21 @@ _enext_done:
 // gap_start. Internal helper used by render and key handlers.
 //   in:  W0 = pointer
 //   out: W0 advanced
-//   clobbers: A. (Y/X preserved.)
+//   clobbers: A. (X and Y preserved — edit_draw_line keeps its column in Y.)
 // -----------------------------------------------------------------------------
 _edit_advance_w0:
     inc W0
     bne !+
     inc W0+1
 !:
-    lda W0
-    cmp edit_gap_start
+    tya
+    pha
+    cmpws(W0, edit_gap_start)
     bne _eaw0_done
-    lda W0+1
-    cmp edit_gap_start+1
-    bne _eaw0_done
-    lda edit_gap_end
-    sta W0
-    lda edit_gap_end+1
-    sta W0+1
+    ldws(edit_gap_end, W0)
 _eaw0_done:
+    pla
+    tay
     rts
 
 
@@ -1127,7 +991,7 @@ _eaw0_done:
 //        A  = screen row (0..SCREEN_ROWS-1).
 //   out: W0 advanced past the trailing newline (or to buf_end if line was
 //        unterminated).
-//   clobbers: A, X, Y, W2, B0..B2.
+//   clobbers: A, X, Y, W2, B0.
 //
 // `edit_view_shift` is the horizontal-scroll offset: that many leading chars
 // of the line are dropped. After drawing up to SCREEN_COLS chars, any
@@ -1137,15 +1001,16 @@ edit_draw_line:
     jsr SYS_SCR_ROW_W2_A            // W2 = SCREEN_BASE + row*40
 
     // Phase 1: skip `view_shift` leading chars (or stop if line ends first).
-    ldx edit_view_shift
+    lds(edit_view_shift)
+    tax
 _edl_skip:
     cpx #0
     beq _edl_draw_init
-    jsr _edl_at_line_end
+    lcall(_edl_at_line_end)
     bcs _edl_draw_init               // line shorter than shift → stop skipping
-    jsr _edit_advance_w0
+    lcall(_edit_advance_w0)
     dex
-    jmp _edl_skip
+    bra(_edl_skip)
 
 _edl_draw_init:
     ldy #0                            // Y = current screen col
@@ -1154,17 +1019,17 @@ _edl_draw:
     cpy #SCREEN_COLS
     bcs _edl_skip_tail
     sty B0                            // stash screen col
-    jsr _edl_at_line_end
+    lcall(_edl_at_line_end)
     bcs _edl_blank
     ldy #0
     lda (W0),y
     jsr SYS_PETSCII_TO_SCREEN
     ldy B0
     sta (W2),y
-    jsr _edit_advance_w0
+    lcall(_edit_advance_w0)           // Y preserved
     iny
     sty B0
-    jmp _edl_draw
+    bra(_edl_draw)
 _edl_blank:
     ldy B0
 _edl_blank_loop:
@@ -1173,21 +1038,21 @@ _edl_blank_loop:
     lda #$20
     sta (W2),y
     iny
-    jmp _edl_blank_loop
+    bra(_edl_blank_loop)
 
 _edl_skip_tail:
     // Walk W0 forward past the rest of the line and over the trailing
     // newline, leaving W0 at the start of the next line (or buf_end).
-    jsr _edl_at_buf_end
+    lcall(_edl_at_buf_end)
     bcs _edl_done                    // already at buf_end
     ldy #0
     lda (W0),y
     cmp #$0D
     beq _edl_step_past_nl
-    jsr _edit_advance_w0
-    jmp _edl_skip_tail
+    lcall(_edit_advance_w0)
+    bra(_edl_skip_tail)
 _edl_step_past_nl:
-    jsr _edit_advance_w0
+    lcall(_edit_advance_w0)
 _edl_done:
     rts
 
@@ -1197,13 +1062,8 @@ _edl_done:
 //   out: C=1 if at line end, C=0 otherwise.
 //   clobbers: A, Y.
 _edl_at_line_end:
-    lda W0
-    cmp edit_buf_end
-    bne _ell_check_nl
-    lda W0+1
-    cmp edit_buf_end+1
+    cmpws(W0, edit_buf_end)
     beq _ell_yes
-_ell_check_nl:
     ldy #0
     lda (W0),y
     cmp #$0D
@@ -1215,13 +1075,9 @@ _ell_yes:
     rts
 
 
-// _edl_at_buf_end — Carry set if W0 == buf_end.
+// _edl_at_buf_end — Carry set if W0 == buf_end. Clobbers A, Y.
 _edl_at_buf_end:
-    lda W0
-    cmp edit_buf_end
-    bne _eabe_no
-    lda W0+1
-    cmp edit_buf_end+1
+    cmpws(W0, edit_buf_end)
     bne _eabe_no
     sec
     rts
@@ -1234,24 +1090,14 @@ _eabe_no:
 // edit_draw_screen — render `view_start` onward into the full 25 rows.
 //   in:  edit_view_start, edit_view_shift, gap pointers.
 //   out: dirty flags cleared.
-//   clobbers: A, X, Y, W0, W2, B0..B2.
+//   clobbers: A, X, Y, W0, W2, B0, B2.
 // -----------------------------------------------------------------------------
 edit_draw_screen:
-    lda edit_view_start
-    sta W0
-    lda edit_view_start+1
-    sta W0+1
+    ldws(edit_view_start, W0)
     // If W0 hits the gap, cross it.
-    lda W0
-    cmp edit_gap_start
+    cmpws(W0, edit_gap_start)
     bne _eds_init
-    lda W0+1
-    cmp edit_gap_start+1
-    bne _eds_init
-    lda edit_gap_end
-    sta W0
-    lda edit_gap_end+1
-    sta W0+1
+    ldws(edit_gap_end, W0)
 _eds_init:
     ldx #0                            // X = current row
 _eds_loop:
@@ -1259,13 +1105,13 @@ _eds_loop:
     bcs _eds_done
     stx B2
     txa
-    jsr edit_draw_line
+    lcall(edit_draw_line)
     ldx B2
     inx
-    jmp _eds_loop
+    bra(_eds_loop)
 _eds_done:
     lda #0
-    sta edit_dirty
+    sts(edit_dirty)
     rts
 
 
@@ -1273,29 +1119,19 @@ _eds_done:
 // edit_draw_current_line — render only the line at edit_line, on row scr_y.
 // -----------------------------------------------------------------------------
 edit_draw_current_line:
-    lda edit_line
-    sta W0
-    lda edit_line+1
-    sta W0+1
+    ldws(edit_line, W0)
     // If edit_line is at gap_start, hop W0 across to gap_end before drawing.
     // edit_view_focus only sets edit_line at line starts, but a newly-empty
     // buffer (after BS-to-empty) leaves edit_line == buf_start == gap_start,
     // so the renderer would otherwise read garbage gap bytes.
-    lda W0
-    cmp edit_gap_start
+    cmpws(W0, edit_gap_start)
     bne _edcl_draw
-    lda W0+1
-    cmp edit_gap_start+1
-    bne _edcl_draw
-    lda edit_gap_end
-    sta W0
-    lda edit_gap_end+1
-    sta W0+1
+    ldws(edit_gap_end, W0)
 _edcl_draw:
-    lda edit_scr_y
-    jsr edit_draw_line
+    lds(edit_scr_y)
+    lcall(edit_draw_line)
     lda #0
-    sta edit_dirty
+    sts(edit_dirty)
     rts
 
 
@@ -1311,11 +1147,11 @@ edit_line_ptr_and_col_to_ptr:
 _eltp_loop:
     cpx #0
     beq _eltp_done
-    jsr _edl_at_line_end             // C=1 if at line end
+    lcall(_edl_at_line_end)          // C=1 if at line end
     bcs _eltp_done
-    jsr _edit_advance_w0
+    lcall(_edit_advance_w0)
     dex
-    jmp _eltp_loop
+    bra(_eltp_loop)
 _eltp_done:
     rts
 
@@ -1334,19 +1170,13 @@ _eltp_done:
 //      until line_ptr is in the window; if not found, advance view_start
 //      one line at a time and retry.
 //
-//   clobbers: A, X, Y, W0, W2, B0..B2.
+//   clobbers: A, X, Y, W0, W2, B0.
 // -----------------------------------------------------------------------------
 edit_view_focus:
     // line_ptr = bol(pos)
-    lda edit_pos
-    sta W0
-    lda edit_pos+1
-    sta W0+1
-    jsr edit_bol
-    lda W0
-    sta edit_line
-    lda W0+1
-    sta edit_line+1
+    ldws(edit_pos, W0)
+    lcall(edit_bol)
+    stws(W0, edit_line)
 
     // For the col walk only: if W0 == gap_start, hop to gap_end. Same
     // logical position, but on the right side of the gap. Without this,
@@ -1356,107 +1186,83 @@ edit_view_focus:
     // columns. We don't update edit_line here — _evf_window walks via
     // edit_nextline from view_start (which lives on the buf_start side
     // of the boundary), so edit_line must stay there to be findable.
-    lda W0
-    cmp edit_gap_start
+    cmpws(W0, edit_gap_start)
     bne _evf_col_init
-    lda W0+1
-    cmp edit_gap_start+1
-    bne _evf_col_init
-    lda edit_gap_end
-    sta W0
-    lda edit_gap_end+1
-    sta W0+1
+    ldws(edit_gap_end, W0)
 _evf_col_init:
     // col = chars from line_ptr to pos, walking forward.
     lda #0
     sta B0
 _evf_col_loop:
-    lda W0
-    cmp edit_pos
-    bne _evf_col_step
-    lda W0+1
-    cmp edit_pos+1
+    cmpws(W0, edit_pos)
     beq _evf_col_done
-_evf_col_step:
     inc B0
-    jsr _edit_advance_w0
-    jmp _evf_col_loop
+    lcall(_edit_advance_w0)
+    bra(_evf_col_loop)
 _evf_col_done:
     // Adjust view_shift so col is in [view_shift, view_shift + SCREEN_COLS).
     lda B0
-    cmp edit_view_shift
+    cmps(edit_view_shift)
     bcs _evf_check_right
-    sta edit_view_shift              // col < view_shift → snap left
-    jmp _evf_set_scr_x
+    sts(edit_view_shift)             // col < view_shift → snap left (A = col)
+    bra(_evf_set_scr_x)
 _evf_check_right:
     sec
     lda B0
-    sbc edit_view_shift
+    ldy #edit_view_shift
+    sbc (SB),y
     cmp #SCREEN_COLS
     bcc _evf_set_scr_x
     sec
     lda B0
     sbc #SCREEN_COLS - 1
-    sta edit_view_shift
+    sts(edit_view_shift)
 _evf_set_scr_x:
     sec
     lda B0
-    sbc edit_view_shift
-    sta edit_scr_x
+    ldy #edit_view_shift
+    sbc (SB),y
+    sts(edit_scr_x)
 
     // Vertical: if line_ptr < view_start, snap view_start = line_ptr.
-    lda edit_line+1
-    cmp edit_view_start+1
+    ldws(edit_view_start, W2)
+    ldy #edit_line+1
+    lda (SB),y
+    cmp W2+1
     bcc _evf_snap_up
     bne _evf_window
-    lda edit_line
-    cmp edit_view_start
-    bcc _evf_snap_up
-    jmp _evf_window
+    dey
+    lda (SB),y
+    cmp W2
+    bcs _evf_window
 _evf_snap_up:
-    lda edit_line
-    sta edit_view_start
-    lda edit_line+1
-    sta edit_view_start+1
+    movss(edit_line, edit_view_start)
     lda #0
-    sta edit_scr_y
+    sts(edit_scr_y)
     rts
 
 _evf_window:
     // Walk view_start forward up to SCREEN_ROWS, looking for line_ptr.
-    lda edit_view_start
-    sta W0
-    lda edit_view_start+1
-    sta W0+1
+    ldws(edit_view_start, W0)
     ldx #0
 _evf_window_step:
     // If W0 == line_ptr, found.
-    lda W0
-    cmp edit_line
-    bne _evf_window_next
-    lda W0+1
-    cmp edit_line+1
+    cmpws(W0, edit_line)
     beq _evf_window_found
-_evf_window_next:
     cpx #SCREEN_ROWS - 1
     bcs _evf_advance_view            // not in window → scroll down 1
-    jsr edit_nextline
+    lcall(edit_nextline)
     inx
-    jmp _evf_window_step
+    bra(_evf_window_step)
 _evf_window_found:
-    stx edit_scr_y
+    txa
+    sts(edit_scr_y)
     rts
 _evf_advance_view:
-    lda edit_view_start
-    sta W0
-    lda edit_view_start+1
-    sta W0+1
-    jsr edit_nextline
-    lda W0
-    sta edit_view_start
-    lda W0+1
-    sta edit_view_start+1
-    jmp _evf_window
+    ldws(edit_view_start, W0)
+    lcall(edit_nextline)
+    stws(W0, edit_view_start)
+    bra(_evf_window)
 
 
 // -----------------------------------------------------------------------------
@@ -1473,39 +1279,18 @@ _evf_advance_view:
 // -----------------------------------------------------------------------------
 edit_key_left:
     // Case (a): pos == buf_start → already at logical 0.
-    lda edit_pos
-    cmp edit_buf_start
-    bne _ekl_check_post_gap
-    lda edit_pos+1
-    cmp edit_buf_start+1
+    cmpss(edit_pos, edit_buf_start)
     beq _ekl_no_move
-_ekl_check_post_gap:
     // Case (b): pos == gap_end. Check whether anything sits before the gap.
-    lda edit_pos
-    cmp edit_gap_end
-    bne _ekl_dec
-    lda edit_pos+1
-    cmp edit_gap_end+1
+    cmpss(edit_pos, edit_gap_end)
     bne _ekl_dec
     // pos == gap_end. If gap_start == buf_start, prefix is empty → logical 0.
-    lda edit_gap_start
-    cmp edit_buf_start
-    bne _ekl_hop
-    lda edit_gap_start+1
-    cmp edit_buf_start+1
+    cmpss(edit_gap_start, edit_buf_start)
     beq _ekl_no_move
-_ekl_hop:
     // pos at gap_end with non-empty prefix: hop to gap_start, then decrement.
-    lda edit_gap_start
-    sta edit_pos
-    lda edit_gap_start+1
-    sta edit_pos+1
+    movss(edit_gap_start, edit_pos)
 _ekl_dec:
-    lda edit_pos
-    bne !+
-    dec edit_pos+1
-!:
-    dec edit_pos
+    decws(edit_pos)
     sec
     rts
 _ekl_no_move:
@@ -1518,40 +1303,18 @@ _ekl_no_move:
 //   No-op if already at buf_end.
 // -----------------------------------------------------------------------------
 edit_key_right:
-    lda edit_pos
-    cmp edit_buf_end
-    bne _ekr_proceed
-    lda edit_pos+1
-    cmp edit_buf_end+1
+    cmpss(edit_pos, edit_buf_end)
     beq _ekr_done
-_ekr_proceed:
     // If pos == gap_start, jump to gap_end first.
-    lda edit_pos
-    cmp edit_gap_start
+    cmpss(edit_pos, edit_gap_start)
     bne _ekr_inc
-    lda edit_pos+1
-    cmp edit_gap_start+1
-    bne _ekr_inc
-    lda edit_gap_end
-    sta edit_pos
-    lda edit_gap_end+1
-    sta edit_pos+1
+    movss(edit_gap_end, edit_pos)
 _ekr_inc:
-    inc edit_pos
-    bne !+
-    inc edit_pos+1
-!:
+    incws(edit_pos)
     // After increment, if pos == gap_start, hop over the gap.
-    lda edit_pos
-    cmp edit_gap_start
+    cmpss(edit_pos, edit_gap_start)
     bne _ekr_done
-    lda edit_pos+1
-    cmp edit_gap_start+1
-    bne _ekr_done
-    lda edit_gap_end
-    sta edit_pos
-    lda edit_gap_end+1
-    sta edit_pos+1
+    movss(edit_gap_end, edit_pos)
 _ekr_done:
     rts
 
@@ -1562,26 +1325,18 @@ _ekr_done:
 // -----------------------------------------------------------------------------
 edit_key_up:
     // line_ptr = prevline(line_ptr)
-    lda edit_line
-    sta W0
-    lda edit_line+1
-    sta W0+1
-    jsr edit_prevline
-    lda W0
-    sta edit_line
-    lda W0+1
-    sta edit_line+1
+    ldws(edit_line, W0)
+    lcall(edit_prevline)
+    stws(W0, edit_line)
 
     // col = scr_x + view_shift; pos = line_ptr advanced by col chars.
     clc
-    lda edit_scr_x
-    adc edit_view_shift
+    lds(edit_scr_x)
+    ldy #edit_view_shift
+    adc (SB),y
     sta B0
-    jsr edit_line_ptr_and_col_to_ptr
-    lda W0
-    sta edit_pos
-    lda W0+1
-    sta edit_pos+1
+    lcall(edit_line_ptr_and_col_to_ptr)
+    stws(W0, edit_pos)
     rts
 
 
@@ -1590,37 +1345,21 @@ edit_key_up:
 // -----------------------------------------------------------------------------
 edit_key_down:
     // If eol(pos) == buf_end, we're on the last line — bail.
-    lda edit_pos
-    sta W0
-    lda edit_pos+1
-    sta W0+1
-    jsr edit_eol
-    lda W0
-    cmp edit_buf_end
-    bne _ekd_have_next
-    lda W0+1
-    cmp edit_buf_end+1
+    ldws(edit_pos, W0)
+    lcall(edit_eol)
+    cmpws(W0, edit_buf_end)
     beq _ekd_done
-_ekd_have_next:
-    lda edit_line
-    sta W0
-    lda edit_line+1
-    sta W0+1
-    jsr edit_nextline
-    lda W0
-    sta edit_line
-    lda W0+1
-    sta edit_line+1
+    ldws(edit_line, W0)
+    lcall(edit_nextline)
+    stws(W0, edit_line)
 
     clc
-    lda edit_scr_x
-    adc edit_view_shift
+    lds(edit_scr_x)
+    ldy #edit_view_shift
+    adc (SB),y
     sta B0
-    jsr edit_line_ptr_and_col_to_ptr
-    lda W0
-    sta edit_pos
-    lda W0+1
-    sta edit_pos+1
+    lcall(edit_line_ptr_and_col_to_ptr)
+    stws(W0, edit_pos)
 _ekd_done:
     rts
 
@@ -1631,21 +1370,33 @@ _ekd_done:
 // remove the first character of the buffer.
 // -----------------------------------------------------------------------------
 edit_key_bs:
-    jsr edit_key_left
+    lcall(edit_key_left)
     bcc _ekbs_done
-    jsr edit_remove_char
+    lcall(edit_remove_char)
 _ekbs_done:
     rts
 
 
 // -----------------------------------------------------------------------------
-// Clipboard: 80-byte static buffer + length byte. Used by F5 (kill) and F7
-// (yank). Static (not heap-allocated) so it survives across edit() calls
-// without GC concerns.
+// Clipboard: EDIT_CLIP_CAP bytes + length byte inside the SB state block.
+// Lives for one EDIT() session (edit_init clears it).
+//
+// _clip_append — append A to the clipboard if there is room.
+//   clobbers: A, X, Y.
 // -----------------------------------------------------------------------------
-.const EDIT_CLIP_CAP = 80
-edit_clip_buf:    .fill EDIT_CLIP_CAP, 0
-edit_clip_len:    .byte 0
+_clip_append:
+    tax                              // X = byte
+    lds(edit_clip_len)
+    cmp #EDIT_CLIP_CAP
+    bcs _ca_full
+    clc
+    adc #edit_clip_buf
+    tay                              // Y = offset of clip[len]
+    txa
+    sta (SB),y
+    incs(edit_clip_len)
+_ca_full:
+    rts
 
 
 // -----------------------------------------------------------------------------
@@ -1662,94 +1413,50 @@ edit_clip_len:    .byte 0
 // -----------------------------------------------------------------------------
 edit_key_kill:
     // If edit_clip_cut == 0, reset clip length first.
-    lda edit_clip_cut
+    lds(edit_clip_cut)
     bne _ekk_have_clip
     lda #0
-    sta edit_clip_len
+    sts(edit_clip_len)
 _ekk_have_clip:
     // Find EOL of current line. W0 = pos initially.
-    lda edit_pos
-    sta W0
-    lda edit_pos+1
-    sta W0+1
-    jsr edit_eol
+    ldws(edit_pos, W0)
+    lcall(edit_eol)
     // If pos == eol → kill the newline char (1 byte) instead.
-    lda W0
-    cmp edit_pos
-    bne _ekk_walk
-    lda W0+1
-    cmp edit_pos+1
-    bne _ekk_walk
+    cmpws(W0, edit_pos)
+    bne _ekk_loop
     // pos == eol: at end of line. Kill the '\r' (or no-op if at buf_end).
-    lda edit_pos
-    cmp edit_buf_end
+    cmpss(edit_pos, edit_buf_end)
     bne _ekk_kill_nl
-    lda edit_pos+1
-    cmp edit_buf_end+1
-    beq _ekk_done
+    rts
 _ekk_kill_nl:
-    // Append '\r' to clip then remove_char.
-    ldx edit_clip_len
-    cpx #EDIT_CLIP_CAP
-    bcs _ekk_skip_clip_nl
     lda #$0D
-    sta edit_clip_buf,x
-    inc edit_clip_len
-_ekk_skip_clip_nl:
-    jsr edit_remove_char
-    jmp _ekk_set_flag
+    lcall(_clip_append)
+    lcall(edit_remove_char)
+    bra(_ekk_set_flag)
 
-_ekk_walk:
-    // Walk: while pos < eol, append *pos to clip and remove_char.
-    // Save eol's pointer in B0:B1 (it might shift relative to the gap as
-    // remove_char fires, but actually remove_char only changes gap_end
-    // forward — the post-gap shrinks by 1 each call, but the LOGICAL
-    // content "to the right of cursor" changes too. So eol may need to
-    // be recomputed each iteration. Easiest: just check at-line-end each
-    // iteration.
 _ekk_loop:
-    // If at-line-end → done.
-    lda edit_pos
-    sta W0
-    lda edit_pos+1
-    sta W0+1
-    jsr _edl_at_line_end
-    bcs _ekk_done_walk
+    // Walk: while pos < eol, append *pos to clip and remove_char. The line
+    // end shifts as remove_char fires, so re-test at-line-end each round.
+    ldws(edit_pos, W0)
+    lcall(_edl_at_line_end)
+    bcs _ekk_set_flag
     // Read char at pos (cross gap if needed).
-    lda edit_pos
-    cmp edit_gap_start
-    bne _ekk_read
-    lda edit_pos+1
-    cmp edit_gap_start+1
+    cmpss(edit_pos, edit_gap_start)
     bne _ekk_read
     // pos is at gap_start: actual byte is at gap_end.
-    lda edit_gap_end
-    sta W0
-    lda edit_gap_end+1
-    sta W0+1
-    jmp _ekk_read_w0
+    ldws(edit_gap_end, W0)
+    bra(_ekk_read_w0)
 _ekk_read:
-    lda edit_pos
-    sta W0
-    lda edit_pos+1
-    sta W0+1
+    ldws(edit_pos, W0)
 _ekk_read_w0:
     ldy #0
     lda (W0),y
-    // Append to clip if room.
-    ldx edit_clip_len
-    cpx #EDIT_CLIP_CAP
-    bcs _ekk_skip_append
-    sta edit_clip_buf,x
-    inc edit_clip_len
-_ekk_skip_append:
-    jsr edit_remove_char
-    jmp _ekk_loop
-_ekk_done_walk:
+    lcall(_clip_append)
+    lcall(edit_remove_char)
+    bra(_ekk_loop)
 _ekk_set_flag:
     lda #1
-    sta edit_clip_cut
-_ekk_done:
+    sts(edit_clip_cut)
     rts
 
 
@@ -1767,30 +1474,17 @@ _ekk_done:
 // -----------------------------------------------------------------------------
 edit_key_newline:
     lda #$0D
-    jsr edit_insert_char             // clobbers W0..W2
+    lcall(edit_insert_char)          // clobbers W0..W3
 
     // Skip if edit_line is in post-gap (cursor was at column 0).
-    lda edit_line
-    cmp edit_gap_end
-    bne _eknl_walk_init
-    lda edit_line+1
-    cmp edit_gap_end+1
+    cmpss(edit_line, edit_gap_end)
     beq _eknl_done
-_eknl_walk_init:
-    lda edit_line
-    sta W0
-    lda edit_line+1
-    sta W0+1
+    ldws(edit_line, W0)
 _eknl_loop:
     // Stop if W0 reaches gap_start (the '\r' we just inserted lives at
     // gap_start - 1, so stepping further would cross into gap content).
-    lda W0
-    cmp edit_gap_start
-    bne _eknl_check
-    lda W0+1
-    cmp edit_gap_start+1
+    cmpws(W0, edit_gap_start)
     beq _eknl_done
-_eknl_check:
     ldy #0
     lda (W0),y
     cmp #$20
@@ -1802,7 +1496,7 @@ _eknl_check:
     lda W0+1
     pha
     lda #$20
-    jsr edit_insert_char
+    lcall(edit_insert_char)
     pla
     sta W0+1
     pla
@@ -1810,7 +1504,7 @@ _eknl_check:
     inc W0
     bne _eknl_loop
     inc W0+1
-    jmp _eknl_loop
+    bra(_eknl_loop)
 _eknl_done:
     rts
 
@@ -1820,21 +1514,21 @@ _eknl_done:
 //   No-op if clip is empty.
 // -----------------------------------------------------------------------------
 edit_key_yank:
-    lda edit_clip_len
-    beq _eky_done
     ldx #0
 _eky_loop:
-    cpx edit_clip_len
-    bcs _eky_done
+    txa
+    cmps(edit_clip_len)
+    bcs _eky_done                    // X >= len → done (covers empty clip)
     txa
     pha                              // save loop counter (insert clobbers X)
-    lda edit_clip_buf,x
-    jsr edit_insert_char
+    clc
+    adc #edit_clip_buf
+    tay
+    lda (SB),y                       // clip[X]
+    lcall(edit_insert_char)
     pla
     tax
     inx
-    jmp _eky_loop
+    bra(_eky_loop)
 _eky_done:
     rts
-
-fixup_table:                          // build_plugin.py appends [nfix][offsets]

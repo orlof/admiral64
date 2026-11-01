@@ -19,7 +19,7 @@
 .word 0, 0, 0                       // reserved → pad to SYS_TAB ($0820)
 
 // --- jump slots ($0820) ------------------------------------------------------
-jmp sys_reloc                       //  0 SYS_RELOC
+jmp sys_unimpl                      //  0 retired (v2 SYS_RELOC)
 jmp preamble                        //  1 SYS_PREAMBLE
 jmp _preamble_call                  //  2 SYS_PREAMBLE_CALL
 jmp postamble                       //  3 SYS_POSTAMBLE
@@ -53,7 +53,12 @@ jmp postamble_pop_rv                // 30 SYS_POSTAMBLE_POP_RV
 jmp rs_push_const_ax                // 31 SYS_RS_PUSH_CONST_AX
 jmp wm_screen_lock                  // 32 SYS_SCREEN_LOCK
 jmp wm_screen_unlock                // 33 SYS_SCREEN_UNLOCK
-.for (var i=34; i<48; i++) {
+jmp sys_lenter                      // 34 SYS_LENTER
+jmp sys_lcall                       // 35 SYS_LCALL
+jmp sys_ljmp                        // 36 SYS_LJMP
+jmp sys_ljmp_ax                     // 37 SYS_LJMP_AX
+jmp sys_gate                        // 38 SYS_GATE
+.for (var i=39; i<48; i++) {
 jmp sys_unimpl                      // reserved
 }
 

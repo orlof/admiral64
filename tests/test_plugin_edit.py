@@ -1,4 +1,4 @@
-"""EDIT() as a disk-loaded v2 TYPE_CODE plugin — interpreter-level tests.
+"""EDIT() as a disk-loaded PIC TYPE_CODE plugin — interpreter-level tests.
 
 Moved from test_parser.py when EDIT left the kernel. Same GETIN key-queue
 stubbing; the editor now arrives via LOAD("EDIT") from the KernalDiskMock.

@@ -4,15 +4,21 @@
 // tools/gfx_pack.py slices each routine by its label and emits the bytes as
 // \xNN code strings into examples/{text,hires,mc}.admiral.
 //
-// CALL convention: args arrive as handle addresses in W0..W3 (an inline int's
-// value bytes live AT the handle, so (W0),0 is its low byte; x is 16-bit via
-// (W0),0/1). Result (unused here) would go in W0. Routines may clobber
-// W0..W3 / B0..B7 / A / X / Y and end in RTS. They write plain RAM ($01=$34);
-// only the SHOW routines bank I/O ($01=$35) to touch VIC registers.
+// CALL convention (the TYPE_CODE ABI, parser.asm _llp_code_call): CODE()
+// prepends `jsr SYS_LENTER`, which leaves W0 = this routine's own entry
+// address. Args (up to 5) arrive as handle addresses in W1, W2, W3, B0:B1,
+// B2:B3 ($12..$1B). An inline int's value bytes live AT the handle, so (W1),0
+// is the first arg's low byte; a 16-bit x is (W1),0/1. Return: C clear ->
+// W0 is a 16-bit int result; C set -> W0 is a handle. These routines all
+// end `clc / rts` (result ignored by the wrappers). Routines may clobber
+// W0..W3 / B0..B7 / A / X / Y. They write plain RAM ($01=$34); only the SHOW
+// routines bank I/O ($01=$35) to touch VIC registers.
 //
 // Position-independence: only relative branches internally (no JMP / no
 // self-reference); all absolute addresses are FIXED targets (VIC regs, bitmap
-// $E000, matrix $DC00, row table $FF40) — safe to relocate.
+// $E000, matrix $DC00, row table $FF40) — safe to relocate. gfx_pack.py
+// VERIFIES this the same way build_plugin.py does: it assembles at three
+// bases (`:base=`) and refuses any byte that depends on the load address.
 //
 // Memory: bitmap $E000-$FF3F, color matrix $DC00-$DFE7, row table $FF40
 // (25 words: bitmap address of each char row, $E000 + r*320).
@@ -45,7 +51,9 @@
 .const DERR     = $FF78       // word, signed
 .const DLOOP    = $FF7A       // word — HIRES_DRAW x-loop indirect-JMP target
 
-* = $1000   // arbitrary; routines are position-independent
+.var gbase = $1000
+.if (cmdLineVars.containsKey("base")) .eval gbase = cmdLineVars.get("base").asNumber()
+* = gbase   // arbitrary; routines are position-independent (verified by gfx_pack.py)
 
 // ===== TEXT_SHOW: VIC -> 40x25 text, bank 0, screen $0400, charset ROM =======
 TEXT_SHOW:
@@ -1165,7 +1173,8 @@ ht_char_loop:
         cmp #$FF
         bne ht_convert
         lda #$5E
-        jmp ht_have_code
+        clv
+        bvc ht_have_code                // unconditional short branch (PIC: no jmp to own label)
 ht_convert:
         sta B2                       // save original PETSCII
         lsr
@@ -1350,7 +1359,8 @@ mt_char_loop:
         cmp #$FF
         bne mt_convert
         lda #$5E
-        jmp mt_have_code
+        clv
+        bvc mt_have_code                // unconditional short branch (PIC: no jmp to own label)
 mt_convert:
         sta B2
         lsr

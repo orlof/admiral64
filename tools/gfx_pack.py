@@ -27,13 +27,13 @@ FILES = {
     "text.admiral": dict(
         var="T",
         doc=["# TEXT - restore the 40x25 text display in the graphics memory",
-             "# config. Usage:  T = LOAD(\"TEXT\")(); T.SHOW()"],
+             "# config. Usage:  LOAD(\"TEXT\").SHOW()"],
         rows=[("SHOW", "TEXT_SHOW", "")],
     ),
     "hires.admiral": dict(
         var="H",
         doc=["# HIRES - mono 320x200 hi-res bitmap (needs BITMAP(TRUE) first).",
-             "#   H = LOAD(\"HIRES\")()",
+             "#   H = LOAD(\"HIRES\")",
              "#   H.SHOW()           switch VIC to hi-res (builds row table $FF40)",
              "#   H.COLOR(FG=1, BG=6)   fg / bg per 8x8 cell",
              "#   H.PLOT(X=160, Y=100)   set a pixel (x 0..319, y 0..199)",
@@ -50,7 +50,7 @@ FILES = {
     "mc.admiral": dict(
         var="M",
         doc=["# MC - multicolor 160x200 bitmap (needs BITMAP(TRUE) first).",
-             "#   M = LOAD(\"MC\")()",
+             "#   M = LOAD(\"MC\")",
              "#   M.SHOW()                switch VIC to multicolor",
              "#   M.COLOR(C01=.., C10=.., C11=..)  ink colors (00 = bg $D021)",
              "#   M.PLOT(X=80, Y=100, INK=2)   fat pixel (x 0..159, ink 0..3)",
@@ -67,23 +67,56 @@ FILES = {
 }
 
 
-def assemble():
-    os.makedirs(OUTDIR, exist_ok=True)
-    r = subprocess.run(["java", "-jar", KICK, "-odir", OUTDIR, "-vicesymbols", SRC],
+# Same three-base trick as tools/build_plugin.py: B shifts every absolute
+# reference's hi byte, C its lo byte. Any byte that differs across the three
+# binaries depends on the load address → not position-independent.
+BASES = (0x1000, 0x1100, 0x1001)
+
+
+def _assemble_at(base, outdir):
+    out = os.path.join(outdir, f"gfx_{base:04x}.prg")
+    r = subprocess.run(["java", "-jar", KICK, "-odir", outdir, "-o", out,
+                        "-vicesymbols", SRC, f":base={base}"],
                        capture_output=True, text=True)
     if r.returncode != 0:
         sys.exit(r.stdout + r.stderr)
     syms = {}
-    for line in open(os.path.join(OUTDIR, "gfx.vs")):
+    for line in open(os.path.join(outdir, "gfx.vs")):
         m = re.match(r"al C:([0-9a-fA-F]+) \.(\w+)", line.strip())
         if m:
-            syms[m.group(2)] = int(m.group(1), 16)
-    data = open(os.path.join(OUTDIR, "gfx.prg"), "rb").read()
-    load, code = data[0] | (data[1] << 8), data[2:]
+            syms[m.group(2)] = int(m.group(1), 16) - base      # label → offset
+    data = open(out, "rb").read()
+    load = data[0] | (data[1] << 8)
+    if load != base:
+        sys.exit(f"unexpected load address ${load:04X} (wanted ${base:04X})")
+    return data[2:], syms
+
+
+def _nearest(syms, off):
+    best = max((o for n, o in syms.items() if o <= off), default=None)
+    if best is None:
+        return "?"
+    name = next(n for n, o in syms.items() if o == best)
+    return f"{name}+{off - best}"
+
+
+def assemble():
+    os.makedirs(OUTDIR, exist_ok=True)
+    (a, syms), (b, _), (c, _) = (_assemble_at(base, OUTDIR) for base in BASES)
+    if not (len(a) == len(b) == len(c)):
+        sys.exit(f"gfx.asm: binary sizes differ across bases: {len(a)}/{len(b)}/{len(c)}")
+    leaks = sorted({p for p in range(len(a)) if a[p] != b[p] or a[p] != c[p]})
+    if leaks:
+        lines = [f"gfx.asm has {len(leaks)} load-address-dependent byte(s) — "
+                 "CODE() blobs must be position-independent:"]
+        lines += [f"  offset ${p:04X} ({_nearest(syms, p)}): "
+                  f"${a[p]:02X} ${b[p]:02X} ${c[p]:02X} at bases A/B/C" for p in leaks]
+        sys.exit("\n".join(lines))
+    print(f"gfx.asm: {len(a)} bytes, PIC verified")
 
     def bytes_of(label):
         end = END.get(label, label + "_END")
-        return code[syms[label] - load: syms[end] - load]
+        return a[syms[label]: syms[end]]
     return bytes_of
 
 

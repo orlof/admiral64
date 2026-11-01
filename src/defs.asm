@@ -31,6 +31,18 @@
 .const FP   = $06      // frame base pointer  (stable within a routine; set by preamble)
 
 .const RV   = $0E      // 16-bit volatile return value
+
+// LH — library handle: address of the running plugin's TYPE_CODE handle
+// (set by the dispatcher, saved/restored by it around nested calls, per-task
+// via the $02-$1F ZP save block). Plugins reach their own bytes only through
+// it: the pic.inc trampolines deref (LH)->H_PTR on every use, so the payload
+// may move under GC compaction while the plugin is executing — nothing is
+// ever pinned. Kernel code never touches it. $0C/$0D.
+.const LH   = $0C
+// SB — state base: the running plugin's FS-resident locals block (pic.inc
+// locals_alloc). Same lifecycle as LH. task.asm's ZP save must therefore not
+// use $08/$09 as its own scratch pointer (it uses $4C/$4D). $08/$09.
+.const SB   = $08
 .const RV2  = $31      // secondary 16-bit volatile return (dual-return routines)
 
 // W0..W3: general-purpose 16-bit registers. Preserved by callee.
@@ -141,6 +153,13 @@
 .const WM_MAP_PTR = $4E   // word: MAP row base for write-through
 .const WM_FLAGS   = $50   // byte: bit0 = WM on, bit1 = screen lock (EDIT)
 
+// PIC trampoline scratch (plugin_rt.asm): transient target pointer and the
+// current payload base (re-derived from LH on every trampoline). Not
+// per-task: trampolines are straight-line code and preemption only fires at
+// parser_stmt boundaries.
+.const PIC_TGT    = $51   // word
+.const PIC_BASE   = $53   // word
+
 // RUN/STOP latch. The IRQ handler polls CIA1 PRB row-7 directly each tick
 // and writes bit 7 here: $80 = STOP held, $00 = not held. parser_stmt then
 // reads this byte and panics ERR_BREAK when bit 7 is set. We don't go via
@@ -188,10 +207,8 @@
 .const FLAG_GRAY   = $40   // GC tri-color worklist bit — set during phase 1 of
                            // gc_mark on roots and on newly-discovered children;
                            // cleared in phase 2 once children traced.
-.const FLAG_PINNED = $20   // gc_compact must not move this block: set by the
-                           // TYPE_CODE dispatcher around a v2 plugin call so
-                           // the executing payload stays put (parser.asm /
-                           // plugin_rt.asm). Cleared when the call returns.
+                           // $20 is free (was FLAG_PINNED: plugin payloads
+                           // no longer need pinning — see plugin_rt.asm).
 .const FLAG_RENDERING = $10   // currently inside a str-render call on this
                               // container — set by builtin_str on entry to
                               // _bstr_list / _bstr_tuple / _bstr_dict, cleared

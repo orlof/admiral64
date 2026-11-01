@@ -27,7 +27,9 @@ kiinteät `FS_*`/`RS_*`-vakiot (init, GC-kävely, ylivuotovahdit) muutetaan
 per-task-muuttujiksi. Valittu malli:
 
 - **Taskin pinot allokoidaan heapista luonnissa ja pinnataan**
-  (`FLAG_PINNED` + `gc_compact`-ohitus ovat jo olemassa). Task ≈ FS-lohko
+  (`FLAG_PINNED` + `gc_compact`-ohitus poistettiin 2026-11-01 pluginien
+  osalta, ks. `PLANS/pic-libraries.md` luku 2; pinojen pinnaus vaatisi
+  mekanismin takaisin tai FS/RS-osoittimien uudelleenkannan). Task ≈ FS-lohko
   (oletus 512 t, `SPAWN`-parametri) + RS-lohko (512 t) + HW-puskuri
   (128 t) + ZP-save (~70 t) + ikkunaviite ≈ **~1,3 KB heapia / task**.
 - Pysyvän pinnauksen fragmentointihaitta on pieni: pinot asettuvat

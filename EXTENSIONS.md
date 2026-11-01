@@ -11,16 +11,15 @@ PRINT(DOUBLE(21))             -- 42
 ```
 
 A `TYPE_CODE` value is your bytes wrapped in the **unified plugin frame**:
-`CODE(s)` prepends a 7-byte header (`jsr SYS_RELOC` + relink bookkeeping)
-and appends an empty fixup table, so every payload — a hand-written blob, an
-`A.GO()` product, or a `build_plugin.py` image — is called through one and
-the same dispatch path. Your bytes are untouched and still run with `W0` =
-their own first byte (`SYS_RELOC` normalizes it), so nothing changes for
-your code except the return convention below. Build one from a string
-literal with `CODE("\xNN...")`, generate one with the `asm.admiral`
-assembler (`A.GO()` returns `TYPE_CODE`), or `LOAD` it from disk.
-`TYPE_CODE` records saved before this framing existed fail with `ERR_TYPE`
-when called — re-create them with `CODE()` and re-save.
+`CODE(s)` prepends a 3-byte header (`jsr SYS_LENTER`), so every payload — a
+hand-written blob, an `A.GO()` product, or a `build_plugin.py` image — is
+called through one and the same dispatch path. Your bytes are untouched and
+run with `W0` = their own first byte and `LH` (`$0C/$0D`) = your code's
+handle, so nothing changes for your code except the return convention below.
+Build one from a string literal with `CODE("\xNN...")`, generate one with
+the `asm.admiral` assembler (`A.GO()` returns `TYPE_CODE`), or `LOAD` it
+from disk. `TYPE_CODE` records saved under an older framing fail with
+`ERR_TYPE` when called — re-create them with `CODE()` and re-save.
 
 ---
 
@@ -105,21 +104,38 @@ quiet.
 
 ## The rules
 
-1. **Leaf only.** Your code must **not allocate** and must **not call back into
-   Admiral**. Admiral's garbage collector only runs during allocation; because
-   a leaf never allocates, the GC cannot fire while your code is executing, so
-   the code blob cannot be relocated out from under the running PC. (Between
-   calls the blob may move freely — the dispatcher re-finds it every time.)
-
-2. **Position-independent.** The blob can sit anywhere in the heap, so:
+1. **Position-independent.** The blob can sit anywhere in the heap, so:
    - Branches (`BNE`, `BCC`, …) are fine — they're PC-relative.
    - **No `JSR`/`JMP` to your own labels** and no absolute references into your
-     own bytes — the absolute address isn't known until load time.
+     own bytes — the absolute address isn't known until load time. Use the
+     `src/pic.inc` macros (`lcall`, `ljmp`, `bra`, `lptr`) or, in a
+     hand-written blob, `W0` (your own load address) + an assembly-time
+     offset to build an indirect-JMP target. See
+     [Big loops](#big-loops-using-w0) below.
    - Absolute addressing to *fixed* locations is fine: hardware registers
      (`$D000`+), KERNAL, zero page.
-   - For loops bigger than ±127 bytes: use `W0` (your own load address) +
-     assembly-time offset to build an indirect-JMP target. See
-     [Big loops](#big-loops-using-w0) below.
+   - Keep no variables and no self-modifying code inside the blob: the
+     payload is read-only and may be shared between tasks. Mutable state
+     goes in ZP registers, RS-rooted heap objects, or an FS-locals block
+     (see the plugin section).
+
+2. **Handles are stable, payload addresses are not.** You may call the
+   kernel through the `SYS_*` slots. Allocation may run the garbage
+   collector, and compaction moves heap payloads — the one you are editing,
+   and **your own code's**. Nothing is pinned. Two consequences:
+   - Slots marked `GATE` in `src/sys.inc` (`SYS_STR_ALLOC`,
+     `SYS_ARRAY_REPEAT`, `SYS_SCREEN_LOCK/UNLOCK`) may allocate and must be
+     called with `scall(SYS_X)` (= `jsr SYS_GATE ; .word SYS_X`), never a
+     bare `jsr`: the gate keeps only a payload-relative return offset on the
+     hardware stack, so the call returns into your code wherever the GC
+     left it. `tools/build_plugin.py` rejects a bare `jsr` to a `GATE` slot.
+     Non-allocating slots are called with a plain `jsr`.
+   - After any call that may allocate, every absolute pointer into a heap
+     payload is stale — including `W0` and `lptr` results pointing into your
+     own code. Re-derive heap pointers from their handle
+     (`SYS_DEREF_W0_TO_W2`), as `plugins/edit.asm` does after its save-time
+     allocation, and recompute `lptr` pointers. Handles you hold must be
+     rooted on RS, or the collector frees the object.
 
 3. **Balance the hardware stack.** Every `PHA`/`PHP` paired before `RTS`. The
    dispatcher pushes the return address; an unbalanced routine returns into
@@ -270,54 +286,82 @@ M.TEXT(COL=5, ROW=3, S="HI", INK=2, BG=0)  -- ink/bg 0..3; 3-MC-px-wide glyphs
 
 ---
 
-## v2 plugins — relocatable, disk-loaded builtins
+## Plugins — disk-loaded builtins (`plugins/*.asm`)
 
-Everything above describes `CODE()`-framed position-independent blobs.
-**Plugin images** built by `tools/build_plugin.py` share the exact same
-frame but carry a real fixup table, lifting the PIC requirement: normal
-absolute-address assembly, relocated at call time. `SORT` and `EDIT` ship
-this way (`SORT = LOAD("SORT")`, `EDIT = LOAD("EDIT")`). There is no
-separate "v1": the dispatcher accepts only framed payloads.
+Everything above describes `CODE()`-framed blobs you write by hand. Larger
+extensions are assembled from source with KickAssembler and shipped as
+**plugin images** by `tools/build_plugin.py` (`SORT = LOAD("SORT")`,
+`EDIT = LOAD("EDIT")`). They use the exact same frame and dispatch path,
+and the same rule: the payload is **position-independent and read-only**.
+No fixups, no relocation, no self-modification — one copy may be executing
+in several tasks at once.
 
-### Payload layout (produced by `tools/build_plugin.py`)
+### Payload layout
 
 | Offset | Contents |
 |--------|----------|
-| +0     | `jsr SYS_RELOC` — must be the first instruction; these 3 bytes are also the v2-ABI signature the dispatcher probes |
-| +3     | `.word linked_base` — rewritten by `SYS_RELOC` on every move |
-| +5     | `.word fixup_table - plugin_base` (relative → PIC) |
-| +7     | entry point |
-| end    | fixup table: `.word nfix`, then `nfix` payload-relative offsets of 16-bit absolute words (appended by the build tool) |
+| +0     | `jsr SYS_LENTER` — signature the dispatcher probes; sets `W0` = entry |
+| +3     | entry point |
 
-`SYS_RELOC` (in `src/plugin_rt.asm`) compares `linked_base` to the
-payload's current address and shifts every listed word by the delta —
-so GC compaction may move the payload freely *between* calls. *During*
-a call the dispatcher pins the handle (`FLAG_PINNED`), because the
-plugin's own allocations may trigger GC while its code is executing.
+### Addressing your own bytes: `LH` and `src/pic.inc`
+
+The dispatcher sets `LH` (`$0C/$0D`) to the address of your code's
+**handle**. Handles never move, so every trampoline re-derives the payload
+base from it on the fly; that is what lets the GC move an executing plugin.
+`src/pic.inc` wraps the kernel trampolines (`plugin_rt.asm`):
+
+| Macro | Emits | Notes |
+|-------|-------|-------|
+| `lcall(label)` | `jsr SYS_LCALL ; .word label - lib_base` | call `base+off`; A X Y P reach the callee intact and come back intact. The callee's `rts` returns through `sys_lret`, which rebases the return offset (5 bytes, ~250 cycles round trip) |
+| `ljmp(label)`  | `jsr SYS_LJMP ; .word label - lib_base`  | jump to `base+off`, return address dropped; A X Y P preserved |
+| `bra(label)`   | `clv ; bvc label` | unconditional branch within ±127 bytes, no kernel call |
+| `scall(SYS_X)` | `jsr SYS_GATE ; .word SYS_X` | call a `GATE`-marked kernel slot through the same relocation-safe frame |
+| `lptr(label, zp)` | 14-byte `base + off → zp` | for `lda (zp),y` access to internal constant tables; valid until your next allocating call |
+| `loff(label)`  | `label - lib_base` | jump-table entries; load A/X and `jmp SYS_LJMP_AX` |
+
+Keep hot loops within branch range; `lcall` is for the cold path.
+
+### Mutable state: FS locals via `SB`
+
+Nothing may be written into the payload, so a plugin keeps its state in
+ZP registers, in RS-rooted heap objects, or in an **FS-resident locals
+block**: `locals_alloc(n)` at entry reserves `n` bytes on this task's frame
+stack and points `SB` (`$08/$09`) at them; `locals_free(n)` before the
+final `rts` releases them. Declare offsets with `.label name = off` and
+address them through `SB` with the pic.inc macros (`lds`/`sts`/`cmps` for
+bytes, `ldws`/`stws`/`cmpws`/`cmpss`/`movss`/`incws`/`decws` for words —
+all clobber Y). The block is per task for free (FS is per task), invisible
+to the GC (no handles live there — root those on RS), and released by any
+panic along with the rest of the stacks. `plugins/edit.asm` is the worked
+example: 103 bytes of editor state including the clipboard.
 
 ### Calling convention (one ABI for everything)
 
 - in: `W1..W3`/`B0:B1`/`B2:B3` = arg handles, **`B6` = arg count**,
-  `W0` = entry address of your code. Args are rooted on RS for the
-  duration of the call, and the payload is pinned against GC moves.
+  `LH` = your code's handle, `W0` = entry address. Args are rooted on RS
+  for the duration of the call. Nothing is pinned: your payload may move
+  during any allocating call, which is why those go through `scall`.
 - out: **carry clear** → `W0` = 16-bit int; **carry set** → `W0` = a
   handle returned verbatim (this is how `EDIT` returns a STR). The
   dispatcher validates the handle's type tag — a forgotten `clc` panics
   `ERR_TYPE` instead of corrupting the GC roots.
-- `SYS_RELOC` preserves `W1-W3`, `B0-B3` and `B6`; clobbers
-  `A X Y RV RV2 B4 B5 B7` and sets `W0` = entry.
+- The dispatcher saves and restores the caller's `LH` and `SB` around every
+  call, so plugins may call plugins. `SYS_LENTER` clobbers A X Y;
+  `SYS_LJMP_AX` clobbers A, Y and C.
 
-### Rules for plugin source (`plugins/*.asm`)
+### Rules for plugin source
 
-1. Call the kernel **only** through the `SYS_*` jump-table slots and read
+1. Define `lib_base:` as the first label, holding the `jsr SYS_LENTER`.
+2. Call the kernel **only** through the `SYS_*` jump-table slots and read
    kernel statics only through the `SYSD_*` directory (`src/sys.inc`,
    table at `$0810-$08AF` — fixed, append-only).
-2. No `#<label` / `#>label` immediates of internal labels — the relocator
-   patches 16-bit words only. `tools/build_plugin.py` assembles at three
-   bases and hard-errors on any unrelocatable reference.
-3. End the file with a trailing `fixup_table:` label (nothing after it).
-4. Structure: `#import "defs.asm"` + `#import "sys.inc"`, the
-   `cmdLineVars` base preamble, and the 7-byte header — copy the top of
+3. Never `jsr`/`jmp`/`lda`/`sta` an internal label directly; no
+   `#<label`/`#>label`; no variables or SMC inside the payload; `scall` for
+   `GATE` slots. `tools/build_plugin.py` assembles at three bases and fails
+   the build on any byte that depends on the load address, naming the
+   offending label (`entry+1`), and on any bare `jsr` to a `GATE` slot.
+4. Structure: `#import "defs.asm"`, `"sys.inc"`, `"pic.inc"`, the
+   `cmdLineVars` base preamble, and the 3-byte header — copy the top of
    `plugins/sort.asm`.
 
 Build: `python3 tools/build_plugin.py plugins/foo.asm build/plugin_foo.bin`

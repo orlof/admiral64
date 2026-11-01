@@ -959,13 +959,21 @@ import sys
 ROOT = Path(__file__).resolve().parent.parent
 
 # --- EDIT plugin support -----------------------------------------------------
-# EDIT ships as a disk-loaded v2 TYPE_CODE plugin (plugins/edit.asm).
+# EDIT ships as a disk-loaded PIC TYPE_CODE plugin (plugins/edit.asm).
 # Two session artifacts:
 #   edit_plugin_record — the LOAD()-able TYPE_CODE record (interpreter tests)
 #   edit_plugin_image  — (payload, syms) assembled at EDIT_IMAGE_BASE, for
 #                        unit tests that drive edit_* routines by label.
+# The editor's state is an SB-relative FS-locals block (`.label edit_pos =
+# off`): inject_edit_image points SB at EDIT_STATE_BASE and rebases those
+# offset symbols onto it, so tests read h.sym["edit_pos"] as before. LH
+# points at a fake handle so lcall/ljmp resolve to the injected image.
 
 EDIT_IMAGE_BASE = 0xE000
+EDIT_STATE_BASE = 0xDF00
+EDIT_FAKE_HANDLE = 0xDEF0        # 8-byte handle whose H_PTR = image - O_HEADER
+LH_ZP = 0x0C
+SB_ZP = 0x08
 
 
 @pytest.fixture(scope="session")
@@ -995,10 +1003,10 @@ def edit_plugin_image() -> tuple[bytes, dict[str, int]]:
         payload = out.read_bytes()[2:]
         syms = {}
         for line in (pathlib.Path(td) / "edit.sym").read_text().splitlines():
-            line = line.strip()
-            if line.startswith(".label "):
-                name, _, val = line[7:].partition("=")
-                syms[name] = int(val.lstrip("$"), 16)
+            # `.label name=$addr` — macro-scoped blocks add a trailing ` {`
+            m = re.match(r"\.label\s+(\S+)\s*=\s*\$([0-9A-Fa-f]+)", line.strip())
+            if m:
+                syms[m.group(1)] = int(m.group(2), 16)
     return payload, syms
 
 
@@ -1006,5 +1014,11 @@ def inject_edit_image(h: "Harness", image: tuple[bytes, dict[str, int]]) -> "Har
     payload, syms = image
     for i, byte in enumerate(payload):
         h.mpu.memory[EDIT_IMAGE_BASE + i] = byte
-    h.sym.update(syms)
+    for name, val in syms.items():
+        # code labels sit in the image; small values are SB-relative offsets
+        h.sym[name] = val if val >= EDIT_IMAGE_BASE else EDIT_STATE_BASE + val
+    # trampolines resolve against (LH)->H_PTR + O_HEADER: fake a code handle
+    h.write_word(EDIT_FAKE_HANDLE, EDIT_IMAGE_BASE - 2)
+    h.write_word(LH_ZP, EDIT_FAKE_HANDLE)
+    h.write_word(SB_ZP, EDIT_STATE_BASE)      # state block for direct calls
     return h

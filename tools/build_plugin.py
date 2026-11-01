@@ -1,25 +1,20 @@
 #!/usr/bin/env python3
-"""Build a v2 TYPE_CODE plugin from a plugins/*.asm source.
+"""Build a TYPE_CODE plugin from plugins/*.asm and verify it is PIC.
 
 Pipeline:
   1. Assemble the source at three bases with KickAssembler:
        A = $1000 (reference), B = $1100 (hi-byte delta), C = $1001 (lo delta).
-  2. Diff the binaries. Every internal absolute 16-bit reference shows up as
-     a lo-byte diff (C vs A, +1) at offset p AND a hi-byte diff (B vs A, +1)
-     at offset p+1. Anything else is an unrelocatable reference → hard error:
-       - a B-diff without a matching C-diff at p-1  → stray hi-byte
-         (e.g. `lda #>label`) the relocator would corrupt
-       - a C-diff without a matching B-diff at p+1  → stray lo-byte
-         (e.g. `lda #<label`) the relocator would silently miss
-  3. Append the fixup table ([nfix][offset...] little-endian) at the end of
-     the reference binary — the source's trailing `fixup_table:` label (whose
-     payload-relative offset sits at +5) must equal the binary length.
+  2. Diff the binaries. Every byte that depends on the load address is an
+     absolute reference to the plugin's own bytes — forbidden. Each leak is
+     reported with the nearest preceding label (from the symbol file) and
+     the build fails. Internal control flow and data access must go through
+     src/pic.inc (lcall/ljmp/bra/lptr, FS locals via SB). A bare `jsr` to a
+     GATE-marked (allocating) slot is rejected too: use scall().
+  3. The header must be `jsr SYS_LENTER` (payload+0): the signature the
+     dispatcher probes. Entry is payload+3.
   4. Wrap the payload as a single TYPE_CODE record for LOAD("name"):
        ID=0x0001, TYPE=0x2D, SIZE (LE), payload, terminator 0x0000
      (same stream framing as tools/pack_str_record.py).
-
-Payload contract (must match src/plugin_rt.asm):
-  +0 jsr SYS_RELOC   +3 .word linked_base   +5 .word fixups_off   +7 entry
 
 Usage: build_plugin.py <src.asm> <out.bin> [--kickass JAR] [--libdir DIR]
 """
@@ -28,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -39,7 +35,38 @@ BASE_B = 0x1100  # +$0100 → every absolute ref's hi byte shifts by 1
 BASE_C = 0x1001  # +$0001 → every absolute ref's lo byte shifts by 1
 
 
-def assemble(kickass: str, src: Path, base: int, libdir: Path, outdir: Path) -> bytes:
+def gate_slots(libdir: Path) -> set[str]:
+    """Names of GATE-marked (allocating) slots in sys.inc."""
+    text = (libdir / "sys.inc").read_text()
+    return set(re.findall(r"\.const (SYS_\w+)\s*=[^\n]*//[^\n]*\bGATE\b", text))
+
+
+def check_gates(src: Path, gated: set[str]) -> None:
+    """A bare `jsr` to an allocating slot would leave an absolute return
+    address into the (movable) payload on the HW stack — demand scall()."""
+    bad = []
+    for n, line in enumerate(src.read_text().splitlines(), 1):
+        code = line.split("//", 1)[0]
+        m = re.search(r"\bjsr\s+(SYS_\w+)", code)
+        if m and m.group(1) in gated:
+            bad.append(f"  {src.name}:{n}: jsr {m.group(1)} → use scall({m.group(1)})")
+    if bad:
+        sys.exit("bare jsr to GATE-marked (allocating) slot(s):\n" + "\n".join(bad))
+
+
+def sys_lenter(libdir: Path) -> int:
+    """SYS_LENTER's absolute address, parsed from sys.inc so the signature
+    check can't drift from the ABI."""
+    text = (libdir / "sys.inc").read_text()
+    tab = re.search(r"\.const SYS_TAB\s*=\s*\$([0-9A-Fa-f]+)", text)
+    slot = re.search(r"\.const SYS_LENTER\s*=\s*SYS_TAB \+ 3\*(\d+)", text)
+    if not (tab and slot):
+        sys.exit("sys.inc: SYS_TAB / SYS_LENTER not found")
+    return int(tab.group(1), 16) + 3 * int(slot.group(1))
+
+
+def assemble(kickass: str, src: Path, base: int, libdir: Path, outdir: Path,
+             symbols: bool = False) -> tuple[bytes, dict[int, str]]:
     out = outdir / f"plugin_{base:04x}.prg"
     cmd = [
         "java", "-jar", kickass,
@@ -49,6 +76,8 @@ def assemble(kickass: str, src: Path, base: int, libdir: Path, outdir: Path) -> 
         "-o", str(out),
         f":base={base}",
     ]
+    if symbols:
+        cmd.append("-symbolfile")
     r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode != 0:
         sys.exit(f"KickAssembler failed for base ${base:04X}:\n{r.stdout}{r.stderr}")
@@ -56,53 +85,45 @@ def assemble(kickass: str, src: Path, base: int, libdir: Path, outdir: Path) -> 
     load = data[0] | (data[1] << 8)
     if load != base:
         sys.exit(f"unexpected load address ${load:04X} (wanted ${base:04X})")
-    return data[2:]
+    syms: dict[int, str] = {}
+    if symbols:
+        symfile = outdir / (src.stem + ".sym")
+        for line in symfile.read_text().splitlines():
+            m = re.match(r"\.label\s+(\S+)\s*=\s*\$([0-9A-Fa-f]+)", line.strip())
+            if m:
+                addr = int(m.group(2), 16)
+                if base <= addr < base + len(data) - 2:
+                    syms.setdefault(addr - base, m.group(1))
+    return data[2:], syms
 
 
-def find_fixups(a: bytes, b: bytes, c: bytes) -> list[int]:
+def nearest_label(syms: dict[int, str], off: int) -> str:
+    best = max((o for o in syms if o <= off), default=None)
+    if best is None:
+        return "?"
+    return f"{syms[best]}+{off - best}"
+
+
+def check_pic(a: bytes, b: bytes, c: bytes, syms: dict[int, str]) -> None:
+    """Refuse any byte that depends on the load address."""
     if not (len(a) == len(b) == len(c)):
         sys.exit(f"binary sizes differ across bases: {len(a)}/{len(b)}/{len(c)} "
                  "— base-dependent .if/.fill in the source?")
-    hi = {p for p in range(len(a)) if a[p] != b[p]}
-    lo = {p for p in range(len(a)) if a[p] != c[p]}
-
-    # A word at (p, p+1): the B build (+$0100) bumps the hi byte at p+1; the
-    # C build (+$0001) bumps the lo byte at p — and ALSO the hi byte at p+1
-    # when the lo byte is $FF (page-crossing carry).
-    fixups = []
-    for p in sorted(lo):
-        if (c[p] - a[p]) & 0xFF != 1:
-            sys.exit(f"offset {p}: lo-byte delta {c[p]-a[p]} != 1 — not a base ref")
-        if p + 1 in hi:
-            fixups.append(p)                      # word start
-        elif p in hi and p - 1 in lo and a[p - 1] == 0xFF:
-            pass                                  # carry side of word at p-1
-        else:
-            sys.exit(f"offset {p}: lone lo-byte reference (e.g. `lda #<label`) "
-                     "— the relocator cannot patch 8-bit refs")
-    for p in sorted(hi):
-        if (b[p] - a[p]) & 0xFF != 1:
-            sys.exit(f"offset {p}: hi-byte delta {b[p]-a[p]} != 1 — not a base ref")
-        if p - 1 not in lo:
-            sys.exit(f"offset {p}: lone hi-byte reference (e.g. `lda #>label`) "
-                     "— the relocator cannot patch 8-bit refs")
-
-    # linked_base at +3..+4 is handled by SYS_RELOC itself, not the fixup list.
-    if 3 not in fixups:
-        sys.exit("offset 3: linked_base word did not vary with base — header broken?")
-    fixups.remove(3)
-    return fixups
+    leaks = sorted({p for p in range(len(a)) if a[p] != b[p] or a[p] != c[p]})
+    if leaks:
+        lines = [f"plugin has {len(leaks)} load-address-dependent byte(s) — "
+                 "use lcall()/ljmp()/bra()/lptr()/SB locals from pic.inc instead "
+                 "of absolute refs:"]
+        for p in leaks:
+            lines.append(f"  offset ${p:04X} ({nearest_label(syms, p)}): "
+                         f"${a[p]:02X} ${b[p]:02X} ${c[p]:02X} at bases A/B/C")
+        sys.exit("\n".join(lines))
 
 
-def check_header(a: bytes) -> None:
-    if len(a) < 7:
-        sys.exit("payload shorter than the 7-byte v2 header")
-    if a[0] != 0x20:
-        sys.exit(f"payload[0] = ${a[0]:02X}, expected JSR ($20) to SYS_RELOC")
-    fix_off = a[5] | (a[6] << 8)
-    if fix_off != len(a):
-        sys.exit(f"fixups_off {fix_off} != binary length {len(a)} — "
-                 "`fixup_table:` must be the last label with nothing after it")
+def check_header(a: bytes, lenter: int) -> None:
+    if len(a) < 4 or a[0] != 0x20 or (a[1] | (a[2] << 8)) != lenter:
+        sys.exit(f"payload must start with `jsr SYS_LENTER` (20 {lenter & 0xFF:02X} "
+                 f"{lenter >> 8:02X}) followed by the entry point")
 
 
 def pack_record(payload: bytes) -> bytes:
@@ -128,21 +149,18 @@ def main() -> None:
 
     with tempfile.TemporaryDirectory() as td:
         outdir = Path(td)
-        a = assemble(args.kickass, args.src, BASE_A, args.libdir, outdir)
-        b = assemble(args.kickass, args.src, BASE_B, args.libdir, outdir)
-        c = assemble(args.kickass, args.src, BASE_C, args.libdir, outdir)
+        a, syms = assemble(args.kickass, args.src, BASE_A, args.libdir, outdir,
+                           symbols=True)
+        b, _ = assemble(args.kickass, args.src, BASE_B, args.libdir, outdir)
+        c, _ = assemble(args.kickass, args.src, BASE_C, args.libdir, outdir)
 
-    check_header(a)
-    fixups = find_fixups(a, b, c)
+    check_header(a, sys_lenter(args.libdir))
+    check_pic(a, b, c, syms)
+    check_gates(args.src, gate_slots(args.libdir))
 
-    payload = bytearray(a)
-    payload += bytes([len(fixups) & 0xFF, len(fixups) >> 8])
-    for off in fixups:
-        payload += bytes([off & 0xFF, off >> 8])
-
-    args.out.write_bytes(pack_record(bytes(payload)))
-    print(f"{args.src.name}: {len(a)} code bytes, {len(fixups)} fixups "
-          f"→ {args.out} ({len(payload)} payload)")
+    args.out.write_bytes(pack_record(a))
+    print(f"{args.src.name}: {len(a)} code bytes, PIC verified "
+          f"→ {args.out} ({len(a)} payload)")
 
 
 if __name__ == "__main__":

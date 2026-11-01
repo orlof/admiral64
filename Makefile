@@ -51,7 +51,7 @@ $(GENERATED): tools/build_tst.py
 $(PRG): $(SOURCES) | $(BUILD)
 	$(KICKASS) -odir $(BUILD) -vicesymbols $(SRC)/$(TOP).asm
 
-# v2 TYPE_CODE plugins: three-base assembly + fixup table + record framing.
+# TYPE_CODE plugins: three-base assembly + PIC verification + record framing.
 $(BUILD)/plugin_%.bin: plugins/%.asm $(SRC)/sys.inc tools/build_plugin.py | $(BUILD)
 	$(PYTHON) tools/build_plugin.py $< $@
 

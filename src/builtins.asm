@@ -1637,16 +1637,15 @@ builtin_code:
     jmp _bcode_panic
 !:
 
-    // Unified TYPE_CODE framing: every payload is a v2 plugin image.
-    //   +0 jsr SYS_RELOC   +3 linked_base   +5 fixups_off (= len+7)
-    //   +7 the caller's bytes (position-independent by contract)
-    //   +7+len  .word 0  (empty fixup table)
-    // Size = len + 9.
+    // Unified TYPE_CODE framing: every payload is a PIC plugin image.
+    //   +0 jsr SYS_LENTER  (signature; sets W0 = base+3)
+    //   +3 the caller's bytes (position-independent by contract)
+    // Size = len + 3.
     jsr arg0_w0_deref                   // A:X = src O_LEN
     sta B0
     stx B1                              // B0:B1 = len
     clc
-    adc #9
+    adc #3
     sta ALLOC_SIZE
     txa
     adc #0
@@ -1662,38 +1661,22 @@ builtin_code:
     sta (W0),y                          // retag in place
     jsr deref_W0_to_W2                  // W2 = dest payload (data start)
 
-    // Header. linked_base = W2: the dispatcher derefs the handle and calls
-    // the data start, so "where the code lives right now" IS W2.
+    // Header: `jsr SYS_LENTER`.
     ldy #0
     lda #$20                            // JSR opcode
     sta (W2),y
     iny
-    lda #<SYS_RELOC
+    lda #<SYS_LENTER
     sta (W2),y
     iny
-    lda #>SYS_RELOC
+    lda #>SYS_LENTER
     sta (W2),y
-    iny
-    lda W2
-    sta (W2),y                          // +3 linked_base lo
-    iny
-    lda W2+1
-    sta (W2),y                          // +4 linked_base hi
-    iny
-    clc
-    lda B0
-    adc #7
-    sta (W2),y                          // +5 fixups_off lo (= len+7)
-    iny
-    lda B1
-    adc #0
-    sta (W2),y                          // +6 fixups_off hi
 
-    // Copy the source bytes to dest+7. Re-deref the source AFTER the alloc
+    // Copy the source bytes to dest+3. Re-deref the source AFTER the alloc
     // (GC may have moved it). B4:B5 = dest walker, B0:B1 = remaining.
     clc
     lda W2
-    adc #7
+    adc #3
     sta B4
     lda W2+1
     adc #0
@@ -1703,7 +1686,7 @@ builtin_code:
 _bcode_copy:
     lda B0
     ora B1
-    beq _bcode_trailer
+    beq _bcode_done
     ldy #0
     lda (W2),y
     sta (B4),y
@@ -1722,12 +1705,7 @@ _bcode_copy:
     dec B0
     jmp _bcode_copy
 
-_bcode_trailer:
-    ldy #0
-    tya
-    sta (B4),y                          // nfix = 0
-    iny
-    sta (B4),y
+_bcode_done:
     jmp postamble_pop_rv                // RV = the new TYPE_CODE
 _bcode_panic:
     jmp panic_type
