@@ -792,3 +792,14 @@ Poikkeamat ja tarkennukset:
   sen).
 - README: uusi jakso "Multitasking and channels" lauseatomisuuden takuineen;
   "no multitasking" poistettu Status-listasta.
+
+**Vaihe 3 — TST → nimitaulu.** PRG 34 015 t (−539), yläraja $8CDE.
+`MEM()` bootissa text **25 944** (+512), GFX **16 736** (+512).
+`tools/build_tst.py` tuottaa nyt yhden taulun `builtin_names`
+(pituusjärjestyksessä, `len, merkit, <impl, >impl`, loppu 0): 53 nimeä =
+370 t (TST:n SoA-taulut 926 t). Uusi `try_builtin_lookup` (~70 t) vertaa
+samanpituiset alkiot tavu tavulta ja lopettaa ensimmäiseen pidempään.
+Tiedosto- ja työkalunimet (`tst_builtins.asm`, `build_tst.py`) säilytettiin
+Makefile-/CLAUDE.md-viittausten vuoksi; sisältö ja kommentit päivitetty.
+Arvio −430 ylittyi (−539), koska kolmen uuden nimen TST-kustannus (+56 t
+vaiheessa 2) poistui samalla.

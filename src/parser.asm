@@ -2541,7 +2541,7 @@ led_lparen:
     preamble_args(1, 0)             // LHS on RS (callable: TYPE_NAME / STR / CODE)
 
     // LHS dispatch:
-    //   TYPE_NAME → free-function builtin (TST lookup in builtins table)
+    //   TYPE_NAME → free-function builtin (name-table lookup in builtins.asm)
     //   TYPE_STR  → lambda body re-lex'd in a fresh scope (kwargs)
     //   TYPE_CODE → JSR into the byte payload (5 positional args max)
     //   anything else → ERR_TYPE
@@ -2557,7 +2557,7 @@ led_lparen:
     jmp panic_type
 
 _llp_name_call:
-    // Free-function builtin: try TST lookup. On hit, drop the name from RS
+    // Free-function builtin: try the name table. On hit, drop the name from RS
     // and tail into _call_dispatch (which handles `(`-paren-onward).
     jsr try_builtin_lookup          // A=1 hit (W3=impl_addr, name popped); A=0 miss
     cmp #0

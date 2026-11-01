@@ -23,11 +23,11 @@ Common targets:
 - `make` — build `build/admiral.d64` (PRG + packed `examples/*.admiral` written to a fresh disk image).
 - `make prg` — just `build/admiral.prg`.
 - `make test` — `.venv/bin/pytest tests/` (~1600 tests, ~2 min in py65).
-- `make clean` — remove `build/` and generated TST table.
+- `make clean` — remove `build/` and the generated builtin-name table.
 
 The PRG loads at `$0801`. There is no fixed ceiling any more: the data heap starts at the first page above `kernel_end` (`HEAP_BASE_DEFAULT`, `admiral.asm`), so every byte added to the kernel is a byte less heap. Keep an eye on the size when adding code (target: top below `$8000`).
 
-`tools/build_tst.py` generates `src/tst_builtins.asm` (ternary search tree for builtin name lookup) and is invoked automatically by make.
+`tools/build_tst.py` generates `src/tst_builtins.asm` (flat, length-sorted builtin-name table: `len, chars, impl` per entry) and is invoked automatically by make.
 
 `examples/*.admiral` are user-space Admiral programs; `tools/pack_str_record.py` serializes each one as a single TYPE_STR record for `LOAD("name")` to consume.
 
@@ -60,7 +60,7 @@ Values are tagged via the `H_TYPE` byte in the 8-byte handle struct (see `defs.a
 - `lexer.asm` — tokenizer (PETSCII uppercase keywords, `\n` `\r` `\t` `\\` `\"` `\'` `\0` `\xNN` string escapes)
 - `parser.asm` — Pratt expression parser + statement parser, one-pass
 - `builtins.asm` — built-in functions (`PRINT`, `INPUT`, `LEN`, `RANGE`, `TYPE`, `ABS`, `INT`, `FLOAT`, `STR`, `REPR`, `HEX`, `SIN`, `COS`, `TAN`, `ATAN`, `EXP`, `LOG`, `SQRT`, `RND`, `CMP`, `MEM`, `GLOBALS`, `LOCALS`, `PEEK`, `POKE`, `LOAD`, `SAVE`, `DIR`, `RM`, `GETC`, ...)
-- `tst_builtins.asm` (generated) — ternary search tree for builtin name lookup
+- `tst_builtins.asm` (generated) — flat builtin-name table (`builtin_names`) scanned by `try_builtin_lookup`
 - Per-type implementations: `int_*.asm` (arithmetic split across files), `float.asm` (bridges to BASIC ROM), `str.asm` / `str_to_float.asm`, `list.asm`, `array.asm`, `dict.asm`, `val.asm`
 
 Execution is direct one-pass interpretation — strings are callable, and a function call re-lexes and re-parses the body. Trades speed for memory.

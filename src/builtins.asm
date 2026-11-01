@@ -3374,14 +3374,11 @@ builtin_dict_create:
     jmp postamble_peek_rv             // RV = new (slot 0)
 
 // =============================================================================
-// try_builtin_lookup — TST-driven name → impl-address lookup for free-function
-// builtins.
-//
-// Walks the input string RIGHT-TO-LEFT (Y descends from len-1 toward 0; the
-// `dey; bmi` flag-fall handles end-of-input without an extra compare).
-// `tools/build_tst.py` builds the parallel SoA tables (tst_char/lt/eq/gt/
-// payload, tst_impl_lo/hi) with names inserted in reversed character order to
-// match this walk direction.
+// try_builtin_lookup — name → impl-address lookup for free-function builtins
+// over the flat `builtin_names` table (tools/build_tst.py): entries sorted by
+// name length, each `.byte len, chars, <impl, >impl`, terminated by len 0.
+// Equal-length entries are compared byte by byte; the first longer entry
+// ends the scan (miss), so the empty name misses at the first entry.
 //
 // Functions are not first-class values in admiral, so we don't materialize a
 // handle on hit — the impl address is delivered straight to the caller in W3
@@ -3392,66 +3389,63 @@ builtin_dict_create:
 //        A = 0 on miss → RS unchanged, W3 unspecified.
 //   clobbers: A, X, Y, W0, W2.
 //
-// Leaf routine (no preamble): only ZP scratch is touched.
-//
-// Walker invariants:
-//   X = current TST node id (0..N-1). Sentinel 0 doubles as "no child"; the
-//       root is at index 0 but is never anyone's child, so the dual use is
-//       unambiguous.
-//   Y = current input position. dey wraps 0 → $FF to signal end-of-input.
+// Leaf routine (no preamble): only ZP scratch is touched. W0 is reused as
+// the table cursor once the name is dereferenced (X keeps the length).
 // =============================================================================
 try_builtin_lookup:
     rs_peek(W0)                  // W0 = name handle
     jsr deref_W0_to_W2           // W2 = name payload, A = name length
-    tay
-    dey                          // Y = last index (or $FF for empty name)
-    bmi _tbl_miss
-    ldx #0                       // start at root
-_tbl_walk:
-    lda (W2),y
-    cmp tst_char,x
-    beq _tbl_eq
-    bcs _tbl_gt
-    // input < discriminator → descend lt. C=0 from the cmp survives the
-    // lda (LDA doesn't touch C), so the bcc is always-taken.
-    lda tst_lt,x
-    bcc _tbl_check
-_tbl_gt:
-    lda tst_gt,x
-_tbl_check:
-    tax
-    bne _tbl_walk                // non-zero child id: keep walking
-    // Fall through: child id 0 = no child = miss. A is already 0 here
-    // because the lda that fed `tax` just read a 0 byte. The empty-name
-    // BMI at entry also lands here with A=0 (length).
-_tbl_miss:
-    rts
-
-_tbl_eq:
-    dey
-    bmi _tbl_terminal
-    // Arrived via beq (C=1, Z=1). dey/bmi/lda all preserve C, so the bcs
-    // is always-taken — joins the lt/gt tail at _tbl_check.
-    lda tst_eq,x
-    bcs _tbl_check
-
-_tbl_terminal:
-    // X = node where the last input char matched. tst_payload[X] is 0 if
-    // this node is non-terminal (the input was a strict prefix of some
-    // registered name → miss), else a 1-based payload index. Load via A
-    // so a zero hits _tbl_miss with A=0 already in place for the rts.
-    lda tst_payload,x
+    tax                          // X = name length
+    lda #<builtin_names
+    sta W0
+    lda #>builtin_names
+    sta W0+1
+_tbl_entry:
+    ldy #0
+    lda (W0),y                   // entry length (0 = end of table)
     beq _tbl_miss
+    stx W3                       // scratch: name length for the compare
+    cmp W3
+    beq _tbl_cmp
+    bcs _tbl_miss                // sorted: entry longer than the name → miss
+_tbl_skip:
+    // A = entry length; advance W0 by len + 3 (len byte + 2 impl bytes).
+    clc
+    adc #3
+    adc W0
+    sta W0
+    bcc _tbl_entry
+    inc W0+1
+    bne _tbl_entry               // always (table is below $FFFF)
+_tbl_cmp:
+    // Y = len..1 over the entry chars, Y-1 over the name.
     tay
-    dey                          // 1-based → 0-based impl-table index
-    lda tst_impl_lo,y
-    sta W3
-    lda tst_impl_hi,y
+!:
+    lda (W0),y
+    dey
+    cmp (W2),y
+    bne _tbl_next
+    cpy #0
+    bne !-
+    // Hit: impl word follows the chars at offsets len+1, len+2.
+    txa
+    tay
+    iny
+    lda (W0),y
+    pha
+    iny
+    lda (W0),y
     sta W3+1
-
+    pla
+    sta W3
     rs_pop(W0)                   // caller's contract: pop name on hit
-
     lda #1
+    rts
+_tbl_next:
+    txa                          // entry length == name length
+    jmp _tbl_skip
+_tbl_miss:
+    lda #0
     rts
 
 #import "tst_builtins.asm"

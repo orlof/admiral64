@@ -35,7 +35,7 @@ def hs(hd, sort_record):
     return hd
 
 
-# NOTE: name it S, not SORT — until builtin_sort is removed from the TST,
+# NOTE: name it S, not SORT — until builtin_sort is removed from the name table,
 # a bare S(...) call resolves to the kernel builtin, not this plugin.
 LOADS = 'S = LOAD("SORT")\n'
 

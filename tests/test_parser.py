@@ -1030,23 +1030,19 @@ def test_undefined_name_panics(h):
     h.call("parser_eval", expect_panic=True)
 
 
-# --- builtin-name TST boundaries --------------------------------------------
-# The TST walker reads the input string right-to-left to detect end-of-input
-# via `dey; bmi`. These tests exercise miss paths the walker must reject:
-#   - prefix of a builtin: walker descends until the diverging char on the *eq*
-#     spine, then hits a 0 child slot.
-#   - suffix of a builtin: walker matches the rightmost chars (which are the
-#     leftmost in the reversed insertion key), then diverges via lt/gt.
-#   - first compared char differs: walker rejects at the root.
-#   - single-char unknown: walker matches at most root, falls into terminal
-#     handling at a node with payload=0.
+# --- builtin-name table boundaries ------------------------------------------
+# try_builtin_lookup scans a length-sorted table (len, chars, impl) and
+# compares equal-length entries byte by byte. These names exercise the miss
+# paths: a prefix / suffix of a builtin (different length → skipped or the
+# scan ends at the first longer entry), a same-length name differing in one
+# char, and a single-char name shorter than every entry.
 
 @pytest.mark.parametrize("name", [
-    "ran",   # prefix of "range" (reversed walk diverges on eq-spine)
+    "ran",   # prefix of "range"
     "nge",   # suffix of "range"
-    "lo",    # prefix of "len" with shared first char in walk order ('n' vs ?)
-    "zen",   # same length as "len", differs only in last input char (=root cmp)
-    "q",     # single-char unknown — exercises shortest walker path
+    "lo",    # prefix of "len" (2 chars: same length as AT/ID/RM entries)
+    "zen",   # same length as "len", differs in the first char
+    "q",     # single-char unknown — shorter than every entry
 ])
 def test_tst_unregistered_name_panics(h, name):
     payload = list(name.encode("ascii"))
