@@ -14,15 +14,17 @@
 // (GC-safe: live state is on FS/RS there, transient ZP is idle).
 //
 // Memory: task 0 uses FS/RS $9000-$9800. Tasks 1..N-1 and all switch metadata
-// live in the $C000-$CFFF always-RAM gap (free in every fixture; below BASIC
-// ROM $A000-$BFFF and KERNAL $E000+). Heap starts at $9800.
-//   $C000-$C3FF  hwbuf[0..3]   (256 B each; index = stack address)
-//   $C400-$C4FF  zpsave[0..3]  (64 B each; 53 used)
-//   $C500-$C700  task 1 FS/RS  (256 B each)
-//   $C700-$C900  task 2 FS/RS
-//   $C900-$CB00  task 3 FS/RS
-//   $CB00-$CB50  indent-state save[0..3]  (17 B each; lexer indent stack)
-//   $CB50-$CC70  line-editor save[0..3]   (72 B each; repl_line_buf + scalars)
+// live in the task area (TASK_AREA_START = $9800, defs.asm) directly below
+// the heap, which starts right after it at HEAP_DATA_START = $A470. (It used
+// to sit at $C000 inside the heap, where data overran it once ~10 KB were
+// live.) Offsets from TASK_AREA_START:
+//   +$000-$3FF  hwbuf[0..3]   (256 B each; index = stack address)
+//   +$400-$4FF  zpsave[0..3]  (64 B each; 53 used)
+//   +$500-$6FF  task 1 FS/RS  (256 B each)
+//   +$700-$8FF  task 2 FS/RS
+//   +$900-$AFF  task 3 FS/RS
+//   +$B00-$B4F  indent-state save[0..3]  (17 B used of 20; lexer indent stack)
+//   +$B50-$C6F  line-editor save[0..3]   (72 B each; repl_line_buf + scalars)
 // -----------------------------------------------------------------------------
 
 #importonce
@@ -32,6 +34,9 @@
 #import "handle.asm"
 
 .const MAX_TASKS = 4
+.const TA = TASK_AREA_START
+.if ((TA & $FF) != 0) .error "TASK_AREA_START must be page-aligned (hwbuf pages, lo byte 0)"
+.if (TA + TASK_AREA_SIZE != HEAP_DATA_START) .error "task area must end exactly at HEAP_DATA_START"
 
 // ZP save block: two ranges, $02-$1F (30 B) then $31-$47 (23 B) = 53 B.
 .const ZPS_R1_LO = $02
@@ -56,24 +61,24 @@ t_func_hi:   .fill MAX_TASKS, 0
 t_shell_retry: .fill MAX_TASKS, 0
 
 // Address tables (indexed by task).
-t_hwbuf_hi:   .byte $C0, $C1, $C2, $C3           // hwbuf page (lo = $00)
-t_zpsave_lo:  .byte $00, $40, $80, $C0
-t_zpsave_hi:  .byte $C4, $C4, $C4, $C4
-t_fs_end_lo:  .byte <$9400, <$C600, <$C800, <$CA00
-t_fs_end_hi:  .byte >$9400, >$C600, >$C800, >$CA00
-t_rs_end_lo:  .byte <$9800, <$C700, <$C900, <$CB00
-t_rs_end_hi:  .byte >$9800, >$C700, >$C900, >$CB00
+t_hwbuf_hi:   .byte >TA, >(TA+$100), >(TA+$200), >(TA+$300)   // hwbuf page (lo = $00)
+t_zpsave_lo:  .byte <(TA+$400), <(TA+$440), <(TA+$480), <(TA+$4C0)
+t_zpsave_hi:  .byte >(TA+$400), >(TA+$440), >(TA+$480), >(TA+$4C0)
+t_fs_end_lo:  .byte <FS_END, <(TA+$600), <(TA+$800), <(TA+$A00)
+t_fs_end_hi:  .byte >FS_END, >(TA+$600), >(TA+$800), >(TA+$A00)
+t_rs_end_lo:  .byte <RS_END, <(TA+$700), <(TA+$900), <(TA+$B00)
+t_rs_end_hi:  .byte >RS_END, >(TA+$700), >(TA+$900), >(TA+$B00)
 // per-task save of the lexer's static indent state (indent_stack 16 +
 // indent_depth 1 = 17 B, contiguous at `indent_stack`). 20 B/slot.
-t_indent_lo:  .byte <$CB00, <$CB14, <$CB28, <$CB3C
-t_indent_hi:  .byte >$CB00, >$CB14, >$CB28, >$CB3C
+t_indent_lo:  .byte <(TA+$B00), <(TA+$B14), <(TA+$B28), <(TA+$B3C)
+t_indent_hi:  .byte >(TA+$B00), >(TA+$B14), >(TA+$B28), >(TA+$B3C)
 // per-task save of the line editor: repl_line_buf (64 B, at $033C) followed
-// by the 7-byte scalar block (repl_ledit_scalars). 72 B/slot at $CB50..$CC6F.
+// by the 7-byte scalar block (repl_ledit_scalars). 72 B/slot at TA+$B50..TA+$C6F.
 // Restored so two shells editing lines concurrently don't share one buffer.
 .const T_LEDIT_BUF_N = 64
 .const T_LEDIT_SCAL_N = 7        // = REPL_LEDIT_N (repl.asm); kept in sync
-t_ledit_lo:   .byte <$CB50, <$CB98, <$CBE0, <$CC28
-t_ledit_hi:   .byte >$CB50, >$CB98, >$CBE0, >$CC28
+t_ledit_lo:   .byte <(TA+$B50), <(TA+$B98), <(TA+$BE0), <(TA+$C28)
+t_ledit_hi:   .byte >(TA+$B50), >(TA+$B98), >(TA+$BE0), >(TA+$C28)
 // per-task saved current-window handle (wm_cur_h). buf/geometry are re-derived
 // from the handle on restore (a GC-moved buffer is handled), so only the
 // handle is saved. 0 = fullscreen (no window).
@@ -352,7 +357,7 @@ _tsw_sv:
     beq _tsw_sv_done
     lda $0100,y
 _tsw_sv_st:
-    sta $C000,y                      // hi byte patched to hwbuf[cur]
+    sta TA,y                      // hi byte patched to hwbuf[cur]
     jmp _tsw_sv
 _tsw_sv_done:
 
@@ -370,7 +375,7 @@ _tsw_ld:
     iny
     beq _tsw_ld_done
 _tsw_ld_ld:
-    lda $C000,y                      // hi byte patched to hwbuf[target]
+    lda TA,y                      // hi byte patched to hwbuf[target]
     sta $0100,y
     jmp _tsw_ld
 _tsw_ld_done:
@@ -426,7 +431,7 @@ _tex_loop:
     iny
     beq _tex_done
 _tex_ld:
-    lda $C000,y                      // hi patched to hwbuf[target]
+    lda TA,y                      // hi patched to hwbuf[target]
     sta $0100,y
     jmp _tex_loop
 _tex_done:
@@ -631,11 +636,11 @@ _bsp_zero:
     ldy #$FE
     lda #<(task_bootstrap-1)
 _bsp_hwlo:
-    sta $C000,y
+    sta TA,y
     iny
     lda #>(task_bootstrap-1)
 _bsp_hwhi:
-    sta $C000,y
+    sta TA,y
     lda #$FD
     sta t_hwsp,x
 

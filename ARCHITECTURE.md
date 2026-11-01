@@ -184,14 +184,16 @@ Target C64 runtime config: `$01 = $36` — LORAM=0 (BASIC ROM off), HIRAM=1 (KER
 | `$0100-$01FF` | 256 B | HW stack (6502) |
 | `$0200-$03FF` | 512 B | KERNAL workspace + vectors |
 | `$0400-$07FF` | 1 KB | **VIC-II text screen** ($0400-$07E7 used; screen codes, NOT PETSCII) |
-| `$0801-$7FFF` | ~30 KB | Our code + BSS. `$0801` holds the BASIC upstart (`10 SYS2061`); `boot:` at `$080D`. |
-| `$8000-$83FF` | 1 KB | **FS** — frame stack (~45 nested 22-byte frames) |
-| `$8400-$87FF` | 1 KB | **RS** — root stack (512 handle slots) |
-| `$8800-$CFFF` | ~18 KB | **Heap** — data grows UP from $8800, handles grow DOWN from $D000 (just below VIC I/O) |
-| `$D000-$DFFF` | 4 KB | I/O: VIC-II ($D000-$D3FF, incl. `$D020` border = `$0D` light green, `$D021` bg = `$05` dark green), SID, CIAs, Color RAM ($D800-$DBE7 — 4-bit per cell, dual-ported, default `$0D`) |
-| `$E000-$FFFF` | 8 KB | KERNAL ROM |
+| `$0801-$8FFF` | ~34 KB | Our code + BSS (top currently ~`$8B89`). `$0801` holds the BASIC upstart (`10 SYS2061`); `$0810-$08AF` the plugin jump table (`sys.inc`); kernel code from `$08B0`. |
+| `$9000-$93FF` | 1 KB | **FS** — task 0's frame stack (~45 nested 22-byte frames) |
+| `$9400-$97FF` | 1 KB | **RS** — task 0's root stack (512 handle slots) |
+| `$9800-$A46F` | 3.1 KB | **Task save area** (`task.asm`) — tasks 1-3's FS/RS, per-task HW-stack / ZP / indent / line-editor images |
+| `$A470-$FFF7` | ~23 KB | **Heap** — data grows UP from `HEAP_DATA_START` ($A470; runtime `HEAP_BASE`), handles grow DOWN from `$FFF8`. Spans the RAM under BASIC ROM, the `$C000` gap, the RAM under I/O and under KERNAL ROM — all plain RAM with `$01 = $34`. |
+| `$D000-$DFFF` | 4 KB | When briefly banked in (`$35`/`$36`): VIC-II (`$D020` border = `$0D` light green, `$D021` bg = `$05` dark green), SID, CIAs, Color RAM ($D800-$DBE7). With `$31` (TEXT drawing routines): character ROM. |
+| `$E000-$FFFF` | 8 KB | When briefly banked in (`$36`): KERNAL ROM for disk and keyboard calls. |
+| `$DC00-$FF7B` | | Graphics config (`BITMAP(TRUE)`): colour matrix, bitmap, row table, DRAW scratch — the handle ceiling drops to `$DC00`. |
 
-The code segment is capped at `$8000` — `admiral.asm` ends with a KickAss `.if (* > $8000) { .error }` guard so an overflow into stack/heap territory fails the build.
+The code segment is capped at `$9000` (`FS_BEGIN`) — `admiral.asm` ends with a KickAss `.if (* > FS_BEGIN) { .error }` guard so an overflow into stack/heap territory fails the build.
 
 ### Heap constants (`defs.asm`)
 

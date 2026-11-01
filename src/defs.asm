@@ -369,14 +369,26 @@
 .const DICT_KEY   = 0
 .const DICT_VAL   = 1
 
+// --- Task save area ----------------------------------------------------------
+// Tasks 1..3's FS/RS plus every task's switch images (HW stack, ZP file,
+// lexer indent state, line editor) — see task.asm for the inner layout. It
+// sits directly below the heap: the bump allocator has no notion of holes,
+// so a fixed block anywhere inside the heap would be overrun as soon as
+// data grew past it (that is exactly what happened at $C000).
+.const TASK_AREA_START   = $9800
+.const TASK_AREA_SIZE    = $0C70
+
 // --- Heap region layout (bump allocator) -------------------------------------
 // With MEM_NORMAL ($34) the entire upper RAM is ours: $A000-$BFFF (under
 // BASIC ROM), $C000-$CFFF (always-RAM gap), $D000-$DFFF (under I/O), and
 // $E000-$FFF8 (under KERNAL ROM, minus the IRQ/NMI/RESET vectors at the top).
-// Data grows UP from $8800 (right after FS at $8000-$83FF and RS at
-// $8400-$87FF); handles grow DOWN from $FFF8 — one byte below the NMI vector
-// at $FFFA. Net usable heap: ~30 KB.
-.const HEAP_DATA_START   = $9800   // data heap grows UP from here
+// Data grows UP from HEAP_DATA_START (right after task 0's FS/RS at
+// $9000-$97FF and the task area); handles grow DOWN from $FFF8 — one byte
+// below the NMI vector at $FFFA. Net usable heap: ~23 KB.
+// alloc_init and gc_compact read the data base from the HEAP_BASE static
+// (admiral.asm, set by _heap_apply) so the test harness can relocate it;
+// HEAP_DATA_START is the value it takes on real hardware.
+.const HEAP_DATA_START   = TASK_AREA_START + TASK_AREA_SIZE   // = $A470
 .const HEAP_HANDLE_START = $FFF8   // text-config handle ceiling: grows DOWN
                                    // from here (just below the IRQ/NMI/RESET
                                    // vectors at $FFFA-$FFFF — RAM with $01=$34)

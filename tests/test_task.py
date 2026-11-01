@@ -496,3 +496,21 @@ def test_time_slice_requests_switch_every_n_ticks(h):
     assert h.mpu.memory[pend] == 0
     _irq(h)
     assert h.mpu.memory[pend] == 1
+
+
+def test_big_heap_does_not_clobber_task_state(h):
+    """The task save area (hwbuf/zpsave/FS/RS of tasks 1-3) used to sit at
+    $C000, inside the bump-allocated heap: once ~10 KB of data were live, the
+    spawned task's saved context was overwritten and the next switch ran on
+    garbage (ERR_TYPE panic, task never finished). It now lives below
+    HEAP_DATA_START, so the heap may fill all the way up."""
+    from conftest import NEXT_DATA_ZP
+    src = ('SPAWN("I = 0\\nWHILE I < 3:\\n  I = I + 1\\n  YIELD()\\n'
+           'CURSOR(0,5)\\nPRINT \\"OK\\"")\n'
+           'YIELD()\n'
+           'S = "X" * 12000\n'
+           'YIELD()\nYIELD()\nYIELD()\n0')
+    run(h, src, max_steps=30_000_000)
+    assert h.read_word(NEXT_DATA_ZP) > 0xC000          # data really crossed $C000
+    assert (scr(h, 0, 5), scr(h, 1, 5)) == (0x0F, 0x0B)  # "OK" as screen codes
+    assert h.mpu.memory[h.sym["t_state"] + 1] == 0     # task 1 ran to completion

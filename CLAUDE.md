@@ -25,7 +25,7 @@ Common targets:
 - `make test` — `.venv/bin/pytest tests/` (~1600 tests, ~2 min in py65).
 - `make clean` — remove `build/` and generated TST table.
 
-The PRG loads at `$0801`; the entire interpreter must fit under `$8000` (where the software frame stack starts). The current top sits around `$7FFC` — keep an eye on this when adding code.
+The PRG loads at `$0801`; the entire interpreter must fit under `$9000` (`FS_BEGIN`, where task 0's software frame stack starts; `admiral.asm` has a `.error` guard). The current top sits around `$8B89` — keep an eye on this when adding code.
 
 `tools/build_tst.py` generates `src/tst_builtins.asm` (ternary search tree for builtin name lookup) and is invoked automatically by make.
 
@@ -38,12 +38,13 @@ The PRG loads at `$0801`; the entire interpreter must fit under `$8000` (where t
 
 ### Memory map (see `src/defs.asm`)
 The 64 KB address space is partitioned at assembly time, with the C64's ROM overlays kept banked out by default:
-- `$0801 .. ~$7FFC` — assembled code (the PRG load region).
-- `$8000 .. $8400` — software frame stack (FS), 1 KB, grows DOWN. Holds V4' preamble frames.
-- `$8400 .. $8800` — software root stack (RS), 1 KB, scanned linearly by GC.
-- `$8800 .. $FFF8` — data heap. Data blocks grow UP from `$8800`; handle table grows DOWN from `$FFF8` (just below the IRQ/NMI/RESET vectors at `$FFFA-$FFFF`). Net heap is ~30 KB.
+- `$0801 .. ~$8B89` — assembled code (the PRG load region). `$0810-$08AF` is the fixed plugin jump table (`sys.inc`).
+- `$9000 .. $9400` — task 0's software frame stack (FS), 1 KB, grows DOWN. Holds V4' preamble frames.
+- `$9400 .. $9800` — task 0's software root stack (RS), 1 KB, scanned linearly by GC.
+- `$9800 .. $A470` — task save area (`TASK_AREA_START`, `task.asm`): tasks 1-3's FS/RS plus every task's switch images (HW stack, ZP file, lexer indent state, line editor).
+- `$A470 .. $FFF8` — data heap. Data blocks grow UP from `$A470`; handle table grows DOWN from `$FFF8` (just below the IRQ/NMI/RESET vectors at `$FFFA-$FFFF`). Net heap is ~30 KB.
 
-Heap allocation uses handle indirection (handles grow down from `HEAP_HANDLE_START = $FFF8`; data blocks grow up from `HEAP_DATA_START = $8800`). Mark-and-sweep GC triggers every `HEAP_GC_TRIGGER` allocations. Allocation is in `alloc.asm`; GC lives in `gc.asm`.
+Heap allocation uses handle indirection (handles grow down from `HEAP_HANDLE_START = $FFF8`; data blocks grow up from `HEAP_DATA_START = $A470`, read at runtime from the `HEAP_BASE` static so tests can relocate it). Mark-and-sweep GC triggers every `HEAP_GC_TRIGGER` allocations. Allocation is in `alloc.asm`; GC lives in `gc.asm`.
 
 ### $01 banking — load-bearing
 Steady state is `$01 = $34` (MEM_NORMAL): BASIC + KERNAL + I/O all banked OUT. Brief bracketed flips:
@@ -87,7 +88,7 @@ Mandatory: stock C64 + 1541-compatible drive (any serial-bus device that speaks 
 
 ## Working with this code
 
-- The interpreter must fit under `$8000`. Run `make prg` and check `build/admiral.prg` size; the load address is in the first 2 bytes (LE) and `top = load + len - 2` must stay below `$8000`. There's usually only a few bytes of headroom.
+- The interpreter must fit under `$9000` (`FS_BEGIN`). Run `make prg` and check `build/admiral.prg` size; the load address is in the first 2 bytes (LE) and `top = load + len - 2` must stay below `$9000`. There's about 1.1 KB of headroom.
 - 6502 sign-bit gotcha: `bmi`/`bpl` on register/zp byte test BIT 7, not "value < 0". If a byte index can legitimately reach $80..$FF, use `cpx #0 / bne` or `txa / bne`, not `bpl`. See `int_divmod.asm` outer loop for an example fix.
 - Macro vs subroutine for `fs_push_byte` / `fs_pop_byte`: macros expand to ~10-14 bytes inline. The `_call` subroutine forms (`fs_push_byte_call`, `fs_pop_byte_call`) are 3-byte JSRs — prefer them in any loop or any cold path where size matters more than 6 cycles.
 - BASIC FP routines (FADDT, FMULTT, FDIVT, INT, SIN, COS, TAN, EXP, LOG, SQR, ATN) trash `$53..$70` (FAC1/FAC2 + scratch). Bracket every FP call with `_basic_zp_save` / `_basic_zp_restore` if you have anything live in zero page that overlaps.

@@ -42,8 +42,8 @@ def test_boot_prints_banner(h):
     assert actual == expected, f"banner mismatch\nexpected: {expected}\nactual:   {actual}"
 
     # Line 2: "  64K RAM SYSTEM  " <heap-free-int> " HEAP BYTES FREE".
-    # The middle integer's width depends on the heap layout (test harness uses
-    # NEXT_HANDLE=$A000 → 4 digits; production uses $D000 → 5 digits), so we
+    # The middle integer's width depends on the heap layout (the harness
+    # relocates the heap; production has ~23 KB → 5 digits), so we
     # check the prefix at col 0 and the suffix immediately after a digit run.
     line2 = bytes(h.mpu.memory[SCREEN_BASE + 40 : SCREEN_BASE + 80])
     prefix = bytes(_expected_screen_codes(" 64K RAM SYSTEM  "))

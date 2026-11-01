@@ -42,9 +42,9 @@
 // alloc_init — reset allocator pointers, free list, and reserved list.
 // -----------------------------------------------------------------------------
 alloc_init:
-    lda #<HEAP_DATA_START
+    lda HEAP_BASE                      // = HEAP_DATA_START (admiral.asm _heap_apply)
     sta NEXT_DATA
-    lda #>HEAP_DATA_START
+    lda HEAP_BASE+1
     sta NEXT_DATA+1
     // Handle ceiling is config-dependent: boot's _heap_apply set HEAP_TOP to
     // HEAP_HANDLE_START ($FFF8, text) or HEAP_HANDLE_START_GFX ($DC00, graphics).

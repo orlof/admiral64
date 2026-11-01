@@ -105,7 +105,7 @@ boot:
 
     jsr rs_init
     jsr fs_init
-    jsr _heap_apply              // set HEAP_TOP from GFX_CONFIG (before alloc)
+    jsr _heap_apply              // set HEAP_BASE/HEAP_TOP from GFX_CONFIG (before alloc)
     jsr alloc_init
     jsr rnd_init
     jsr task_init
@@ -366,8 +366,13 @@ _err_nibble:
 // -----------------------------------------------------------------------------
 GFX_CONFIG: .byte 0
 HEAP_TOP:   .word 0
+HEAP_BASE:  .word 0          // data-heap floor (alloc_init / gc_compact)
 
 _heap_apply:
+    lda #<HEAP_DATA_START
+    sta HEAP_BASE
+    lda #>HEAP_DATA_START
+    sta HEAP_BASE+1
     lda GFX_CONFIG
     bne _ha_gfx                        // graphics branch is long; do text first
     lda #<HEAP_HANDLE_START

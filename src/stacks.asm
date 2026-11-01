@@ -24,8 +24,9 @@
 #import "defs.asm"
 
 // --- Stack regions (fixed layout) --------------------------------------------
-// Both stacks sit at the low end of the BASIC-ROM-freed area ($8000-$BFFF).
-// Heap begins at HEAP_DATA_START = $8800 (defs.asm), directly above RS.
+// Task 0's stacks sit right above the kernel code (which must end below
+// FS_BEGIN — admiral.asm guards this). Above RS come the task save area
+// ($9800-$A46F, task.asm) and then the heap at HEAP_DATA_START (defs.asm).
 // FS is 1 KB (~45 nested 22-byte frames, plus body pushes and caller args).
 // RS is 1 KB (512 handle slots — each is a 16-bit handle pointer).
 .const FS_BEGIN = $9000     // frame stack low bound (inclusive)

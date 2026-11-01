@@ -110,7 +110,7 @@ ERR_TYPE = 0x05
 ERR_ARITY = 0x06
 
 # Heap region bounds (must stay in sync with src/defs.asm).
-HEAP_DATA_START = 0x9800
+HEAP_DATA_START = 0xA470     # = TASK_AREA_START $9800 + TASK_AREA_SIZE $0C70
 HEAP_HANDLE_START = 0xFFF8
 
 # C64 BASIC ROM image (8 KB, mapped at $A000-$BFFF when bit 0 of $01 is set).
@@ -896,12 +896,15 @@ def hfp(built) -> Harness:
     The ROM bytes are mapped read/write in py65 — banking writes to $01 are
     no-ops in our emulator, so the ROMs are simply always visible.
 
-    **Heap-vs-ROM collision** — on real hardware the heap handle table grows
-    DOWN from $C000 into the area shadowed by BASIC ROM. With banking, our
-    writes land in the RAM beneath the ROM and the ROM is unaffected. py65
-    doesn't simulate banking, so a handle written at e.g. $BFF8 corrupts the
-    ROM byte there. For tests, we move NEXT_HANDLE below BASIC ROM so the
-    handle table never overlaps the loaded ROM image.
+    **Heap-vs-ROM collision** — on real hardware the heap spans the RAM
+    beneath both ROMs ($A000-$BFFF and $E000-$FFF7); with banking the ROMs
+    are unaffected. py65 doesn't simulate banking, so heap writes there would
+    corrupt the loaded ROM images. For tests, the whole heap is relocated
+    into the always-RAM gap between them: HEAP_BASE (the data floor, read by
+    alloc_init/gc_compact) = $C000 and NEXT_HANDLE = $E000 — 8 KB of heap.
+    The task save area ($9800-$A46F) partly underlies the BASIC image; that
+    is fine as long as no hfp test spawns a task (nothing writes there until
+    a switch).
     """
     prg, vs = built
     mpu = MPU()
@@ -913,13 +916,14 @@ def hfp(built) -> Harness:
     harness = Harness(mpu=mpu, sym=syms)
     harness.call("rs_init")
     harness.call("fs_init")
-    harness.call("_heap_apply")  # sets HEAP_TOP from GFX_CONFIG (0 → $FFF8 text)
+    harness.call("_heap_apply")  # sets HEAP_BASE/HEAP_TOP from GFX_CONFIG
+    # Relocate the heap into $C000-$DFFF (see the docstring): data floor
+    # first, since alloc_init copies it into NEXT_DATA.
+    harness.write_word(syms["HEAP_BASE"], 0xC000)
     harness.call("alloc_init")
     harness.call("rnd_init")
     harness.call("task_init")
-    # Move handle area below BASIC ROM so allocations don't trample ROM bytes
-    # in the py65 image. NEXT_HANDLE = $A000 → first handle at $9FF8.
-    harness.write_word(0x20, 0xA000)  # NEXT_HANDLE — must match defs.asm
+    harness.write_word(0x20, 0xE000)  # NEXT_HANDLE: first handle at $DFF8
     return harness
 
 

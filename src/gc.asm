@@ -371,13 +371,13 @@ gc_sweep_done:
 // Leaf helper contract:
 //   in:  RESERVED_HEAD.
 //   out: Live handles' H_PTR points into packed region starting at
-//        HEAP_DATA_START; NEXT_DATA = end of packed region.
+//        HEAP_BASE (= HEAP_DATA_START); NEXT_DATA = end of packed region.
 //   clobbers: A, Y, W0-W3, GC_DEST. No alloc, no V4' sub-calls.
 // -----------------------------------------------------------------------------
 gc_compact:
-    lda #<HEAP_DATA_START
+    lda HEAP_BASE                      // data floor (admiral.asm)
     sta GC_DEST
-    lda #>HEAP_DATA_START
+    lda HEAP_BASE+1
     sta GC_DEST+1
 
     lda RESERVED_HEAD

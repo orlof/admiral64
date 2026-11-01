@@ -817,8 +817,9 @@ def test_val_cmp_int_vs_float_orders_by_type_tag(hfp):
 
 def test_gc_collects_unrooted_floats(hfp):
     """Allocate a bunch of unrooted floats; gc should reclaim everything."""
-    from conftest import HEAP_DATA_START, NEXT_DATA_ZP
+    from conftest import NEXT_DATA_ZP
 
+    heap_floor = hfp.read_word(hfp.sym["HEAP_BASE"])   # hfp relocates the heap
     initial_next_data = hfp.read_word(NEXT_DATA_ZP)
     for _ in range(20):
         hfp.call("float_alloc")
@@ -827,7 +828,7 @@ def test_gc_collects_unrooted_floats(hfp):
     assert after_alloc > initial_next_data, "float_alloc didn't bump heap"
     hfp.call("gc_collect")
     after_gc = hfp.read_word(NEXT_DATA_ZP)
-    assert after_gc == HEAP_DATA_START, (
+    assert after_gc == heap_floor, (
         f"gc didn't reclaim all unrooted floats: NEXT_DATA=${after_gc:04X}"
     )
 
