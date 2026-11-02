@@ -97,21 +97,10 @@ repl_rec_fp:      .word 0
 // Never returns under normal operation.
 // -----------------------------------------------------------------------------
 repl_main:
-    jsr dict_alloc                   // RV = empty dict handle
-
-    lda RV
-    sta CURRENT_SCOPE
-    sta ROOT_SCOPE
-    sta W0
-    lda RV+1
-    sta CURRENT_SCOPE+1
-    sta ROOT_SCOPE+1
-    sta W0+1
-    rs_push(W0)                      // permanent root — never popped
+    jsr scope_new_root               // permanent root on RS — never popped
+    jsr sys_dict                     // SYS exists at the prompt
 
     lda #0
-    sta METHOD_RECEIVER
-    sta METHOD_RECEIVER+1
     sta PAUSE_BLOCKED                // ensure NMI banner enabled at boot
     sta NMI_PAUSED                   // 0 = no banner showing
 

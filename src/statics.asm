@@ -533,6 +533,18 @@ STR_PARENT_OBJ:
     .word 1
     .byte $5E                 // "^"
 
+// System dict name: SYS["SYS"] = SYS, so the name SYS resolves in every
+// scope through the implicit SYS lookup (scope_get).
+STR_SYS:
+    .word STR_SYS_OBJ
+    .word 5                  // O_HEADER + 3
+    .word 0
+    .byte TYPE_STR
+    .byte 0
+STR_SYS_OBJ:
+    .word 3
+    .byte $53, $59, $53       // "SYS"
+
 // Receiver-binding key: `ME`. led_lparen's str-call binds `ME` to the
 // method's receiver dict when called via attribute access (`obj.method(...)`).
 // Mirrors Admiral's STR_ME (parser.dasm16:2046).

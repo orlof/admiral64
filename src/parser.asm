@@ -21,6 +21,7 @@
 
 #importonce
 #import "defs.asm"
+#import "sys.inc"
 #import "stacks.asm"
 #import "preamble.asm"
 #import "handle.asm"
@@ -71,19 +72,7 @@ parser_eval:
     // root. Cache the handle in BOTH CURRENT_SCOPE (current) and ROOT_SCOPE
     // (immutable parent target). Function calls below will swap CURRENT_SCOPE
     // but always use ROOT_SCOPE as the new local scope's parent.
-    jsr dict_alloc                // RV = empty dict
-    rs_push(RV)                   // RS: [source, root_scope]
-    lda RV
-    sta CURRENT_SCOPE
-    sta ROOT_SCOPE
-    lda RV+1
-    sta CURRENT_SCOPE+1
-    sta ROOT_SCOPE+1
-
-    // Method-call side channel starts cleared.
-    lda #0
-    sta METHOD_RECEIVER
-    sta METHOD_RECEIVER+1
+    jsr scope_new_root            // RS: [source, root_scope]
 
     // Free-function builtins are resolved through `try_builtin_lookup`'s
     // hard-coded name table (Admiral-style). No scope registration needed.
@@ -1174,6 +1163,42 @@ stmt_cls:
     preamble_args(0, 0)
     jsr lexer_next                  // consume `cls`
     jsr screen_clear
+    jmp postamble_return_none
+
+// -----------------------------------------------------------------------------
+// stmt_import — `import expr`: the library file named by expr (a STR) is
+// loaded into the system dict SYS (KROOT_SYS) under that name, unless SYS
+// already holds it. Every scope sees SYS (scope_get), so `IMPORT "WM"` then
+// `WM.WINDOW(...)` works in any task, and all tasks share one copy. One
+// statement, so check + load + store are atomic against task switches.
+// -----------------------------------------------------------------------------
+stmt_import:
+    preamble_args(0, 0)
+    jsr lexer_next                  // consume `import`
+    lda #0
+    sta B7
+    jsr expression                  // RV = lazy name
+    rs_push(RV)
+    jsr eval                        // RV = name
+    rs_push(RV)                     // RS: [name] (rooted across sys_dict)
+    jsr sys_dict                    // W0 = SYS
+    rs_pop(RV)                      // RV = name
+    rs_push(W0)                     // RS: [SYS]
+    jsr rs_push_rv                  // RS: [SYS, name]
+    rs_push(W0)
+    jsr rs_push_rv                  // RS: [SYS, name, SYS, name]
+    jsr dict_get                    // consumes 2; RV = value or NONE
+    lda RV
+    cmp #<NONE
+    bne _si_done
+    lda RV+1
+    cmp #>NONE
+    bne _si_done                    // already imported
+    rs_peek(W0)                     // W0 = name
+    jsr load_w0                     // RV = the library (may GC; all rooted)
+    jsr rs_push_rv                  // RS: [SYS, name, lib]
+    jsr dict_set                    // consumes 3
+_si_done:
     jmp postamble_return_none
 
 // -----------------------------------------------------------------------------
@@ -3607,7 +3632,7 @@ led_recover:
 // already-emitted bytes via `* = addr`, so the entire table is built in one
 // forward pass.
 // -----------------------------------------------------------------------------
-.const TK_TABLE_SIZE = $4D    // TK_CLS + 1 = 77
+.const TK_TABLE_SIZE = $4E    // TK_IMPORT + 1 = 78
 
 // _lex_next_post — `jsr lexer_next ; jmp postamble` shortcut. Saves 3 bytes
 // per use across the parser sites that consume one token then return.
@@ -3650,6 +3675,7 @@ nud_lo:
     .byte <nud_none                             // TK_NONE_KW
     .byte <nud_recover                          // TK_PRINT (statement only)
     .byte <nud_recover                          // TK_CLS (statement only)
+    .byte <nud_recover                          // TK_IMPORT (statement only)
 
 nud_hi:
     .fill TK_INT, >nud_recover
@@ -3678,6 +3704,7 @@ nud_hi:
     .byte >nud_none
     .byte >nud_recover                          // TK_PRINT (statement only)
     .byte >nud_recover                          // TK_CLS (statement only)
+    .byte >nud_recover                          // TK_IMPORT (statement only)
 
 // --- led_lo / led_hi ---------------------------------------------------------
 // Active LEDs: binary + - * / // %, comparisons < <= > >= == !=.
@@ -3870,6 +3897,7 @@ std_lo:
     .fill TK_PRINT - TK_DEL - 1, <(stmt_expression - 1)    // $44..$4A
     .byte <(stmt_print - 1)                         // $4B TK_PRINT
     .byte <(stmt_cls - 1)                           // $4C TK_CLS
+    .byte <(stmt_import - 1)                        // $4D TK_IMPORT
 
 std_hi:
     .fill TK_IF, >(stmt_expression - 1)
@@ -3888,3 +3916,4 @@ std_hi:
     .fill TK_PRINT - TK_DEL - 1, >(stmt_expression - 1)
     .byte >(stmt_print - 1)
     .byte >(stmt_cls - 1)                           // $4C TK_CLS
+    .byte >(stmt_import - 1)                        // $4D TK_IMPORT

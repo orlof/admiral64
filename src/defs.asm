@@ -365,6 +365,7 @@
 .const TK_NONE_KW       = $4A   // distinct name from TYPE_NONE
 .const TK_PRINT         = $4B   // print statement (Stage 9b)
 .const TK_CLS           = $4C   // cls statement — clears the screen
+.const TK_IMPORT        = $4D   // import statement — load a library into SYS once
 
 // Dict pair-tuple slots. Each dict element is a 2-tuple of [key, value].
 .const DICT_KEY   = 0

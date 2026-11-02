@@ -541,7 +541,7 @@ _wtr_done:
 // wm_on — SYS_WM_ON: the plugin has filled root slots 0, 2 and 3 (MAP,
 // WINDOWS, ROOT; CURBUF may still be 0). Flip WM_FLAGS bit 0, register the
 // calling core (LH) as the painter (KROOT_PAINTER), derive wm_map_base, bind
-// the global name ROOT in the root scope, and point every other active task
+// ROOT in the system dict SYS (visible to every task), and point every other active task
 // (fullscreen until now) at ROOT. Panics ERR_TYPE if a required slot is 0.
 // May GC (dict_set).
 // -----------------------------------------------------------------------------
@@ -565,12 +565,9 @@ _won_next:
     lda LH+1
     sta KROOTS+2*KROOT_PAINTER+1
     jsr wm_gc_rederef
-    // ROOT_SCOPE["ROOT"] = KROOTS[ROOT]
-    lda ROOT_SCOPE
-    sta W1
-    lda ROOT_SCOPE+1
-    sta W1+1
-    rs_push(W1)
+    // SYS["ROOT"] = KROOTS[ROOT]: every task sees it
+    jsr sys_dict                     // W0 = SYS (may GC)
+    rs_push(W0)
     lda #<WM_STR_ROOT
     sta W1
     lda #>WM_STR_ROOT

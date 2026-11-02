@@ -28,14 +28,13 @@ F3 = 0x86
 def ui_record(built, wm_record) -> bytes:
     # UI ships as a serialized OBJECT (like hires/mc/text): pack_object runs
     # the source in py65 against the freshly built PRG and captures the
-    # SAVE'd dict record. The WM library record is seeded on the pack-time
-    # disk, so the UI dict embeds its own copy (U.WM). `built` guarantees
+    # SAVE'd dict record. UI holds no WM of its own: OPEN does IMPORT "WM"
+    # (from the `hw` disk at run time) and SYS serves it. `built` guarantees
     # build/admiral.prg + .vs exist.
     out = ROOT / "build" / "ui_test.bin"
     r = subprocess.run(
         [sys.executable, str(ROOT / "tools" / "pack_object.py"),
-         str(ROOT / "examples" / "ui.admiral"), str(out), "UI",
-         "--code", f"WM={ROOT / 'build' / 'wm_test.bin'}"],
+         str(ROOT / "examples" / "ui.admiral"), str(out), "UI"],
         cwd=ROOT, capture_output=True, text=True)
     assert r.returncode == 0, r.stdout + r.stderr
     return out.read_bytes()

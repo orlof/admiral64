@@ -39,7 +39,7 @@ The PRG loads at `$0801`. There is no fixed ceiling any more: the data heap star
 ### Memory map (see `src/defs.asm`)
 The 64 KB address space is partitioned at assembly time, with the C64's ROM overlays kept banked out by default:
 - `$0801 .. kernel_end` — assembled code (the PRG load region). `$0810-$08DF` is the fixed plugin jump table (`sys.inc`; data directory, then 64 slots, 60 in use; the BASIC stub's SYS target is `$08E0`).
-- `$02A7-$02DF` — fixed RAM the kernel shares with the WM plugin (`sys.inc`): `WM_PENDING_ADDR` ($02A7, the repaint flag `PEEK(679)`), `WM_SCRATCH` ($02A8-$02CF: `WMS_IX..IH`, `WMS_CUR` = the running task's current window handle, kernel scratch, 30 bytes for the plugin) and `KROOTS` ($02D0-$02DF: 8 GC root slots; 0-4 = MAP, CURBUF, WINDOWS, ROOT, PAINTER). Zeroed by `task_init`.
+- `$02A7-$02DF` — fixed RAM the kernel shares with the WM plugin (`sys.inc`): `WM_PENDING_ADDR` ($02A7, the repaint flag `PEEK(679)`), `WM_SCRATCH` ($02A8-$02CF: `WMS_IX..IH`, `WMS_CUR` = the running task's current window handle, kernel scratch, 30 bytes for the plugin) and `KROOTS` ($02D0-$02DF: 8 GC root slots; 0-5 = MAP, CURBUF, WINDOWS, ROOT, PAINTER, SYS). Zeroed by `task_init`.
 - `kernel_end` (page-rounded) `.. $FFF8` — the heap. Data blocks grow UP from `HEAP_BASE`; handle table grows DOWN from `$FFF8` (just below the IRQ/NMI/RESET vectors at `$FFFA-$FFFF`).
 - **Task blocks** are carved from the handle end (`NEXT_HANDLE -= size`, `task.asm`): task 0's block (`TASK0_BLOCK_SIZE` = $DA0: HW-stack image, ZP file, lexer indent state, line editor, current window, then FS 2 KB + RS 1 KB) is carved once at boot by `task_boot0`; `SPAWN` carves a `TASK_BLOCK_SIZE` ($9A0: FS 1.5 KB + RS 512) block or reuses one from the `tb_free` list that `task_exit` feeds. The compactor never touches anything above `NEXT_HANDLE`, so blocks need no handle and no GC special case. `fs_floor` (preamble guard, `ERR_STACK`) stops a frame-stack overflow from running into the images and the handle table below the block.
 
@@ -59,6 +59,7 @@ Values are tagged via the `H_TYPE` byte in the 8-byte handle struct (see `defs.a
 ### Interpreter pipeline
 - `admiral.asm` / `repl.asm` — entry, REPL loop, auto-print, scope mgmt, panic recovery
 - `lexer.asm` — tokenizer (PETSCII uppercase keywords, `\n` `\r` `\t` `\\` `\"` `\'` `\0` `\xNN` string escapes)
+- `scope.asm` — name lookup. A function call's scope links to the task's root scope under the key `^` (`STR_PARENT`; `_` is the REPL's last result and the object prototype link, never a scope link). At the end of the chain `scope_get` searches the system dict `SYS` (`KROOT_SYS`, created lazily by `sys_dict`; `SYS["SYS"] = SYS`) once. `IMPORT "NAME"` (`stmt_import`) loads a library into `SYS` unless present; `wm_on` binds `ROOT` there.
 - `parser.asm` — Pratt expression parser + statement parser, one-pass
 - `builtins.asm` — built-in functions (`PRINT`, `INPUT`, `LEN`, `RANGE`, `TYPE`, `ABS`, `INT`, `FLOAT`, `STR`, `REPR`, `HEX`, `SIN`, `COS`, `TAN`, `ATAN`, `EXP`, `LOG`, `SQRT`, `RND`, `CMP`, `MEM`, `GLOBALS`, `LOCALS`, `PEEK`, `POKE`, `LOAD`, `SAVE`, `DIR`, `RM`, `GETC`, ...)
 - `tst_builtins.asm` (generated) — flat builtin-name table (`builtin_names`) scanned by `try_builtin_lookup`

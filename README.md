@@ -34,7 +34,7 @@ Admiral64 is a self-hosted environment that boots from a `.PRG` on disk and give
  - native 6510 extensions via `call()` — drop to machine code for inner loops (see [EXTENSIONS.md](EXTENSIONS.md)),
  - hi-res (320×200) and multicolor (160×200) bitmap graphics via a `BITMAP()` memory-mode switch plus on-disk drawing libraries (`hires`, `mc`, `text`) loaded as ready-to-use dicts,
  - preemptive multitasking (up to four tasks) with `SPAWN()` and list-backed channels (`SEND` / `RECV` / `SLEEP`) — see below,
- - overlapping text windows (`WM = LOAD("WM")`), each task printing into its own — see below.
+ - overlapping text windows (`IMPORT "WM"`), each task printing into its own — see below.
 
 Everything is written in 6510 assembly and assembles into one ~30 KB `admiral.prg`. There is no operating system underneath — Admiral *is* the operating system once it loads.
 
@@ -42,7 +42,9 @@ Everything is written in 6510 assembly and assembles into one ~30 KB `admiral.pr
 
 `SPAWN(F)` starts the callable string `F` as a new task and returns at once. Up to four tasks run round-robin: the jiffy IRQ asks for a switch about ten times a second and the interpreter honours it at the next statement boundary, and a task blocked on the keyboard yields to the others. Each task has its own scope, stacks and cursor; the heap is shared.
 
-Scopes are isolated, so values are passed explicitly:
+Scopes are isolated, so values are passed explicitly — except for the system dict `SYS`, which every task sees:
+
+ - `IMPORT "NAME"` loads the disk library `NAME` into `SYS` unless it is already there. A name not found in a task's own scopes is looked up in `SYS` last, so after `IMPORT "WM"` every task can call `WM.WINDOW(...)`, and all of them share one copy. Assigning `WM = ...` in a task only shadows it there; `DEL SYS["WM"]` drops the shared copy. Share stateless services this way and `LOAD()` private copies of anything with mutable state.
 
  - `SPAWN(F, ENV)` — the dict `ENV` becomes the task's global scope as is. The parent keeps its reference, so everything in it is shared with the task.
  - `SEND(Q, X)` — appends `X` to the list `Q`.
@@ -61,7 +63,7 @@ RECV(D)                    # 42
 
 <h6>Windows</h6>
 
-The window manager is a disk library, not part of the kernel: `WM = LOAD("WM")`.
+The window manager is a disk library, not part of the kernel: `IMPORT "WM"`. The desktop is one per system, and so is `ROOT` (it lives in `SYS`).
 
  - `P = WM.WINDOW(X=5, Y=3, W=20, H=8, T="LOG")` — opens a bordered window (outer rect in screen cells, title `T`) and makes it the current output target; omit `T` for a borderless one. The first window starts the desktop: the screen as it was becomes the fullscreen window `ROOT`.
  - `WM.USE(P=P)` — route `PRINT` and the prompt into `P`; `WM.CUR()` is the current window. Each task has its own current window, and a new task starts in `ROOT`.

@@ -1786,6 +1786,12 @@ _bfmt_panic:
 // =============================================================================
 builtin_load:
     jsr preamble_call_1_1_w0          // W0 = name handle
+    jsr load_w0
+    jmp postamble
+
+// load_w0 — LOAD's body, shared with IMPORT (stmt_import): W0 = name handle
+// → RV = root handle. Runs in the caller's V4' frame (clobbers W0-W2, B0).
+load_w0:
     inc PAUSE_BLOCKED                 // suppress NMI banner during disk op
     ldy #H_TYPE
     lda (W0),y
@@ -1818,7 +1824,7 @@ builtin_load:
     lda W0+1
     sta RV+1
     dec PAUSE_BLOCKED                 // happy-path balance
-    jmp postamble
+    rts
 
 _bld_type_err:
     jmp panic_type

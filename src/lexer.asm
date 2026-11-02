@@ -1936,6 +1936,7 @@ kw_bucket_5:
 
 kw_bucket_6:
     .byte $52,$45,$54,$55,$52,$4E, TK_RETURN  // "RETURN"
+    .byte $49,$4D,$50,$4F,$52,$54, TK_IMPORT  // "IMPORT"
     .byte $45,$58,$43,$45,$50,$54, TK_EXCEPT  // "EXCEPT"
     .byte 0
 

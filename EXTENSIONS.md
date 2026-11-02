@@ -351,7 +351,7 @@ words at `KROOTS` (`$02D0`, `src/sys.inc`), which the collector marks as
 roots. Write the handle, write 0 to release; the object stays alive even if
 no scope refers to it. Slots `KROOT_MAP`, `KROOT_CURBUF`, `KROOT_WINDOWS`,
 `KROOT_ROOT` and `KROOT_PAINTER` (0-4) belong to the window manager and are
-read by kernel hooks; 5-7 are free. The 40 bytes at `WM_SCRATCH` (`$02A8`) are shared
+read by kernel hooks; 5 (`KROOT_SYS`) is the system dict `SYS`; 6-7 are free. The 40 bytes at `WM_SCRATCH` (`$02A8`) are shared
 scratch: `WMS_IX..IH` (the output of `SYS_WM_INTERIOR`), `WMS_CUR` (the
 running task's current window handle) and `WMS_PLUGIN` (30 bytes for the WM
 plugin's temporaries). A routine that never yields — no `GETC`, no blocking

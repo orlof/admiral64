@@ -16,9 +16,53 @@
 
 #importonce
 #import "defs.asm"
+#import "sys.inc"
 #import "stacks.asm"
 #import "preamble.asm"
 #import "handle.asm"
+
+// -----------------------------------------------------------------------------
+// sys_dict — W0 = the system dict SYS (KROOT_SYS), created on first use with
+// SYS["SYS"] = SYS. Lazy so a bare boot leaves the heap empty; repl_main
+// calls it so the name SYS exists at the prompt. May GC. Clobbers A, X, Y, RV.
+// -----------------------------------------------------------------------------
+sys_dict:
+    lda KROOTS+2*KROOT_SYS+1
+    bne _sd_have
+    jsr dict_alloc                   // RV = empty dict
+    lda RV
+    sta KROOTS+2*KROOT_SYS           // rooted from here on
+    lda RV+1
+    sta KROOTS+2*KROOT_SYS+1
+    jsr rs_push_rv                   // RS: [SYS]
+    rs_push_const(STR_SYS)           // RS: [SYS, "SYS"]
+    jsr rs_push_rv                   // RS: [SYS, "SYS", SYS]
+    jsr dict_set                     // consumes 3
+_sd_have:
+    lda KROOTS+2*KROOT_SYS
+    sta W0
+    lda KROOTS+2*KROOT_SYS+1
+    sta W0+1
+    rts
+
+// -----------------------------------------------------------------------------
+// scope_new_root — a fresh empty root scope: CURRENT_SCOPE = ROOT_SCOPE = new
+// dict, pushed on RS (the caller's GC root for it), METHOD_RECEIVER cleared.
+// Shared by parser_eval and repl_main (SPAWN builds its scope into the new
+// task's saved registers instead). Clobbers A, X, Y, RV.
+// -----------------------------------------------------------------------------
+scope_new_root:
+    jsr dict_alloc                   // RV = empty dict
+    lda RV
+    sta CURRENT_SCOPE
+    sta ROOT_SCOPE
+    lda RV+1
+    sta CURRENT_SCOPE+1
+    sta ROOT_SCOPE+1
+    lda #0
+    sta METHOD_RECEIVER
+    sta METHOD_RECEIVER+1
+    jmp rs_push_rv
 
 // -----------------------------------------------------------------------------
 // scope_get — look up a name, walking the scope's parent chain.
@@ -30,6 +74,7 @@
 //      since it's actually the innermost scope in our flat naming).
 //   2. dict_get(scope, name); if found (RV != NONE), return.
 //   3. Otherwise dict_get(scope, "^") for parent link (STR_PARENT).
+//   4. At the end of the chain, once: the system dict SYS (KROOT_SYS).
 //      - If that returns NONE → name not anywhere in the chain → panic.
 //      - Else → parent becomes the new current scope; loop.
 //
@@ -43,6 +88,8 @@ scope_get:
     preamble_args(1, 0)
 
     rs_pop(W0)                       // W0 = name (caller's arg, consumed)
+    lda #0
+    sta B0                           // B0 = SYS searched yet?
     lda CURRENT_SCOPE
     sta W1
     lda CURRENT_SCOPE+1
@@ -72,7 +119,19 @@ _sg_loop:
     cmp #>NONE
     bne _sg_have_parent
 
-    // No parent → name not found in any scope.
+    // End of the chain → the implicit last scope SYS, searched once (a flag,
+    // not an address check: a "^" stored into SYS must not loop us back).
+_sg_sys:
+    lda B0
+    bne _sg_miss
+    inc B0
+    lda KROOTS+2*KROOT_SYS+1
+    beq _sg_miss                     // no SYS (never a handle in page 0)
+    sta W1+1
+    lda KROOTS+2*KROOT_SYS
+    sta W1
+    jmp _sg_loop
+_sg_miss:
     jmp panic_lex
 
 _sg_have_parent:
@@ -87,7 +146,7 @@ _sg_have_parent:
     lda (W1),y
     cmp #TYPE_DICT
     beq _sg_loop
-    jmp panic_lex
+    jmp _sg_sys
 
 _sg_done:
     jmp postamble

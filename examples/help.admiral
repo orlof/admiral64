@@ -25,7 +25,7 @@ S = EDIT(S) -> STR
   F1 SAVE+EXIT    F3 CANCEL
   F5 CUT LINE     F7 PASTE
 
-WINDOWS         WM=LOAD("WM")
+WINDOWS         IMPORT "WM"
   P=WM.WINDOW(X=,Y=,W=,H=,T=)
   WM.USE(P=) WM.CLOSE(P=) WM.CUR()
   WM.AT(P=,X=,Y=)  WM.REFRESH()

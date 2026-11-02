@@ -596,7 +596,14 @@ tapahtumakanavan.
 
 1. Scope: PÄÄTETTY 2026-09-02 — vain prosessi-scope (luvun 3 analyysi);
    jaettu read-through (`_`-linkki) mahdollinen yhteensopiva laajennus
-   myöhemmin.
+   myöhemmin. *Toteutettu 2026-11-02 rajattuna:* jaettu on vain
+   järjestelmä-dict `SYS` (`KROOT_SYS`), jota `scope_get` hakee kerran
+   ketjun lopussa (implisiittinen, ei tallennettua linkkiä: ei näy
+   `GLOBALS()`:ssa eikä kulkeudu `SAVE`n mukana). `IMPORT "NIMI"` lataa
+   kirjaston `SYS`:iin, ellei se ole jo siellä (atominen lause), ja
+   `wm_on` sitoo `ROOT`in sinne. Samalla scopen vanhempi-linkin avain
+   vaihtui `_` → `^`: REPLin viimeinen tulos (`_`) vuoti nimihakuun, jos
+   se oli dict.
 2. `parser_exec`in tarkka sopimus — riittääkö `EXEC`ille sellaisenaan?
 3. HW-pino: puolitus vs. kopiointivaihto (luku 2) — mitattava
    mcdemo/neuron-tason ohjelmilla ennen valintaa.
