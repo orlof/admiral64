@@ -42,6 +42,24 @@ def test_exec_binds_underscore(h):
     assert _eval(h, 'EXEC("6 * 7")\n_ + 0') == 42
 
 
+def test_last_result_dict_is_not_a_scope(h):
+    # `_` (the last result) is not the scope parent link ("^" is): a dict
+    # result must not make its keys readable as variables.
+    ERR_LEX = 0x04                     # also "name not found" (defs.asm)
+    payload = list('EXEC("<\\"QQ\\": 42>")\nQQ'.encode("ascii"))
+    handle = place_str(h, h.scratch, payload)
+    h.rs_push(handle)
+    with pytest.raises(Exception):
+        h.call("parser_eval", max_steps=2_000_000)
+    assert h.mpu.memory[ERROR_CODE_ZP] == ERR_LEX
+
+
+def test_underscore_in_function_is_last_result(h):
+    # Inside a function `_` reaches the root scope's last result through the
+    # parent link, instead of being the link itself (the globals dict).
+    assert _eval(h, 'EXEC("7")\nF = "RETURN _"\nF()') == 7
+
+
 def test_exec_outer_parse_resumes(h):
     # The outer program continues correctly after EXEC (lexer save/restore).
     assert _eval(h, 'X = 5\nEXEC("Y = 1")\nX + Y') == 6

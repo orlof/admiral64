@@ -349,16 +349,19 @@ A plugin whose state must outlive one call — and one task — keeps it in heap
 objects and parks their handles in the **kernel root slots**: eight handle
 words at `KROOTS` (`$02D0`, `src/sys.inc`), which the collector marks as
 roots. Write the handle, write 0 to release; the object stays alive even if
-no scope refers to it. Slots `KROOT_MAP`, `KROOT_CURBUF`, `KROOT_WINDOWS`
-and `KROOT_ROOT` (0-3) belong to the window manager and are read by kernel
-hooks; 4-7 are free. The 40 bytes at `WM_SCRATCH` (`$02A8`) are shared
+no scope refers to it. Slots `KROOT_MAP`, `KROOT_CURBUF`, `KROOT_WINDOWS`,
+`KROOT_ROOT` and `KROOT_PAINTER` (0-4) belong to the window manager and are
+read by kernel hooks; 5-7 are free. The 40 bytes at `WM_SCRATCH` (`$02A8`) are shared
 scratch: `WMS_IX..IH` (the output of `SYS_WM_INTERIOR`), `WMS_CUR` (the
 running task's current window handle) and `WMS_PLUGIN` (30 bytes for the WM
 plugin's temporaries). A routine that never yields — no `GETC`, no blocking
 call — may use such a block across tasks exactly like a kernel static;
 `plugins/wmcore.asm` does, `plugins/edit.asm` (which blocks on keys) uses
 FS locals instead. `WM_PENDING_ADDR` (`$02A7`, `PEEK(679)`) is the kernel's
-"desktop needs a repaint" flag; the WM plugin's `REFRESH` clears it.
+"desktop needs a repaint" flag; the WM plugin's `REFRESH` clears it. The kernel
+runs that REFRESH itself from the keyboard wait: `SYS_WM_ON` registers the
+calling core in root slot 4 (`KROOT_PAINTER`), and `wm_idle_paint` calls it
+with argc 0 (`B6 = 0`).
 
 ### Calling convention (one ABI for everything)
 

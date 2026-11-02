@@ -2952,10 +2952,10 @@ _llp_str_call:
     jsr dict_alloc                  // RV = empty dict
     rs_push(RV)                     // RS: [LHS, old_scope, new_scope]
 
-    // Link parent: new_scope["_"] = ROOT_SCOPE.
+    // Link parent: new_scope["^"] = ROOT_SCOPE.
     rs_peek(W0)
     rs_push(W0)                     // RS: [..., new_scope]
-    rs_push_const(STR_UNDERSCORE)
+    rs_push_const(STR_PARENT)
     rs_push(ROOT_SCOPE)
     jsr dict_set                    // consumes 3 → RS: [LHS, old, new]
 

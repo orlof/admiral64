@@ -29,7 +29,10 @@
 // safe to share between tasks — exactly as the kernel statics it replaces.
 // The payload is read-only and position-independent (src/pic.inc rules).
 //
-// CODE ABI (parser.asm _llp_code_call): B6 = argc (1..6), W1 = selector,
+// The kernel calls this core with argc 0 (B6 = 0) to repaint: wm_on registers
+// it as KROOT_PAINTER and wm_idle_paint runs op_refresh from the key wait.
+//
+// CODE ABI (parser.asm _llp_code_call): B6 = argc (0..6), W1 = selector,
 // W2 W3 B0:B1 B2:B3 B4:B5 = args 1..5, LH = this code's handle. Out: C=1,
 // W0 = result handle.
 // -----------------------------------------------------------------------------
@@ -104,7 +107,9 @@ _e_copy:
     dex
     bpl _e_copy
     lda B6
-    beq _e_arity                      // the selector is mandatory
+    bne _e_sel
+    ljmp(op_refresh)                  // argc 0: the kernel's repaint call
+_e_sel:
     ldy #H_TYPE
     lda (W1),y
     cmp #TYPE_INT

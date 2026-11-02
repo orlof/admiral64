@@ -9,8 +9,9 @@
 // dict and restore on return; ROOT_SCOPE keeps a reference to the REPL
 // dict so error_handler can reset CURRENT_SCOPE on panic.
 //
-// Stage 9c will add nested scopes via the `_` parent-link convention from
-// DCPU Admiral.
+// A function call's scope links to ROOT_SCOPE under the key "^" (STR_PARENT),
+// which scope_get walks. ("_" is the REPL's last result and the object
+// prototype link; it is not a scope link.)
 // -----------------------------------------------------------------------------
 
 #importonce
@@ -28,7 +29,7 @@
 //   1. Start at CURRENT_SCOPE (the current scope; "global" is a misnomer
 //      since it's actually the innermost scope in our flat naming).
 //   2. dict_get(scope, name); if found (RV != NONE), return.
-//   3. Otherwise dict_get(scope, "_") for parent link.
+//   3. Otherwise dict_get(scope, "^") for parent link (STR_PARENT).
 //      - If that returns NONE → name not anywhere in the chain → panic.
 //      - Else → parent becomes the new current scope; loop.
 //
@@ -59,9 +60,9 @@ _sg_loop:
     cmp #>NONE
     bne _sg_done
 
-    // Miss — try parent via "_" key.
+    // Miss — try parent via the "^" key (STR_PARENT).
     rs_push(W1)
-    rs_push_const(STR_UNDERSCORE)
+    rs_push_const(STR_PARENT)
     jsr dict_get                     // RV = parent dict or NONE
 
     lda RV
@@ -79,10 +80,9 @@ _sg_have_parent:
     sta W1
     lda RV+1
     sta W1+1
-    // Defensive: `_` is the parent-link key, but the REPL also binds `_` in
-    // ROOT_SCOPE to the last expression result (a non-dict). If we follow
-    // a non-dict here, dict_get below would dereference it as a dict and
-    // crash. Treat non-dict `_` as "no parent" → name-not-found.
+    // Defensive: no identifier can bind "^", but a subscript can
+    // (`LOCALS()["^"] = 5`). Following a non-dict would make dict_get
+    // dereference it as a dict and crash: treat it as "no parent".
     ldy #H_TYPE
     lda (W1),y
     cmp #TYPE_DICT

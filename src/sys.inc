@@ -42,9 +42,10 @@
 // ch. 8). $02A7-$02FF is RAM no C64 ROM uses; it survives $01 banking.
 //
 // Repaint request flag: the kernel sets it when the desktop needs a repaint
-// it cannot do itself (focus change, task exit, panic, EDIT unlock); the WM
-// plugin's REFRESH clears it. Admiral code polls it with PEEK(679) — the
-// shell loop (examples/shell.admiral) does.
+// (focus change, task exit, panic, EDIT unlock); the WM plugin's REFRESH
+// clears it. The kernel runs that REFRESH itself from the keyboard wait
+// (wm_idle_paint, through KROOT_PAINTER); Admiral code may read it with
+// PEEK(679).
 .const WM_PENDING_ADDR = $02A7
 
 // Scratch block. WM ops never yield (statement-level preemption, no blocking
@@ -77,7 +78,7 @@
 
 // Kernel root slots: 8 handle words at KROOTS (fixed RAM, zeroed at boot)
 // that the GC marks on behalf of plugins — write the handle, 0 clears. Slots
-// 0-3 are read by kernel hooks (PLANS/multitasking.md 8.3); 4-7 are free
+// 0-4 are read by kernel hooks (PLANS/multitasking.md 8.3); 5-7 are free
 // for plugins. Plugins address them as KROOTS + 2*KROOT_*.
 .const KROOTS        = $02D0
 .const KROOT_MAP     = 0             // TYPE_STR, 1000 B: per-cell owner z-index
@@ -85,6 +86,9 @@
                                      //   SYS_WM_REACTIVATE; GC re-deref)
 .const KROOT_WINDOWS = 2             // TYPE_LIST, z-order (last = topmost)
 .const KROOT_ROOT    = 3             // TYPE_DICT, the fullscreen ROOT window
+.const KROOT_PAINTER = 4             // TYPE_CODE, the WM core that started the
+                                     //   desktop (set by SYS_WM_ON from LH); the
+                                     //   kernel calls it with argc 0 to repaint
 .const KROOT_COUNT   = 8
 .const KROOTS_END    = KROOTS + 2*KROOT_COUNT   // = $02E0
 

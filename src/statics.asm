@@ -507,9 +507,8 @@ STR_QUOTE_OBJ:
     .word 1
     .byte $27                       // "'"
 
-// Parent-link key used by scope-chain lookup. Function-call setup stores
-// `dict_set(new_scope, "_", old_scope)` so `scope_get` can walk outward
-// from the call's local scope to its caller's scope to global.
+// "_": the REPL's last-result name (repl_bind_print) and the object
+// prototype link (DICT(me), dict_get_proto).
 STR_UNDERSCORE:
     .word STR_UNDERSCORE_OBJ
     .word 3                  // O_HEADER + 1
@@ -519,6 +518,20 @@ STR_UNDERSCORE:
 STR_UNDERSCORE_OBJ:
     .word 1
     .byte $5F                 // "_"
+
+// Scope parent-link key "^" (PETSCII up-arrow): a function call's scope maps
+// it to ROOT_SCOPE and scope_get walks it. Not an identifier, so no program
+// name can bind, read or shadow it; distinct from "_" so the REPL's last
+// result never joins the scope chain.
+STR_PARENT:
+    .word STR_PARENT_OBJ
+    .word 3                  // O_HEADER + 1
+    .word 0
+    .byte TYPE_STR
+    .byte 0
+STR_PARENT_OBJ:
+    .word 1
+    .byte $5E                 // "^"
 
 // Receiver-binding key: `ME`. led_lparen's str-call binds `ME` to the
 // method's receiver dict when called via attribute access (`obj.method(...)`).

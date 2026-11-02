@@ -101,13 +101,14 @@ def test_bad_geometry_panics(hw, src):
 
 
 def test_core_selector_is_checked(hw):
-    # The native core refuses an unknown op, a missing selector and too few
-    # args for an op (so a stray `WM._C(...)` cannot read garbage handles).
+    # The native core refuses an unknown op and too few args for an op (so a
+    # stray `WM._C(...)` cannot read garbage handles). No args at all is the
+    # kernel's repaint call (wm_idle_paint) = REFRESH, harmless from user code.
     assert run_panics(hw, 'WM._C(9)') == ERR_TYPE
     assert run_panics(hw, 'WM._C("X")') == ERR_TYPE
     from conftest import ERR_ARITY
-    assert run_panics(hw, 'WM._C()') == ERR_ARITY
     assert run_panics(hw, 'WM._C(0, 1, 2)') == ERR_ARITY
+    assert run(hw, 'WM._C()') == hw.sym["NONE"]
 
 
 # --- output + write-through --------------------------------------------------
@@ -341,6 +342,53 @@ def test_focus_change_recolors(hw):
     run(h, 'WM.REFRESH()')
     assert col(h, 21, 4) == 0x01       # B now white (task focused)
     assert col(h, 3, 4) == 0x0D        # A now green
+
+
+SCREEN_ROW_ZP = 0x33
+
+
+def test_panic_reset_keeps_live_cursor_in_root(hw):
+    """Task 0 panicking while already in ROOT keeps its live cursor: ROOT's
+    saved R/C is only written when USE leaves it (here: row 0, the cursor at
+    the WM start), not by printing."""
+    h = hw
+    run(h, 'P = WM.WINDOW(X=20, Y=0, W=10, H=5)\nWM.USE(P=ROOT)')
+    h.mpu.memory[SCREEN_ROW_ZP] = 15     # task 0 printed its way down
+    h.call("wm_panic_reset")
+    assert h.mpu.memory[SCREEN_ROW_ZP] == 15
+    assert h.mpu.memory[h.sym["WM_REFRESH_PENDING"]] == 1
+
+
+def test_panic_reset_from_window_returns_to_root_cursor(hw):
+    """Task 0 panicking inside another window goes back to ROOT at the cursor
+    USE saved when it left ROOT."""
+    h = hw
+    run(h, 'P = WM.WINDOW(X=20, Y=0, W=10, H=5)\nWM.USE(P=ROOT)\n'
+           'POKE(51, 12)\nWM.USE(P=P)\nPOKE(51, 2)')  # USE saves ROOT's R = 12
+    h.call("wm_panic_reset")
+    assert h.mpu.memory[SCREEN_ROW_ZP] == 12
+
+
+def test_key_wait_repaints_pending_desktop(hw):
+    """A pending repaint runs from the keyboard wait (wm_idle_paint calls the
+    core registered by wm_on with argc 0): no WM.REFRESH() in user code."""
+    from test_parser import _stub_getin_queue
+    h = hw
+    _stub_getin_queue(h, b'\r')
+    run(h, 'P = WM.WINDOW(X=5, Y=3, W=10, H=5, T="T")\n'
+           'P["X"] = 20\nPOKE(679, 1)\nINPUT()')
+    assert h.mpu.memory[h.sym["WM_REFRESH_PENDING"]] == 0
+    assert scr(h, 20, 3) == 0x70       # frame corner repainted at the new X
+    assert scr(h, 5, 3) != 0x70        # ...and gone from the old one
+
+
+def test_key_wait_skips_repaint_without_wm(h):
+    """WM never started: the flag stays set, nothing is called."""
+    from test_parser import _stub_getin_queue, _eval_to_str
+    _stub_getin_queue(h, b'\r')
+    h.mpu.memory[h.sym["WM_REFRESH_PENDING"]] = 1
+    assert _eval_to_str(h, 'INPUT()') == b''
+    assert h.mpu.memory[h.sym["WM_REFRESH_PENDING"]] == 1
 
 
 def test_refresh_clears_pending_flag(hw):

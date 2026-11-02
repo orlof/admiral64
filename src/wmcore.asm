@@ -539,7 +539,8 @@ _wtr_done:
 
 // -----------------------------------------------------------------------------
 // wm_on — SYS_WM_ON: the plugin has filled root slots 0, 2 and 3 (MAP,
-// WINDOWS, ROOT; CURBUF may still be 0). Flip WM_FLAGS bit 0, derive wm_map_base, bind
+// WINDOWS, ROOT; CURBUF may still be 0). Flip WM_FLAGS bit 0, register the
+// calling core (LH) as the painter (KROOT_PAINTER), derive wm_map_base, bind
 // the global name ROOT in the root scope, and point every other active task
 // (fullscreen until now) at ROOT. Panics ERR_TYPE if a required slot is 0.
 // May GC (dict_set).
@@ -559,6 +560,10 @@ _won_next:
     lda WM_FLAGS
     ora #1
     sta WM_FLAGS
+    lda LH                           // the calling core paints from now on
+    sta KROOTS+2*KROOT_PAINTER
+    lda LH+1
+    sta KROOTS+2*KROOT_PAINTER+1
     jsr wm_gc_rederef
     // ROOT_SCOPE["ROOT"] = KROOTS[ROOT]
     lda ROOT_SCOPE
@@ -582,6 +587,50 @@ _won_next:
     jmp task_set_others_root_window  // (task.asm; rts from there)
 _won_bad:
     jmp panic_type
+
+// -----------------------------------------------------------------------------
+// wm_idle_paint — kbd_getchar's wait loop: when a repaint is pending and the
+// desktop is on and unlocked, call the painter core (KROOT_PAINTER) with
+// argc 0 = its REFRESH. The caller is parked in a blocking read, the point
+// where task_switch already lets other tasks allocate, so the GC the repaint
+// may run is safe here. Keeps RV and LH (a plugin may be waiting for a key).
+// Clobbers A, X, Y, W0-W3, B0-B7.
+// -----------------------------------------------------------------------------
+wm_idle_paint:
+    lda WM_REFRESH_PENDING
+    beq _wip_done
+    lda WM_FLAGS
+    and #3
+    cmp #1                           // on, not locked by EDIT
+    bne _wip_done
+    lda KROOTS+2*KROOT_PAINTER+1
+    beq _wip_done                    // no painter (a handle is never in page 0)
+    sta W0+1
+    lda KROOTS+2*KROOT_PAINTER
+    sta W0
+    ldx #3                           // HW stack: LH, RV ($0C-$0F, adjacent)
+!:  lda LH,x
+    pha
+    dex
+    bpl !-
+    lda W0                           // LH = the painter's handle
+    sta LH
+    lda W0+1
+    sta LH+1
+    jsr deref_W0_to_W2               // W2 = payload base (jsr SYS_LENTER)
+    lda #0
+    sta B6                           // argc 0 = kernel repaint
+    jsr _wip_go
+    ldx #0
+!:  pla
+    sta LH,x
+    inx
+    cpx #4
+    bne !-
+_wip_done:
+    rts
+_wip_go:
+    jmp (W2)
 
 // wm_focus_cur — SYS_WM_FOCUS_CUR: W0 = the focused task's current window
 // (live for the running task, block-saved for a suspended one; 0 = none).
@@ -614,8 +663,11 @@ wm_screen_unlock:
 
 // -----------------------------------------------------------------------------
 // wm_panic_reset — error_handler hook (task 0): clear the screen lock and make
-// ROOT the output target, cursor where ROOT left it, so the panic message is
-// visible; request a repaint. No-op while WM is off.
+// ROOT the output target so the panic message is visible; request a repaint.
+// Already in ROOT: the live cursor stays (ROOT's saved R/C is only written
+// when USE leaves it, and may be another task's cursor from the WM start).
+// Coming from another window: the cursor goes where USE left ROOT's.
+// No-op while WM is off.
 // -----------------------------------------------------------------------------
 wm_panic_reset:
     lda WM_FLAGS
@@ -623,6 +675,15 @@ wm_panic_reset:
     sta WM_FLAGS
     lsr
     bcc _wpr_done
+    lda #1
+    sta WM_REFRESH_PENDING
+    lda wm_cur_h
+    cmp KROOTS+2*KROOT_ROOT
+    bne _wpr_switch
+    lda wm_cur_h+1
+    cmp KROOTS+2*KROOT_ROOT+1
+    beq wm_panic_reset_task          // in ROOT: reattach + clamp the live cursor
+_wpr_switch:
     jsr _wm_root_to_cur
     jsr wm_reactivate
     jsr _wm_cur_to_w0
@@ -632,8 +693,6 @@ wm_panic_reset:
     ldx #WMK_C
     jsr wm_dget_byte_x
     sta SCREEN_COL
-    lda #1
-    sta WM_REFRESH_PENDING
 _wpr_done:
     rts
 

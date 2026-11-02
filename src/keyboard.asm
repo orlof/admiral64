@@ -28,8 +28,9 @@ kbd_getchar:
                                      // shell restart (if any) succeeded
     preamble_args(0, 0)
 kbd_getchar_spin:
-    // (A focus change leaves WM_REFRESH_PENDING set; the WM plugin's REFRESH,
-    // polled by the shell loop, repaints — the kernel has no painter.)
+    // A pending desktop repaint (focus change, a task's window closed, EDIT
+    // left) runs here, in whichever task is waiting for a key.
+    jsr wm_idle_paint
     // Only the focused task reads the keyboard; others yield and wait.
     lda ts_cur
     cmp TASK_FOCUS
