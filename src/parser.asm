@@ -215,19 +215,21 @@ ctrl_unwrap_rv:
 // -----------------------------------------------------------------------------
 parser_stmt:
     // Run/Stop polled at every statement boundary by reading STOP_REQUESTED,
-    // which the IRQ handler updates each ~16 ms by directly polling CIA1
-    // PRB row 7 bit 7. Bit 7 set in STOP_REQUESTED → user is holding RUN/
-    // STOP → ERR_BREAK lands in the panic chain and the REPL recovers via
-    // the existing snapshot. Long inner loops in builtins won't break here
-    // — they don't re-enter parser_stmt — but tight user-level loops do
-    // every iteration.
+    // which the IRQ handler sets (bit 7) when it sees the key go down on
+    // its ~16 ms CIA1 poll of PRB row 7 bit 7, and clears when it goes up.
+    // Bit 7 set → the focused task breaks: ERR_BREAK lands in the panic
+    // chain (panic_break consumes the request, so one press breaks one
+    // task) and the REPL recovers via the existing snapshot. A background
+    // task ignores the request (task_break_if_focused). Long inner loops in
+    // builtins won't break here — they don't re-enter parser_stmt — but
+    // tight user-level loops do every iteration.
     //
     // The "bit 7 set = break" encoding is deliberate: py65 has RAM default
     // $00 at STOP_REQUESTED so tests never see a false break despite never
     // running our IRQ.
     bit STOP_REQUESTED
     bpl !nostop+
-    jmp panic_break
+    jsr task_break_if_focused
 !nostop:
     // Preemption: the IRQ sets TASK_SWITCH_PENDING; switch here, at a
     // statement boundary, where live state is on FS/RS (GC-safe) and the

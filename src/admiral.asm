@@ -177,6 +177,9 @@ boot:
 // read, leaving A untouched and threading control through to the tail.
 // -----------------------------------------------------------------------------
 panic_break:
+    lda #0
+    sta STOP_REQUESTED  // consumed: one press breaks one task, not the next
+                        // task to reach a statement boundary while held
     lda #ERR_BREAK
     .byte $2C
 panic_stack:
@@ -322,6 +325,7 @@ _eh_wm_done:
 
     // Hex of ERROR_CODE — single byte, two nibbles.
     lda ERROR_CODE
+    sta _eh_last                      // kept for the result-channel send below
     pha
     lsr
     lsr
@@ -346,9 +350,35 @@ _eh_wm_done:
     // bound SHELL restarts it in its own window; otherwise the task ends.
     jsr repl_try_shell
 
-    lda ts_cur
+    ldx ts_cur
     beq _eh_repl
+    // A spawned task dies: deliver -code (a negative INT, so it cannot be
+    // mistaken for a body value) to its result channel, so RECV(T) joins
+    // instead of blocking forever. Still on this task's stacks, RS unwound
+    // to [body, scope], so the V4' calls are safe. Skipped on OOM: the
+    // handle allocation would only panic again.
+    lda _eh_last
+    cmp #ERR_OOM
+    beq _eh_texit
+    lda t_res_lo,x
+    sta W0
+    lda t_res_hi,x
+    sta W0+1
+    rs_push(W0)
+    lda #0
+    sec
+    sbc _eh_last                      // W2:W3 = -code (sign-extended)
+    sta W2
+    lda #$FF
+    sta W2+1
+    sta W3
+    sta W3+1
+    jsr alloc_inline_int
+    rs_push(RV)
+    jsr list_append
+_eh_texit:
     jmp task_exit
+_eh_last: .byte 0                     // ERROR_CODE as it was before the clear
 _eh_repl:
     jmp repl_loop
 
@@ -491,16 +521,23 @@ irq_handler:
     // and KERNAL's $91 pipeline doesn't reliably reflect bare STOP holds in
     // our context). Row 7 / col 7 of the keyboard matrix is RUN/STOP: with
     // PRA = $7F (only row 7 driven low), PRB bit 7 is the STOP key — 0 if
-    // pressed. We latch the inverted bit at STOP_REQUESTED so parser_stmt
-    // can poll cheaply (a single ZP read) without re-entering CIA1 / KERNAL
-    // at every statement boundary.
+    // pressed. Edge-latched: a press writes $80 to STOP_REQUESTED, a
+    // release writes $00, a held key leaves it alone — so once the focused
+    // task's panic_break has consumed the request, holding the key a little
+    // longer does not break the task that inherits the focus (or a
+    // restarted SHELL) too. parser_stmt polls the byte cheaply (a single ZP
+    // read) without re-entering CIA1 / KERNAL at every statement boundary.
     lda #$7F
     sta $DC00                         // PRA = select row 7
     lda $DC01                         // PRB pin state
     eor #$FF                          // invert: pressed-bit becomes 1
     tax                               // X = pressed bits (bit7=STOP, bit5=C=)
     and #$80                          // keep only bit 7 → $80 if pressed
-    sta STOP_REQUESTED
+    cmp STOP_LAST
+    beq _irq_stop_same                // same level as last tick: no change
+    sta STOP_LAST
+    sta STOP_REQUESTED                // press: request a break; release: withdraw
+_irq_stop_same:
 
     // CTRL+C= chord cycles keyboard focus between the window desktop's
     // tasks; CTRL+SHIFT+C= cycles the desktops (wmcore.asm desk_next). CTRL

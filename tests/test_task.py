@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import pytest
 
+from conftest import RV
 from test_parser import _eval, _eval_str
 from test_wm import run as wrun
 
@@ -862,3 +863,168 @@ def test_waiting_task_channel_is_a_gc_root(h):
            'SEND(E["Q"], 1)\n'
            'RECV(E["D"])')
     assert _eval(h, src, max_steps=10_000_000) == 2
+
+
+# --- RUN/STOP goes to the focused task -----------------------------------------
+# STOP_REQUESTED ($4B) is what the IRQ latches on a RUN/STOP press; the tests
+# set it by hand (no IRQ runs in py65). POKE(75, 128) does the same from
+# inside a program, at a chosen point.
+
+STOP_REQUESTED_ZP = 0x4B
+
+
+def test_runstop_breaks_only_the_focused_task(hd):
+    """Two tasks running, the spawned one focused (CTRL+C=): RUN/STOP must
+    end THAT task. Before, the latch was global and the first task to reach
+    a statement boundary died — main, here. The press is consumed by the
+    break, so main (which inherits the focus) runs on."""
+    src = ('SPAWN("WHILE 1:\\n  YIELD()")\n'
+           'YIELD()\n'
+           'CURSOR(0, 18)\nPRINT "M"')
+    hd.mpu.memory[STOP_REQUESTED_ZP] = 0x80
+    hd.mpu.memory[hd.sym["TASK_FOCUS"]] = 1
+    _run_through_panics(hd, src)
+    assert hd.mpu.memory[hd.sym["t_state"] + 1] == 0   # the focused task broke
+    assert scr(hd, 0, 18) == 0x0D                      # 'M': main ran on
+    assert hd.mpu.memory[STOP_REQUESTED_ZP] == 0       # one press, one break
+    assert hd.mpu.memory[hd.sym["TASK_FOCUS"]] == 0    # focus passed to main
+
+
+def test_runstop_spares_a_background_task(h):
+    """Focus on main: a RUN/STOP that lands while the background task runs
+    leaves it alone (it finishes its body) and breaks main at its next
+    statement instead."""
+    from test_str import place_str
+    from conftest import ERROR_CODE_ZP
+    src = ('SPAWN("POKE(75, 128)\\nCURSOR(0, 19)\\nPRINT \\"T\\"")\n'
+           'YIELD()\n'
+           'CURSOR(0, 18)\nPRINT "M"')
+    handle = place_str(h, h.scratch, list(src.encode("ascii")))
+    h.rs_push(handle)
+    h.call("parser_eval", max_steps=10_000_000, expect_panic=True)
+    assert h.mpu.memory[ERROR_CODE_ZP] == 0x08         # ERR_BREAK, in main
+    assert h.mpu.memory[h.sym["ts_cur"]] == 0
+    assert scr(h, 0, 19) == 0x14                       # 'T': the task finished
+    assert scr(h, 0, 18) == 0x00                       # main broke before 'M'
+    assert h.mpu.memory[STOP_REQUESTED_ZP] == 0        # consumed
+
+
+def test_runstop_does_not_wake_an_unfocused_sleeper(h):
+    """SLEEP's wait loop checks RUN/STOP too: an unfocused sleeping task
+    keeps sleeping; the focused main breaks."""
+    from test_str import place_str
+    from conftest import ERROR_CODE_ZP
+    src = ('SPAWN("SLEEP(1000)\\nCURSOR(0, 19)\\nPRINT \\"T\\"")\n'
+           'YIELD()\n'
+           'POKE(75, 128)\n'
+           'YIELD()\n'
+           'CURSOR(0, 18)\nPRINT "M"')
+    handle = place_str(h, h.scratch, list(src.encode("ascii")))
+    h.rs_push(handle)
+    h.call("parser_eval", max_steps=10_000_000, expect_panic=True)
+    assert h.mpu.memory[ERROR_CODE_ZP] == 0x08
+    assert h.mpu.memory[h.sym["ts_cur"]] == 0
+    assert h.mpu.memory[h.sym["t_state"] + 1] == 1     # still sleeping
+    assert scr(h, 0, 19) == 0x00                       # never printed 'T'
+
+
+def test_runstop_breaks_a_focused_sleeper(hd):
+    """The focused task's SLEEP is cut short by RUN/STOP (the wait would
+    otherwise run its full course); main is not broken afterwards."""
+    src = ('SPAWN("SLEEP(1000)\\nCURSOR(0, 19)\\nPRINT \\"T\\"")\n'
+           'YIELD()\n'
+           'POKE(75, 128)\n'
+           'YIELD()\n'
+           'CURSOR(0, 18)\nPRINT "M"')
+    hd.mpu.memory[hd.sym["TASK_FOCUS"]] = 1
+    _run_through_panics(hd, src)
+    assert hd.mpu.memory[hd.sym["t_state"] + 1] == 0   # the sleeper broke
+    assert scr(hd, 0, 19) == 0x00
+    assert scr(hd, 0, 18) == 0x0D                      # 'M': main ran on
+
+
+# --- scheduler: a RECV-blocked task must not end the runnable scan -----------
+# _ts_runnable used to clobber Y, ts_pick_next's loop counter (O_LEN = 0 →
+# Y = 1), so the scan gave up right after the first RECV-blocked slot and
+# returned the current task: a runnable task behind the blocked one in slot
+# order never ran.
+
+def test_fed_worker_wakes_behind_a_blocked_task(h):
+    """Slot 1 waits on an empty channel, slot 2 on Q. After main feeds Q and
+    yields, slot 2 must run (it never woke before the fix)."""
+    src = ('Q = []\n'
+           'SPAWN("RECV([])")\n'
+           'SPAWN("RECV(Q)\\nCURSOR(0, 19)\\nPRINT \\"T\\"", <"Q": Q>)\n'
+           'YIELD()\n'
+           'SEND(Q, 1)\n'
+           'YIELD()\n'
+           'CURSOR(0, 18)\nPRINT "M"')
+    run(h, src)
+    assert scr(h, 0, 19) == 0x14                       # 'T': the fed worker ran
+    assert scr(h, 0, 18) == 0x0D                       # 'M': main continued
+    assert h.mpu.memory[h.sym["t_state"] + 2] == 0     # ...and the worker is gone
+
+
+def test_task_exit_next_to_a_blocked_task_returns_to_main(h):
+    """Slot 1 exits while slot 2 is RECV-blocked: task_exit's ts_pick_next
+    must get past the blocked slot to task 0 (it used to return the dying
+    task itself and hang the machine)."""
+    src = ('Q = []\n'
+           'SPAWN("RECV(Q)\\nCURSOR(0, 19)\\nPRINT \\"T\\"", <"Q": Q>)\n'
+           'SPAWN("RECV([])")\n'
+           'YIELD()\n'
+           'SEND(Q, 1)\n'
+           'YIELD()\n'
+           'CURSOR(0, 18)\nPRINT "M"')
+    run(h, src)
+    assert scr(h, 0, 19) == 0x14
+    assert scr(h, 0, 18) == 0x0D
+    assert list(h.mpu.memory[h.sym["t_state"]:h.sym["t_state"] + 4]) == [1, 0, 1, 0]
+
+
+# --- a dying task sends -ERROR_CODE to its result channel -------------------
+# error_handler (admiral.asm) appends the negated error code to the channel
+# SPAWN returned, so RECV(T) joins a crashed task too (it used to block
+# forever: nothing was ever sent).
+
+def _rv_int(h):
+    from test_parser import _read_int
+    return _read_int(h, h.read_word(RV))
+
+
+def test_crashed_task_sends_negated_error_code(hd):
+    src = ('T = SPAWN("X = 1 / 0")\n'
+           'RECV(T)')
+    _run_through_panics(hd, src)
+    assert _rv_int(hd) == -0x02                        # -ERR_DIV_ZERO
+    assert hd.mpu.memory[hd.sym["t_state"] + 1] == 0   # the task is gone
+
+
+def test_crashed_task_error_code_is_the_panic_code(hd):
+    src = ('T = SPAWN("X = LEN(5)")\n'
+           'RECV(T)')
+    _run_through_panics(hd, src)
+    assert _rv_int(hd) == -0x05                        # -ERR_TYPE
+
+
+def test_crashed_task_does_not_disturb_a_normal_result(hd):
+    """Two tasks: one crashes, one returns 7. Each channel carries its own
+    task's value only."""
+    src = ('A = SPAWN("X = 1 / 0")\n'
+           'B = SPAWN("RETURN 7")\n'
+           'RECV(B) * 100 + RECV(A)')
+    _run_through_panics(hd, src)
+    assert _rv_int(hd) == 700 - 2
+
+
+def test_crashed_task_with_shell_restarts_and_sends_nothing(hd):
+    """A task that bound SHELL restarts it on a panic instead of dying, so
+    its channel stays empty (the restart is the recovery, not the exit)."""
+    body = 'SHELL = "' + _q('CURSOR(0, 19)\nPRINT "S"\nRECV([])') + '"\nX = 1 / 0'
+    src = ('T = SPAWN("' + _q(body) + '")\n'
+           'YIELD()\n'
+           'LEN(T)')
+    _run_through_panics(hd, src)
+    assert _rv_int(hd) == 0
+    assert scr(hd, 0, 19) == 0x13                      # 'S': the shell ran
+    assert hd.mpu.memory[hd.sym["t_state"] + 1] == 1   # still alive in its shell

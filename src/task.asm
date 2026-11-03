@@ -47,6 +47,7 @@
 ts_cur:      .byte 0
 ts_target:   .byte 0
 ts_sp_tmp:   .byte 0
+ts_y_tmp:    .byte 0                 // _ts_runnable: caller's Y (ts_pick_next's loop counter)
 _bsp_slot:   .byte 0
 _tgma_i:     .byte 0
 _tex_dying:  .byte 0
@@ -213,6 +214,9 @@ TASK_TICKS:          .byte 0
 // via the IRQ. CBM_LAST latches the chord level for edge detection.
 TASK_FOCUS: .byte 0
 CBM_LAST:   .byte 0
+// RUN/STOP level seen by the previous IRQ tick (edge detection: a press
+// requests one break, STOP_REQUESTED; a release withdraws the request).
+STOP_LAST:  .byte 0
 // Desktops (wmcore.asm): DESK_VIS = the task whose fullscreen desktop shows,
 // $FF = the window desktop. DESK0_FOCUS = the focus to give back when the
 // window desktop returns. DESK_REDRAW = the shown fullscreen desktop must
@@ -233,6 +237,8 @@ task_init:
     sta TASK_SWITCH_PENDING
     sta TASK_FOCUS
     sta CBM_LAST
+    sta STOP_LAST
+    sta STOP_REQUESTED
     sta DESK_REDRAW
     sta WM_REFRESH_PENDING
     sta wm_cur_h                     // fullscreen (fixed RAM: not in the PRG image)
@@ -270,6 +276,23 @@ _ti_clear:
 // stamps it into a new window as its owner, "O"). Leaf.
 sys_task_cur:
     lda ts_cur
+    rts
+
+// -----------------------------------------------------------------------------
+// task_break_if_focused — the caller saw STOP_REQUESTED's bit 7 (RUN/STOP
+// pressed): break (ERR_BREAK) only if the running task has the keyboard
+// focus. The request is global, so without this whichever task reached a
+// statement boundary first died, regardless of the window selected with
+// CTRL+C=. A background task runs on and the request stays pending until
+// the focused task's next statement (or a release withdraws it). Returns
+// with A clobbered, X/Y kept when the task is not focused. Leaf.
+// -----------------------------------------------------------------------------
+task_break_if_focused:
+    lda ts_cur
+    cmp TASK_FOCUS
+    bne !+
+    jmp panic_break
+!:
     rts
 
 // -----------------------------------------------------------------------------
@@ -327,8 +350,19 @@ _tpn_next:
 _tpn_done:
     rts
 
-// _ts_runnable — A != 0 if task X may run (see ts_pick_next). Preserves X.
+// _ts_runnable — A != 0 (Z clear) if task X may run (see ts_pick_next).
+// Preserves X and Y: Y is ts_pick_next's loop counter, and clobbering it
+// (O_LEN = 0 → Y = 1) made the scan stop at the first RECV-blocked task, so
+// a runnable task behind it in slot order never ran — a fed worker never
+// woke, and a task exiting with a blocked neighbour hung in task_exit.
+// A pending RUN/STOP wakes the focused task whatever it waits on (SLEEP,
+// RECV): its wait loop then sees the request and takes the break.
 _ts_runnable:
+    bit STOP_REQUESTED
+    bpl !+
+    cpx TASK_FOCUS
+    beq _tsr_rts
+!:
     lda t_wake_lo,x
     ora t_wake_hi,x
     bne _tsr_no                      // sleeping
@@ -338,6 +372,7 @@ _ts_runnable:
     beq _tsr_rts                     // not waiting → runnable
     lda t_wait_hi,x
     sta $4F
+    sty ts_y_tmp
     ldy #H_PTR
     lda ($4E),y
     sta $4C
@@ -348,6 +383,8 @@ _ts_runnable:
     lda ($4C),y
     iny
     ora ($4C),y                      // A = O_LEN lo|hi: non-empty → runnable
+    ldy ts_y_tmp
+    cmp #0                           // Z from A again (ldy took it from Y)
     rts
 _tsr_no:
     lda #0
@@ -621,8 +658,8 @@ task_bootstrap:
     jsr parser_exec                  // RV = body value (RETURN ends it)
     // Deliver it to the result channel SPAWN handed the parent: RECV(T)
     // is the join. Still on this task's stacks, so both are GC-rooted via
-    // RS during the append. A task that panics exits via error_handler
-    // and sends nothing.
+    // RS during the append. A task that panics exits via error_handler,
+    // which sends -ERROR_CODE instead (admiral.asm).
     ldx ts_cur
     lda t_res_lo,x
     sta W0
@@ -1131,15 +1168,15 @@ _brecv_loop:
     ora (W2),y
     bne _brecv_pop
     bit STOP_REQUESTED
-    bmi _brecv_break
+    bpl !+
+    jsr task_break_if_focused        // X kept
+!:
     lda W0
     sta t_wait_lo,x
     lda W0+1
     sta t_wait_hi,x
     jsr task_switch
     jmp _brecv_loop
-_brecv_break:
-    jmp panic_break
 _brecv_pop:
     rs_push(W0)
     jsr _fs_push_zero
@@ -1180,6 +1217,9 @@ _bsl_loop:
     beq _bsl_done
     bit STOP_REQUESTED
     bpl _bsl_loop
+    lda ts_cur
+    cmp TASK_FOCUS
+    bne _bsl_loop                    // not focused: the break is not ours
     lda #0
     sta t_wake_lo,x
     sta t_wake_hi,x

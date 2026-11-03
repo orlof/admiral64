@@ -49,7 +49,7 @@ Scopes are isolated, so values are passed explicitly — except for the system d
  - `SPAWN(F, ENV)` — the dict `ENV` becomes the task's global scope as is. The parent keeps its reference, so everything in it is shared with the task.
  - `SEND(Q, X)` — appends `X` to the list `Q`.
  - `RECV(Q)` — removes and returns the first element of `Q`, blocking (without consuming time slices) while it is empty. RUN/STOP breaks a wait that nobody will ever satisfy.
- - `SPAWN()` returns a result channel: the value of the task's last statement, or of its `RETURN`, is sent there when the body ends, so `RECV(T)` joins the task. A task that dies with an error sends nothing.
+ - `SPAWN()` returns a result channel: the value of the task's last statement, or of its `RETURN`, is sent there when the body ends, so `RECV(T)` joins the task. A task that dies with an error sends the negated error code instead (`-2` for a division by zero), so a join never hangs.
  - `SLEEP(N)` — blocks for `N` jiffies (1/60 s) without consuming time slices.
  - `YIELD()` — gives the rest of the current slice away.
 
@@ -68,7 +68,7 @@ The window manager is a disk library, not part of the kernel: `IMPORT "WM"`. The
  - `P = WM.WINDOW(X=5, Y=3, W=20, H=8, T="LOG")` — opens a bordered window (outer rect in screen cells, title `T`) and makes it the current output target; omit `T` for a borderless one. The first window starts the desktop: the screen as it was becomes the fullscreen window `ROOT`.
  - `WM.USE(P=P)` — route `PRINT` and the prompt into `P`; `WM.CUR()` is the current window. Each task has its own current window, and a new task starts in `ROOT`.
  - `WM.AT(P=P, X=0, Y=0)` moves `P`'s cursor (the live cursor only when `P` is your own current window: another task's cursor lives in that task, and `P.R`/`P.C` are read when it next `USE`s `P`); `WM.ATTR(P=P, X=0, Y=0, W=10, F=1)` reverses ten cells of row 0 (`F=2` clears); `WM.CLOSE(P=P)`; `WM.TOP(P=P)` puts `P` on top.
- - `WM.REFRESH()` repaints everything (a window is a dict with `X Y W H T BUF R C O`, so you may edit it and refresh; `O` is the task that opened it, and a task's windows close with it). The focused task's window is white, the rest green; CTRL+C= cycles the keyboard focus and raises the focused task's window. Only the focused task reads keys: `INPUT`, `GETC()` and `EDIT` wait, `KEY()` returns `NONE`.
+ - `WM.REFRESH()` repaints everything (a window is a dict with `X Y W H T BUF R C O`, so you may edit it and refresh; `O` is the task that opened it, and a task's windows close with it). The focused task's window is white, the rest green; CTRL+C= cycles the keyboard focus and raises the focused task's window. Only the focused task reads keys: `INPUT`, `GETC()` and `EDIT` wait, `KEY()` returns `NONE`. RUN/STOP breaks the focused task only (one press, one task); a background task runs on until you give it the focus.
  - After a focus change, a task's exit or leaving `EDIT` the desktop repaints itself as soon as some task runs a statement or waits for a key (`PEEK(679)` is non-zero while a repaint is pending).
  - **Desktops.** The windows form one desktop; each `EDIT` session gets a fullscreen desktop of its own. CTRL+SHIFT+C= (press C= last) cycles the desktops: the EDIT sessions in task order, then the window desktop (only when some task there can take the keyboard). Other tasks keep running while you edit; their window output waits in the window buffers and appears when the window desktop comes back. Without the window manager `EDIT` stays modal: everything else waits until you leave it.
 
