@@ -126,7 +126,8 @@ discard the result — see how the wrappers in `examples/hires.admiral` end with
    collector, and compaction moves heap payloads — the one you are editing,
    and **your own code's**. Nothing is pinned. Two consequences:
    - Slots marked `GATE` in `src/sys.inc` (`SYS_STR_ALLOC`,
-     `SYS_ARRAY_REPEAT`, `SYS_HEAP_REALLOC`, `SYS_SCREEN_LOCK/UNLOCK`, the
+     `SYS_ARRAY_REPEAT`, `SYS_HEAP_REALLOC`, `SYS_SCREEN_LOCK/UNLOCK`,
+     `SYS_KBD_GETCHAR` (other tasks run, and may collect, while it waits), the
      `SYS_DICT_*`/`SYS_LIST_*`/`SYS_ALLOC*` services, `SYS_WM_ON`) may
      allocate and must be
      called with `scall(SYS_X)` (= `jsr SYS_GATE ; .word SYS_X`), never a
@@ -299,7 +300,7 @@ M.TEXT(COL=5, ROW=3, S="HI", INK=2, BG=0)  -- ink/bg 0..3; 3-MC-px-wide glyphs
 Everything above describes `CODE()`-framed blobs you write by hand. Larger
 extensions are assembled from source with KickAssembler and shipped as
 **plugin images** by `tools/build_plugin.py` (`SORT = LOAD("SORT")`,
-`EDIT = LOAD("EDIT")`). They use the exact same frame and dispatch path,
+`IMPORT "EDIT"` to share one copy between tasks). They use the exact same frame and dispatch path,
 and the same rule: the payload is **position-independent and read-only**.
 No fixups, no relocation, no self-modification — one copy may be executing
 in several tasks at once.
@@ -383,7 +384,7 @@ with argc 0 (`B6 = 0`).
 2. Call the kernel **only** through the `SYS_*` jump-table slots and read
    kernel statics only through the `SYSD_*` directory and the fixed RAM
    constants (`src/sys.inc`, table at `$0810-$08DF` — fixed, append-only;
-   60 of 64 slots in use).
+   61 of 64 slots in use).
 3. Never `jsr`/`jmp`/`lda`/`sta` an internal label directly; no
    `#<label`/`#>label`; no variables or SMC inside the payload; `scall` for
    `GATE` slots. `tools/build_plugin.py` assembles at three bases and fails

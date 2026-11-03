@@ -208,9 +208,13 @@ _ow_geom_ok:
     lcall(_read_args)
 _ow_started:
     // Titled windows clear their interior; borderless inherit the screen.
+    // (Not while the window desktop is hidden: the screen is EDIT's.)
     ldx #0
     lda P_TITLE
     ora P_TITLE+1
+    bne !+
+    lda WM_FLAGS
+    and #4
     bne !+
     inx
 !:
@@ -706,6 +710,12 @@ _atr_rowmul:
     dex
     bne _atr_rowmul
 _atr_rowed:
+    lda WM_FLAGS
+    and #4                            // window desktop hidden: buffer only
+    beq !+
+    lda #$FF
+    sta P_Z                           // (no cell has that owner)
+!:
     lda WMS_IY
     clc
     adc P_Y
@@ -778,8 +788,16 @@ _rf_off:
 
 // _refresh — Phase A: MAP ← z-order (ROOT = 0 everywhere, then rect-fill
 // windows 1..n-1 with their index). Phase B: blit every window bottom-up
-// (owned cells only). Phase C: colour pass. Clears WM_PENDING_ADDR.
+// (owned cells only). Phase C: colour pass. Clears WM_PENDING_ADDR. While
+// the window desktop is hidden (WM_FLAGS bit 2) it only leaves the request.
 _refresh:
+    lda WM_FLAGS
+    and #4                            // window desktop hidden (EDIT shows)?
+    beq !+
+    lda #1                            // then later: its return repaints
+    sta WM_PENDING_ADDR
+    rts
+!:
     lcall(_map_zero)
     lda #1
     sta P_Z

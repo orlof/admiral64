@@ -72,6 +72,9 @@ t_wake_lo:   .fill MAX_TASKS, 0
 t_wake_hi:   .fill MAX_TASKS, 0
 t_res_lo:    .fill MAX_TASKS, 0
 t_res_hi:    .fill MAX_TASKS, 0
+// Fullscreen desktop (EDIT): 2 = the task holds one (WM_FLAGS bit 1 while it
+// runs, set at switch-in), 0 = none. See wmcore.asm "desktops".
+t_desk:      .fill MAX_TASKS, 0
 // Free runtime task blocks (LIFO; link = first word of the block). 0 = none.
 tb_free:     .word 0
 // FS floor of the RUNNING task (t_blk + TB_STACKS): preamble's overflow
@@ -210,6 +213,13 @@ TASK_TICKS:          .byte 0
 // via the IRQ. CBM_LAST latches the chord level for edge detection.
 TASK_FOCUS: .byte 0
 CBM_LAST:   .byte 0
+// Desktops (wmcore.asm): DESK_VIS = the task whose fullscreen desktop shows,
+// $FF = the window desktop. DESK0_FOCUS = the focus to give back when the
+// window desktop returns. DESK_REDRAW = the shown fullscreen desktop must
+// repaint itself (kbd_getchar hands its owner a 0 "key").
+DESK_VIS:    .byte $FF
+DESK0_FOCUS: .byte 0
+DESK_REDRAW: .byte 0
 // WM_REFRESH_PENDING ($02A7, sys.inc WM_PENDING_ADDR): focus changed / window
 // gone -> the WM plugin's REFRESH repaints. Defined in wmcore.asm.
 
@@ -222,6 +232,7 @@ task_init:
     sta TASK_SWITCH_PENDING
     sta TASK_FOCUS
     sta CBM_LAST
+    sta DESK_REDRAW
     sta WM_REFRESH_PENDING
     sta wm_cur_h                     // fullscreen (fixed RAM: not in the PRG image)
     sta wm_cur_h+1
@@ -230,6 +241,8 @@ task_init:
     sta KROOTS,x                     // root slots empty (fixed RAM too)
     dex
     bpl !-
+    lda #$FF
+    sta DESK_VIS                     // the window desktop is showing
     lda #TASK_SLICE_TICKS
     sta TASK_TICKS
     ldx #MAX_TASKS-1
@@ -238,6 +251,7 @@ task_init:
     sta tb_free+1
 _ti_clear:
     sta t_state,x
+    sta t_desk,x
     sta t_shell_retry,x
     sta t_wait_lo,x
     sta t_wait_hi,x
@@ -252,7 +266,10 @@ _ti_clear:
     rts
 
 // -----------------------------------------------------------------------------
-// task_focus_next — advance keyboard focus to the next active task (wraps).
+// task_focus_next — advance keyboard focus to the next active task (wraps)
+// that is not on a fullscreen desktop of its own; the current one only if
+// there is no other; $FF (nobody) if there is none at all — say the REPL is
+// in EDIT and its desktop is hidden. Works from TASK_FOCUS = $FF too.
 // Byte-only, IRQ-safe. Leaf.
 // -----------------------------------------------------------------------------
 task_focus_next:
@@ -265,10 +282,13 @@ _tfn_loop:
     ldx #0
 !:
     lda t_state,x
-    bne _tfn_done
+    beq _tfn_next
+    lda t_desk,x                     // on its own fullscreen desktop
+    beq _tfn_done
+_tfn_next:
     dey
     bne _tfn_loop
-    ldx TASK_FOCUS                   // no other active task
+    ldx #$FF                         // none: nobody reads keys
 _tfn_done:
     stx TASK_FOCUS
     rts
@@ -494,6 +514,16 @@ _tltz_lsc:
     iny
     lda ($4C),y
     sta wm_cur_h+1
+    // WM_FLAGS bit 1 = this task owns the shown-or-hidden fullscreen desktop
+    // (raw screen writes). Bit 2 is the IRQ's, hence the sei.
+    ldx ts_target
+    php
+    sei
+    lda WM_FLAGS
+    and #$FF-2
+    ora t_desk,x
+    sta WM_FLAGS
+    plp
     jmp wm_reactivate                // (rts from there)
 
 // -----------------------------------------------------------------------------
@@ -596,6 +626,7 @@ task_bootstrap:
 // the dying scope, so nothing else could ever close it.
 // -----------------------------------------------------------------------------
 task_exit:
+    jsr desk_release                 // drop its fullscreen desktop (if any)
     jsr wm_task_release              // close the task's window (if any)
     ldx ts_cur
     stx _tex_dying
@@ -603,11 +634,11 @@ task_exit:
     sta t_state,x
     jsr ts_pick_next                 // X = another active task (task 0 at worst)
     stx ts_target
-    // If the dying task held focus, hand it to the surviving target.
+    // If the dying task held focus, pass it on (window desktop tasks only).
     lda ts_cur
     cmp TASK_FOCUS
     bne !+
-    stx TASK_FOCUS
+    jsr task_focus_next
 !:
     jsr ts_load_target_zp
     ldx ts_target

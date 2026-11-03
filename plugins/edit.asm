@@ -173,17 +173,13 @@ _bedit_loop:
     jsr SYS_SCREEN_SHOW_CURSOR
 
 _bedit_poll:
-    // KERNAL is normally banked OUT ($01 = MEM_NORMAL = $34). Flip it back
-    // in for the GETIN call only, then bank back out so the rest of the
-    // editor body runs in the steady-state config.
-    inc $01                            // $34 → $36 (KERNAL+I/O in)
-    inc $01
-    jsr KERNAL_GETIN
+    // The kernel's key wait: other tasks run (and may GC — hence scall)
+    // while we wait, and only the focused task gets keys. A 0 "key" means
+    // our desktop is back on screen after CTRL+SHIFT+C=: repaint it all.
+    scall(SYS_KBD_GETCHAR)
     pha
-    dec $01
-    dec $01
+    lcall(edit_rebase)                 // others may have run the GC
     pla
-    beq _bedit_poll
 
     // Hide the cursor before any redraw — key handlers that mutate the
     // buffer call edit_draw_line / edit_draw_screen, which overwrite cells
@@ -193,6 +189,10 @@ _bedit_poll:
     pha
     jsr SYS_SCREEN_HIDE_CURSOR
     pla
+    bne _bedit_dispatch
+    lda #$02                           // full-screen dirty
+    sts(edit_dirty)
+    ljmp(_bedit_after_key)
 
 _bedit_dispatch:
     cmp #$85                           // F1 → save & exit
@@ -503,6 +503,45 @@ edit_init:
 
 
 // -----------------------------------------------------------------------------
+// edit_rebase — the buffer payload may have moved (realloc, or another task's
+// GC while we waited for a key): shift the seven pointer words (buf_start ..
+// view_start) by delta = current payload base - buf_start. No-op without a
+// buffer handle (unit tests driving a hand-set buffer).
+//   out: W2 = current payload base.   clobbers: A, Y, W0, W1.
+// -----------------------------------------------------------------------------
+edit_rebase:
+    ldws(edit_buf_handle, W0)
+    lda W0
+    ora W0+1
+    bne !+
+    rts
+!:
+    jsr SYS_DEREF_W0_TO_W2           // W2 = current payload base
+    sec
+    ldy #edit_buf_start
+    lda W2
+    sbc (SB),y
+    sta W1
+    iny
+    lda W2+1
+    sbc (SB),y
+    sta W1+1                         // W1 = delta
+    ldy #edit_buf_start
+_eg_rebase:
+    clc
+    lda (SB),y
+    adc W1
+    sta (SB),y
+    iny
+    lda (SB),y
+    adc W1+1
+    sta (SB),y
+    iny
+    cpy #edit_buf_start + 14
+    bne _eg_rebase
+    rts
+
+// -----------------------------------------------------------------------------
 // edit_grow — extend the buffer by EDIT_BUF_GROW_BY bytes via SYS_HEAP_REALLOC.
 //
 // The kernel grows the buffer in place when it is the topmost heap block (the
@@ -545,33 +584,7 @@ _eg_have_handle:
     bne _eg_grown
     rts
 _eg_grown:
-
-    // ---- Rebase the seven pointer words (buf_start .. view_start) by
-    // delta = current payload base - buf_start (0 when grown in place). ----
-    ldws(edit_buf_handle, W0)
-    jsr SYS_DEREF_W0_TO_W2           // W2 = current payload base
-    sec
-    ldy #edit_buf_start
-    lda W2
-    sbc (SB),y
-    sta W1
-    iny
-    lda W2+1
-    sbc (SB),y
-    sta W1+1                         // W1 = delta
-    ldy #edit_buf_start
-_eg_rebase:
-    clc
-    lda (SB),y
-    adc W1
-    sta (SB),y
-    iny
-    lda (SB),y
-    adc W1+1
-    sta (SB),y
-    iny
-    cpy #edit_buf_start + 14
-    bne _eg_rebase
+    lcall(edit_rebase)               // W2 = current payload base
 
     // ---- O_LEN (capacity, as alloc wrote it) += GROW_BY. The header sits
     // O_HEADER bytes below the payload base. ----

@@ -290,7 +290,7 @@ _eh_unwound:
     sta PAUSE_BLOCKED
     sta NMI_PAUSED
 
-    // WM recovery: drop a stale EDIT screen lock and route the error output
+    // WM recovery: drop the task's EDIT desktop and route the error output
     // to ROOT — a panic mid-program may have left an arbitrary window (or
     // the locked fullscreen) as the target. The sub-calls are V4' and the
     // stacks were just reset, so calling them here is safe. A spawned task
@@ -502,21 +502,27 @@ irq_handler:
     and #$80                          // keep only bit 7 → $80 if pressed
     sta STOP_REQUESTED
 
-    // CTRL+C= chord cycles keyboard focus between tasks. Both keys sit in
-    // matrix row 7 (bit 2 = CTRL, bit 5 = C=), so the read above covers it,
-    // and two modifiers alone produce no PETSCII — nothing lands in the key
-    // buffer. (A bare C= tap was the hotkey before; every C=+key graphics
-    // combination then switched tasks.) Edge-detected (rising) and gated on
-    // the screen lock being clear (so EDIT, which is modal, isn't disturbed).
+    // CTRL+C= chord cycles keyboard focus between the window desktop's
+    // tasks; CTRL+SHIFT+C= cycles the desktops (wmcore.asm desk_next). CTRL
+    // and C= sit in matrix row 7 (bit 2 = CTRL, bit 5 = C=), so the read
+    // above covers them; SHIFT comes from the KERNAL's SHFLAG ($028D bit 0)
+    // of the previous scan (press C= last). Modifiers alone produce no
+    // PETSCII — nothing lands in the key buffer. Edge-detected (rising).
+    // While a fullscreen desktop (EDIT) shows there is no window to cycle.
     txa
     and #$24
     cmp #$24                          // both down?
     bne _irq_cbm_up
     lda CBM_LAST
     bne _irq_cbm_done                 // still held → no repeat
-    lda WM_FLAGS
-    and #$02                          // screen locked (EDIT)?
-    bne _irq_cbm_held                 // locked → don't switch, but latch
+    lda $028D
+    lsr                               // SHIFT → C
+    bcc _irq_cbm_win
+    jsr desk_next
+    jmp _irq_cbm_held
+_irq_cbm_win:
+    lda DESK_VIS
+    bpl _irq_cbm_held                 // fullscreen desktop showing
     jsr task_focus_next
     lda #1
     sta WM_REFRESH_PENDING            // repaint focus colors at a safe point

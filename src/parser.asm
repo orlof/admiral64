@@ -239,6 +239,13 @@ parser_stmt:
     sta TASK_SWITCH_PENDING
     jsr task_switch
 !nopre:
+    // A pending desktop repaint runs here too, not only in a key wait: a
+    // task that never reads the keyboard (a counter loop) would otherwise
+    // leave the window desktop unpainted after a focus or desktop change.
+    lda WM_REFRESH_PENDING
+    beq !nopaint+
+    jsr wm_stmt_paint
+!nopaint:
     ldx LEX_TOKEN_KIND
     lda std_hi,x
     pha

@@ -130,8 +130,8 @@
 .const SYS_PANIC_ARITY          = SYS_TAB + 3*29
 .const SYS_POSTAMBLE_POP_RV     = SYS_TAB + 3*30
 .const SYS_RS_PUSH_CONST_AX     = SYS_TAB + 3*31  // A/X = lo/hi of handle addr
-.const SYS_SCREEN_LOCK          = SYS_TAB + 3*32  // GATE: wm.asm: EDIT fullscreen on
-.const SYS_SCREEN_UNLOCK        = SYS_TAB + 3*33  // GATE: ... off + desktop repaint
+.const SYS_SCREEN_LOCK          = SYS_TAB + 3*32  // GATE: wmcore.asm: open + show the task's fullscreen desktop
+.const SYS_SCREEN_UNLOCK        = SYS_TAB + 3*33  // GATE: ... drop it (window desktop back + repaint)
 // PIC plugin runtime (plugin_rt.asm, see PLANS/pic-libraries.md).
 // "base" below = (LH)->H_PTR + O_HEADER, re-derived on every use.
 .const SYS_LENTER               = SYS_TAB + 3*34  // payload+0 signature; W0 := entry
@@ -165,5 +165,7 @@
 .const SYS_WM_BLIT_INTERIOR     = SYS_TAB + 3*57  // W0 = window, A = z: buffer → owned cells
 .const SYS_WM_FOCUS_CUR         = SYS_TAB + 3*58  // W0 = focused task's current window (0 = none)
 .const SYS_FS_PUSH_AX           = SYS_TAB + 3*59  // push word A (lo) X (hi) on FS
-                                                  // slots 60-63 reserved
+.const SYS_KBD_GETCHAR          = SYS_TAB + 3*60  // GATE: → A = key (yields: others run/GC);
+                                                  //  0 = "your fullscreen desktop is back"
+                                                  // slots 61-63 reserved
 .const SYS_TAB_END              = SYS_TAB + 3*64  // = $08E0 (kernel code start)

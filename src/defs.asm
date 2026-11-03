@@ -151,7 +151,8 @@
 // saved/restored around FP calls).
 .const WM_SCR_PTR = $4C   // word: screen row base for write-through
 .const WM_MAP_PTR = $4E   // word: MAP row base for write-through
-.const WM_FLAGS   = $50   // byte: bit0 = WM on, bit1 = screen lock (EDIT)
+.const WM_FLAGS   = $50   // byte: bit0 = WM on, bit1 = running task owns a fullscreen
+                          // desktop (EDIT; set at switch-in), bit2 = window desktop hidden
 
 // PIC trampoline scratch (plugin_rt.asm): transient target pointer and the
 // current payload base (re-derived from LH on every trampoline). Not

@@ -27,7 +27,7 @@ Admiral64 is a self-hosted environment that boots from a `.PRG` on disk and give
 
  - an interactive REPL with line editing and auto-printing of expressions (BASIC-style `PRINT X,` suppresses the newline),
  - a Python-inspired language with dynamic typing, first-class strings-as-functions, exceptions, and `me`-bound methods inside dicts,
- - a gap-buffer text editor (`EDIT = LOAD("EDIT")`, then `EDIT(s)`) for writing programs without leaving Admiral,
+ - a gap-buffer text editor (`IMPORT "EDIT"`, then `EDIT(s)` from any task) for writing programs without leaving Admiral,
  - a 1541 floppy filesystem with object-graph `save()` / `load()`,
  - 32-bit signed integers (two's-complement, wraparound on overflow), 48-bit floats, lists, tuples, dicts, booleans, and `None`,
  - a mark-and-sweep garbage collector for the dynamic heap,
@@ -69,7 +69,8 @@ The window manager is a disk library, not part of the kernel: `IMPORT "WM"`. The
  - `WM.USE(P=P)` — route `PRINT` and the prompt into `P`; `WM.CUR()` is the current window. Each task has its own current window, and a new task starts in `ROOT`.
  - `WM.AT(P=P, X=0, Y=0)` moves `P`'s cursor; `WM.ATTR(P=P, X=0, Y=0, W=10, F=1)` reverses ten cells of row 0 (`F=2` clears); `WM.CLOSE(P=P)`.
  - `WM.REFRESH()` repaints everything (a window is a dict with `X Y W H T BUF R C`, so you may edit it and refresh). The focused task's window is white, the rest green; CTRL+C= cycles the keyboard focus.
- - After a focus change, a task's exit or leaving `EDIT` the desktop repaints itself as soon as some task waits for a key (`PEEK(679)` is 1 while a repaint is pending).
+ - After a focus change, a task's exit or leaving `EDIT` the desktop repaints itself as soon as some task runs a statement or waits for a key (`PEEK(679)` is 1 while a repaint is pending).
+ - **Desktops.** The windows form one desktop; each `EDIT` session gets a fullscreen desktop of its own. CTRL+SHIFT+C= (press C= last) cycles the desktops: the EDIT sessions in task order, then the window desktop (only when some task there can take the keyboard). Other tasks keep running while you edit; their window output waits in the window buffers and appears when the window desktop comes back. Without the window manager `EDIT` stays modal: everything else waits until you leave it.
 
 `UI = LOAD("UI")` adds menus and dialogs on top: `UI.POPUP(T="FILE", I=["LOAD","SAVE"], X=2, Y=2, W=12)`, `UI.ALERT(...)`, `UI.ASK(...)`; `SPAWN(LOAD("SHWIN"))` opens a second shell in a window.
 

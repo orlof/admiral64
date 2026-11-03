@@ -30,6 +30,23 @@ wm_y0:     .byte 0             // window origin on screen (rows)
 wm_idx:    .byte 0             // z-index in WINDOWS (write-through compare)
 
 // -----------------------------------------------------------------------------
+// screen_color_fill — colour RAM ($D800-$DBE7) := COLOR_FG. Leaf.
+//   clobbers: A, X.
+screen_color_fill:
+    inc $01                          // $34 → $35 (I/O in)
+    ldx #0
+    lda #COLOR_FG
+!loop:
+    sta COLOR_BASE,x
+    sta COLOR_BASE + $100,x
+    sta COLOR_BASE + $200,x
+    sta COLOR_BASE + $300,x
+    inx
+    bne !loop-
+    dec $01
+    rts
+
+// -----------------------------------------------------------------------------
 // screen_init — clear screen to space + COLOR_FG, set border/bg, reset cursor,
 // and reset the output target to the boot pseudo-window (whole screen).
 // Leaf helper: no preamble, no alloc.
@@ -49,19 +66,12 @@ screen_init:
     // boots into.
     lda #$15
     sta VIC_MEMPTR
-
-    // Fill color RAM ($D800-$DBE7, 1000 bytes) with COLOR_FG.
-    ldx #0
-    lda #COLOR_FG
-!loop:
-    sta COLOR_BASE,x
-    sta COLOR_BASE + $100,x
-    sta COLOR_BASE + $200,x
-    sta COLOR_BASE + $300,x
-    inx
-    bne !loop-
-
     dec $01                          // $35 → $34 (I/O out)
+    // KERNAL MODE: SHIFT+C= must not flip the charset (CTRL+SHIFT+C=, the
+    // desktop switch, passes through SHIFT+C= when CTRL is let go first).
+    lda #$80
+    sta $0291
+    jsr screen_color_fill
 
     // Boot output target = the whole screen, WM off.
     lda #<SCREEN_BASE
@@ -88,9 +98,10 @@ screen_init:
 // -----------------------------------------------------------------------------
 screen_clear:
     lda WM_FLAGS
-    cmp #%00000001
+    and #3
+    cmp #1                           // WM on, not a fullscreen desktop?
     beq _scl_windowed
-    // WM off or locked: the old fast fullscreen clear.
+    // WM off or EDIT's fullscreen desktop: the old fast fullscreen clear.
     ldx #0
     lda #$20
 !loop:
@@ -151,7 +162,7 @@ screen_hide_cursor:
 // -----------------------------------------------------------------------------
 // screen_put_char — write one PETSCII char to the current target at the
 // cursor, advance cursor, scroll the target if we fall off its bottom.
-// NOTE: not screen-lock aware — the lock's only holder (EDIT) renders rows
+// NOTE: not fullscreen-desktop aware — the only holder (EDIT) renders rows
 // itself via scr_row_offset_to_w2_a and never calls put_char.
 //   in:  A = PETSCII byte
 //   clobbers: A, X, Y. (W2 + WM ptrs clobbered; W3/GC_DEST too on scroll.)
@@ -201,8 +212,9 @@ scr_done:
 // -----------------------------------------------------------------------------
 // _scr_write_cell — store A into the current target at (W2),y and, when the
 // WM is live and the target window owns the screen cell (MAP row base in
-// WM_MAP_PTR matches wm_idx and the screen lock is off), mirror it to the
-// screen row base in WM_SCR_PTR.
+// WM_MAP_PTR matches wm_idx, the window desktop is shown and the task has no
+// fullscreen desktop: WM_FLAGS = 1), mirror it to the screen row base in
+// WM_SCR_PTR.
 //   in:  A = screen code, Y = column, W2/WM_SCR_PTR/WM_MAP_PTR = row bases
 //        (set by scr_row_offset_to_w2 for SCREEN_ROW).
 //   out: A, Y preserved. X preserved.
@@ -211,10 +223,8 @@ _scr_write_cell:
     sta (W2),y
     pha
     lda WM_FLAGS
-    lsr                              // bit0 (WM on) → C, bit1 (lock) → bit0
-    bcc _swc_done                    // WM off → done
-    lsr                              // lock → C
-    bcs _swc_done                    // locked → buffer only
+    cmp #1                           // WM on, window desktop shown, no EDIT?
+    bne _swc_done                    // else the store above was all
     lda (WM_MAP_PTR),y
     cmp wm_idx
     bne _swc_done                    // cell owned by a window above us
@@ -242,9 +252,10 @@ scr_row_offset_to_w2:
 scr_row_offset_to_w2_a:
     tax
     lda WM_FLAGS
-    cmp #%00000001                   // on without lock?
+    and #3
+    cmp #1                           // WM on, not a fullscreen desktop?
     beq _sro_wm                      // → generic window path
-    // WM off, or screen lock held (EDIT owns the whole screen): fullscreen.
+    // WM off, or the task's fullscreen desktop (EDIT): the screen itself.
     // Boot: target IS the screen; table lookup, no mirror pointers needed.
     lda screen_row_lo,x
     sta W2
@@ -314,7 +325,7 @@ wm_map_base: .word 0
 // scr40_row_to_w2_a — the old fullscreen row-base helper: W2 = $0400 + A*40,
 // unconditionally, regardless of the current window target. Used by WSET /
 // WGET and by the EDIT plugin (SYS_SCR_ROW_W2_A), which are whole-screen
-// operations by contract (EDIT runs under the screen lock in the WM phase).
+// operations by contract (EDIT runs on its own fullscreen desktop).
 //   clobbers: A, X. W2 written.
 // -----------------------------------------------------------------------------
 scr40_row_to_w2_a:
@@ -416,8 +427,8 @@ _sscr_clr_done:
     // above only covered the cleared row). wm_blit_window lives in wm.asm;
     // a flag test avoids the call entirely at boot.
     lda WM_FLAGS
-    lsr
-    bcc _sscr_done
+    cmp #1                           // window desktop shown (no EDIT)?
+    bne _sscr_done
     jmp wm_blit_window
 _sscr_done:
     rts

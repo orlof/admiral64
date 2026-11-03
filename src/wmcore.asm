@@ -597,8 +597,7 @@ wm_idle_paint:
     lda WM_REFRESH_PENDING
     beq _wip_done
     lda WM_FLAGS
-    and #3
-    cmp #1                           // on, not locked by EDIT
+    cmp #1                           // on, window desktop shown, not in EDIT
     bne _wip_done
     lda KROOTS+2*KROOT_PAINTER+1
     beq _wip_done                    // no painter (a handle is never in page 0)
@@ -629,37 +628,151 @@ _wip_done:
 _wip_go:
     jmp (W2)
 
+// wm_stmt_paint — parser_stmt's statement-boundary repaint. Same safe point
+// as the preemptive task switch there (live state on FS/RS, allocator idle);
+// the V4' frame keeps the statement's W0-W3/B0-B7.
+wm_stmt_paint:
+    preamble_args(0, 0)
+    jsr wm_idle_paint
+    jmp postamble
+
 // wm_focus_cur — SYS_WM_FOCUS_CUR: W0 = the focused task's current window
-// (live for the running task, block-saved for a suspended one; 0 = none).
+// (live for the running task, block-saved for a suspended one; 0 = none,
+// also while no task has the focus).
 wm_focus_cur:
     ldx TASK_FOCUS
+    bmi !+                           // $FF: nobody has the focus
     jmp task_get_wmcur
+!:
+    lda #0
+    sta W0
+    sta W0+1
+    rts
 
 // -----------------------------------------------------------------------------
-// wm_screen_lock / wm_screen_unlock — the EDIT plugin's whole-screen mode
-// (SYS_SCREEN_LOCK / SYS_SCREEN_UNLOCK slots). While locked, write-through
-// and windowed row math are suppressed (screen.asm treats the target as the
-// raw screen). Unlock requests a desktop repaint (the plugin's REFRESH).
+// Desktops. The window desktop (WINDOWS, ROOT and every task without a
+// fullscreen desktop) is one; each task inside EDIT holds a fullscreen one
+// (t_desk = 2). DESK_VIS says which is shown ($FF = the window desktop).
+// WM_FLAGS bit 1 = the RUNNING task owns a fullscreen desktop: screen.asm
+// writes straight to $0400 (set at switch-in from t_desk). Bit 2 = the window
+// desktop is hidden: window output stays in the buffers (no write-through,
+// no scroll blit, no repaint) until it shows again. CTRL+SHIFT+C= cycles the
+// desktops (desk_next, IRQ); a fullscreen desktop that comes back gets a
+// 0 "key" from kbd_getchar and repaints itself. Without the WM there is no
+// window desktop to go back to, and kbd_getchar does not yield while a
+// fullscreen desktop is held: EDIT is modal, as it always was.
 // -----------------------------------------------------------------------------
+
+// wm_screen_lock — SYS_SCREEN_LOCK: the running task opens its fullscreen
+// desktop, which shows at once with the keyboard focus.
 wm_screen_lock:
+    ldx ts_cur
+    lda #2
+    sta t_desk,x
+    php
+    sei
+    lda #0                           // the owner draws its first screen itself
+    jsr _desk_show
     lda WM_FLAGS
-    ora #2
+    ora #2                           // raw screen writes for this task
+    sta WM_FLAGS
+    plp
+    jmp screen_color_fill
+
+// _desk_show — show task X's fullscreen desktop, focus on it; A = DESK_REDRAW.
+// Leaf, IRQ-safe (called with interrupts off or from the IRQ).
+_desk_show:
+    sta DESK_REDRAW
+    lda DESK_VIS
+    bpl !+                           // leaving a fullscreen desktop
+    lda TASK_FOCUS
+    sta DESK0_FOCUS                  // leaving the window desktop: remember
+!:
+    stx DESK_VIS
+    stx TASK_FOCUS
+    lda WM_FLAGS
+    ora #4                           // window desktop hidden
     sta WM_FLAGS
     rts
 
+// wm_screen_unlock — SYS_SCREEN_UNLOCK / desk_release: the running task
+// drops its fullscreen desktop (no-op without one; task exit and the panic
+// resets call it too). If it was showing, the window desktop comes back with
+// the focus on this task, and a repaint is requested.
 wm_screen_unlock:
+desk_release:
+    ldx ts_cur
+    lda t_desk,x
+    beq _dr_done
+    lda #0
+    sta t_desk,x
+    php
+    sei
     lda WM_FLAGS
     and #$FF-2
+    cpx DESK_VIS
+    bne _dr_store                    // hidden: nothing on screen changes
+    and #$FF-4
+    ldy #$FF
+    sty DESK_VIS
+    stx TASK_FOCUS
+    ldy #1
+    sty WM_REFRESH_PENDING
+_dr_store:
     sta WM_FLAGS
-    lsr                              // bit0 → C: WM live?
-    bcc !+
-    lda #1
-    sta WM_REFRESH_PENDING
-!:
+    plp
+_dr_done:
     rts
 
+// desk_next — CTRL+SHIFT+C= (IRQ): show the next desktop: the fullscreen
+// desktops in task order, then the window desktop — only while the WM is on
+// and some task there can take the focus (the one that had it, else the
+// next). Leaf; clobbers A, X, Y.
+desk_next:
+    lda TASK_FOCUS
+    pha
+    ldx DESK0_FOCUS
+    dex
+    stx TASK_FOCUS
+    jsr task_focus_next              // the window desktop's focus-to-be
+    lda WM_FLAGS
+    lsr
+    lda TASK_FOCUS
+    bcs !+
+    lda #$FF                         // WM off: no window desktop
+!:
+    sta DESK_F0
+    pla
+    sta TASK_FOCUS
+    ldx DESK_VIS
+    ldy #MAX_TASKS+1
+_dn_loop:
+    dey
+    beq _dn_done                     // no other desktop
+    inx
+    cpx #MAX_TASKS
+    bcs _dn_desk0
+    lda t_desk,x
+    beq _dn_loop
+    lda #1                           // the owner repaints on its next key wait
+    jmp _desk_show
+_dn_desk0:
+    ldx #$FF
+    lda DESK_F0
+    bmi _dn_loop                     // not available: wrap to the fullscreen ones
+    sta TASK_FOCUS
+    stx DESK_VIS
+    lda WM_FLAGS
+    and #$FF-4
+    sta WM_FLAGS
+    lda #1
+    sta WM_REFRESH_PENDING
+_dn_done:
+    rts
+DESK_F0: .byte 0
+
 // -----------------------------------------------------------------------------
-// wm_panic_reset — error_handler hook (task 0): clear the screen lock and make
+// wm_panic_reset — error_handler hook (task 0): drop the task's EDIT desktop and make
 // ROOT the output target so the panic message is visible; request a repaint.
 // Already in ROOT: the live cursor stays (ROOT's saved R/C is only written
 // when USE leaves it, and may be another task's cursor from the WM start).
@@ -667,9 +780,8 @@ wm_screen_unlock:
 // No-op while WM is off.
 // -----------------------------------------------------------------------------
 wm_panic_reset:
+    jsr desk_release                 // drop a stale EDIT desktop
     lda WM_FLAGS
-    and #$FF-2                       // drop a stale EDIT lock
-    sta WM_FLAGS
     lsr
     bcc _wpr_done
     lda #1
@@ -695,14 +807,13 @@ _wpr_done:
 
 // -----------------------------------------------------------------------------
 // wm_panic_reset_task — error_handler hook for a spawned task: drop a stale
-// screen lock, reattach to the task's current window (ROOT if it vanished)
+// EDIT desktop, reattach to the task's current window (ROOT if it vanished)
 // and clamp the cursor into it — a panic mid-USE can leave the old window's
 // cursor against the new window's geometry.
 // -----------------------------------------------------------------------------
 wm_panic_reset_task:
+    jsr desk_release
     lda WM_FLAGS
-    and #$FF-2
-    sta WM_FLAGS
     lsr
     bcc _wprt_done
     jsr wm_reactivate

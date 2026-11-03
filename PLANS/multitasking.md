@@ -942,3 +942,25 @@ Toteutus ja poikkeamat suunnitelmasta:
 e45553e (vaihe 2), b06a8d1 (vaihe 3), 8458920 (vaihe 4) ja vaihe 5.
 PRG 31 322 t, yläraja $8259; `MEM()` bootissa text 28 504 / GFX 19 296;
 task-lohkot $DA0 / $9A0.
+
+### Desktopit (2026-11-02)
+
+EDIT ei enää ole kaiken pysäyttävä modaali WM:n kanssa. Ikkunat ovat yksi
+desktop; jokainen EDIT-sessio saa oman koko ruudun desktopin
+(`SYS_SCREEN_LOCK` = avaa + näytä, `UNLOCK` = pudota; `t_desk`,
+`DESK_VIS`, `DESK0_FOCUS`, `DESK_REDRAW` taskissa). CTRL+SHIFT+C= kiertää
+desktopit (`desk_next` IRQ:sta, SHIFT kernalin SHFLAGista $028D),
+CTRL+C= kiertää vain ikkunadesktopin taskeja. `WM_FLAGS` bit 1 = ajossa
+olevalla taskilla on oma desktop (raakakirjoitus ruutuun, asetetaan
+switch-inissä `t_desk`istä), bit 2 = ikkunadesktop piilossa
+(write-through, scroll-blit, `_refresh`, ATTR-peili ja inherit pois;
+`_refresh` jättää vain pyynnön). EDIT odottaa näppäintä
+`SYS_KBD_GETCHAR`illa (slotti 60, GATE), joten muut taskit ajavat ja
+voivat GC:tä: EDIT rebaseaa puskuriosoittimensa jokaisen näppäimen
+jälkeen (`edit_rebase`). Palaava koko ruudun desktop saa
+`kbd_getchar`ilta 0-"näppäimen" ja piirtää itsensä. Ilman WM:ää
+`kbd_getchar` ei yieldaa desktopin haltijalle: EDIT pysyy modaalina,
+kuten ennen. Ikkunadesktop on kierrossa vain, jos jokin sen taski voi
+ottaa fokuksen; muuten fokus on $FF (ei kenellekään). Kernalin MODE
+($0291) = $80 bootissa: SHIFT+C= ei vaihda merkistöä. Kernel +251 t
+(31 576 → 31 827); `tests/test_desktop.py` 19 testiä.
