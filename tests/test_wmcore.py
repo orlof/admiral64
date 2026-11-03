@@ -61,6 +61,19 @@ def test_kroots_mark_grays_slots_and_current_window(h):
     assert h.mpu.memory[b + H_FLAGS] & FLAG_MARKED
 
 
+def test_reactivate_keeps_rv_and_w_file(hw):
+    # The task switch calls wm_reactivate right after restoring the target's
+    # ZP file: RV and W0-W3 must come out as they went in, although the
+    # windowed path runs dict_get (which returns through RV).
+    run(hw, 'P = WM.WINDOW(X=2, Y=2, W=10, H=5, T="A")')
+    RV_ZP = 0x0E
+    for i in range(10):
+        hw.mpu.memory[RV_ZP + i] = 0xA0 + i            # RV, W0..W3
+    hw.call("wm_reactivate")
+    assert [hw.mpu.memory[RV_ZP + i] for i in range(10)] == [0xA0 + i for i in range(10)]
+    assert hw.read_word(hw.sym["wm_buf"]) != 0x0400    # ...and it did reattach
+
+
 def test_rederef_refreshes_raw_pointers_from_slots(h):
     m = h.alloc_str(40)
     buf = h.alloc_str(40)

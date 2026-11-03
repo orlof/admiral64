@@ -3,7 +3,7 @@
 //
 // Emitted at $0810, right after the BASIC stub, BEFORE all kernel code, so
 // its addresses never move when the kernel is reassembled. Append-only;
-// 64 slots ($0820-$08DF), 61 in use — slots 61-63 are reserved.
+// 64 slots ($0820-$08DF), 62 in use — slots 62-63 are reserved.
 // -----------------------------------------------------------------------------
 #importonce
 #import "defs.asm"
@@ -82,7 +82,8 @@ jmp wm_blit_interior                // 57 SYS_WM_BLIT_INTERIOR
 jmp wm_focus_cur                    // 58 SYS_WM_FOCUS_CUR
 jmp _fs_push_ax                     // 59 SYS_FS_PUSH_AX
 jmp kbd_getchar                     // 60 SYS_KBD_GETCHAR
-.for (var i=61; i<64; i++) {
+jmp sys_task_cur                    // 61 SYS_TASK_CUR
+.for (var i=62; i<64; i++) {
 jmp sys_unimpl                      // reserved
 }
 

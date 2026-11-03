@@ -220,8 +220,9 @@ CBM_LAST:   .byte 0
 DESK_VIS:    .byte $FF
 DESK0_FOCUS: .byte 0
 DESK_REDRAW: .byte 0
-// WM_REFRESH_PENDING ($02A7, sys.inc WM_PENDING_ADDR): focus changed / window
-// gone -> the WM plugin's REFRESH repaints. Defined in wmcore.asm.
+// WM_REFRESH_PENDING ($02A7, sys.inc WM_PENDING_ADDR): 1 = window gone, 2 =
+// focus changed (the plugin raises the focused window) -> the WM plugin's
+// REFRESH repaints. Defined in wmcore.asm.
 
 // -----------------------------------------------------------------------------
 // task_init — boot: task 0 = the running REPL; others free.
@@ -263,6 +264,12 @@ _ti_clear:
     bpl _ti_clear
     lda #1
     sta t_state+0
+    rts
+
+// sys_task_cur — SYS_TASK_CUR: A = the running task's index (the WM plugin
+// stamps it into a new window as its owner, "O"). Leaf.
+sys_task_cur:
+    lda ts_cur
     rts
 
 // -----------------------------------------------------------------------------
@@ -438,6 +445,13 @@ _tscz_lsc:
     rts
 
 ts_load_target_zp:
+    // The incoming task starts a full slice: a yield (GETIN poll, RECV,
+    // SLEEP) hands over the rest of the outgoing one, not its leftovers.
+    // (task_switch and task_exit both come through here.)
+    lda #TASK_SLICE_TICKS
+    sta TASK_TICKS
+    lda #0
+    sta TASK_SWITCH_PENDING
     ldx ts_target
     lda #<TB_ZPSAVE
     ldy #>TB_ZPSAVE
@@ -639,6 +653,8 @@ task_exit:
     cmp TASK_FOCUS
     bne !+
     jsr task_focus_next
+    lda #2                           // focus changed: raise its window too
+    sta WM_REFRESH_PENDING
 !:
     jsr ts_load_target_zp
     ldx ts_target
@@ -729,6 +745,21 @@ _tgma_walk:
     lda t_res_hi,x
     sta W1+1
     jsr _tgma_gray_w1
+    // A suspended task's current window (block TB_WMCUR): it may be the
+    // only reference left once another task CLOSEd the window. The running
+    // task's live wm_cur_h is kroots_mark's; its block copy is stale.
+    cpx ts_cur
+    beq _tgma_next
+    lda #<TB_WMCUR
+    ldy #>TB_WMCUR
+    jsr _tb_ptr
+    ldy #0
+    lda ($4C),y
+    sta W1
+    iny
+    lda ($4C),y
+    sta W1+1
+    jsr _tgma_gray_w1                // 0 = fullscreen: nothing to gray
 _tgma_next:
     inc _tgma_i
     lda _tgma_i

@@ -57,6 +57,11 @@ def test_window_returns_dict_with_fields(hw):
         == 5 + 3 + 10 + 5
 
 
+def test_window_records_its_owner_task(hw):
+    # "O" = the task that opened it; the kernel closes a dying task's windows.
+    assert eval_int(hw, 'P = WM.WINDOW(X=5, Y=3, W=10, H=5, T="T")\nP.O') == 0
+
+
 def test_window_binds_root(hw):
     assert eval_int(hw, 'P = WM.WINDOW(X=0, Y=0, W=10, H=3)\nROOT.W') == 40
 
@@ -302,6 +307,67 @@ def test_root_inherits_live_cursor(hw):
                                           # screen_init -> raw RAM default)
 
 
+# --- z-order: TOP and the focus raise ----------------------------------------
+
+# P (2,2 10x5) under Q (5,4 10x5): (5,4) is Q's top-left corner while Q is on
+# top, P's interior (space) once P is raised.
+OVERLAP = ('P = WM.WINDOW(X=2, Y=2, W=10, H=5, T="A")\n'
+           'Q = WM.WINDOW(X=5, Y=4, W=10, H=5, T="B")\n')
+
+
+def test_raise_moves_window_to_top(hw):
+    run(hw, OVERLAP + 'WM.TOP(P=P)')
+    assert scr(hw, 5, 4) == 0x20                   # P's interior over Q's corner
+    assert scr(hw, 2, 2) == 0x70                   # P's own corner
+
+
+def test_raise_of_the_top_window_is_a_noop(hw):
+    run(hw, OVERLAP + 'WM.TOP(P=Q)')
+    assert scr(hw, 5, 4) == 0x70
+
+
+def test_output_into_a_covered_window_stays_in_its_buffer(hw):
+    # Q's cursor cell (6,5) lies inside P's interior.
+    run(hw, OVERLAP + 'WM.TOP(P=P)\nWM.USE(P=Q)\nPRINT "Z"')
+    assert scr(hw, 6, 5) == 0x20
+
+
+def test_raise_reveals_covered_output(hw):
+    run(hw, OVERLAP + 'WM.TOP(P=P)\nWM.USE(P=Q)\nPRINT "Z"\nWM.TOP(P=Q)')
+    assert scr(hw, 6, 5) == 0x1A
+
+
+def test_raise_of_a_non_window_panics(hw):
+    assert run_panics(hw, OVERLAP + 'WM.TOP(P=1)') == ERR_TYPE
+
+
+# A task's window Q covers main's P; main (task 0) has the focus.
+TASK_Q = ('P = WM.WINDOW(X=2, Y=2, W=10, H=5, T="A")\n'
+          'SPAWN("Q = WM.WINDOW(X=5, Y=4, W=10, H=5, T=\\"B\\")\\nYIELD()", <"WM": WM>)\n'
+          'YIELD()')
+
+
+def test_focus_change_raises_focused_window(hw):
+    # Request value 2 (the kernel's "focus changed") makes the painter raise
+    # the focused task's current window before painting.
+    run(hw, TASK_Q, max_steps=40_000_000)
+    assert scr(hw, 5, 4) == 0x70                   # Q on top
+    pend = hw.sym["WM_REFRESH_PENDING"]
+    hw.mpu.memory[pend] = 2
+    hw.call("wm_idle_paint", max_steps=5_000_000)  # the kernel's own repaint call
+    assert scr(hw, 5, 4) == 0x20                   # P raised
+    assert hw.mpu.memory[pend] == 0
+
+
+def test_plain_repaint_keeps_z_order(hw):
+    run(hw, TASK_Q, max_steps=40_000_000)
+    pend = hw.sym["WM_REFRESH_PENDING"]
+    hw.mpu.memory[pend] = 1
+    hw.call("wm_idle_paint", max_steps=5_000_000)
+    assert scr(hw, 5, 4) == 0x70                   # Q still on top
+    assert hw.mpu.memory[pend] == 0
+
+
 # --- focus colours -----------------------------------------------------------
 
 def test_focused_window_cells_are_white(hw):
@@ -382,13 +448,14 @@ def test_key_wait_repaints_pending_desktop(hw):
     assert scr(h, 5, 3) != 0x70        # ...and gone from the old one
 
 
-def test_key_wait_skips_repaint_without_wm(h):
-    """WM never started: the flag stays set, nothing is called."""
+def test_key_wait_drops_request_without_wm(h):
+    """WM never started: nothing is called and the request is dropped — left
+    standing, every parser_stmt would call wm_stmt_paint from then on."""
     from test_parser import _stub_getin_queue, _eval_to_str
     _stub_getin_queue(h, b'\r')
     h.mpu.memory[h.sym["WM_REFRESH_PENDING"]] = 1
     assert _eval_to_str(h, 'INPUT()') == b''
-    assert h.mpu.memory[h.sym["WM_REFRESH_PENDING"]] == 1
+    assert h.mpu.memory[h.sym["WM_REFRESH_PENDING"]] == 0
 
 
 def test_refresh_clears_pending_flag(hw):

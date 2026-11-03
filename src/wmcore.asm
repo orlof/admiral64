@@ -14,7 +14,8 @@
 //
 // Model (unchanged): WINDOWS (TYPE_LIST, root slot 2) is the z-order, last =
 // topmost. A window is a TYPE_DICT {"X","Y","W","H" outer rect, "T" title
-// (bordered only), "BUF" interior cell buffer, "R","C" cursor}. MAP (TYPE_STR,
+// (bordered only), "BUF" interior cell buffer, "R","C" cursor, "O" the
+// task index that opened it — its windows close with it}. MAP (TYPE_STR,
 // 1000 B, root slot 0) holds per screen cell the z-index of the owning
 // window. ROOT (root slot 3) is the fullscreen borderless window index 0.
 //
@@ -150,11 +151,22 @@ WM_STR_ROOT_OBJ:
     .word 4
     .text "ROOT"
 
+WM_STR_O:
+    .word WM_STR_O_OBJ
+    .word 3
+    .word 0
+    .byte TYPE_STR
+    .byte 0
+WM_STR_O_OBJ:
+    .word 1
+    .text "O"
+
 // key table for wm_dget_x and the plugin's dict_set calls (SYSD_WM_KEYS;
 // X = WMK_* byte offset)
 wm_key_tab:
     .word WM_STR_X, WM_STR_Y, WM_STR_W, WM_STR_H
     .word WM_STR_T, WM_STR_R, WM_STR_C, WM_STR_BUF
+    .word WM_STR_O
 
 // -----------------------------------------------------------------------------
 // wm_dget_x — RV = dict[key]. Plain subroutine (dict_get is V4' and so
@@ -435,23 +447,24 @@ wm_blit_window:
 // handle, so a GC-moved buffer is handled) and by the plugin's USE. A window
 // that is no longer in WINDOWS (closed by another task) falls back to ROOT.
 // wm_cur_h == 0 -> fullscreen ($0400, 40x25). Plain subroutine that keeps
-// W0..W3: the task switch calls it after restoring the target's ZP file, and
-// a task parked inside RECV holds its channel in W0 across the switch.
+// RV and W0..W3: the task switch calls it after restoring the target's ZP
+// file (RV included), and a task parked inside RECV holds its channel in W0
+// across the switch.
 // -----------------------------------------------------------------------------
 wm_reactivate:
-    ldx #7
+    ldx #9
 !:
-    lda W0,x
-    pha
+    lda RV,x                         // $0E..$17: RV, W0-W3 (ts_load_target_zp
+    pha                              // has just restored the task's RV)
     dex
     bpl !-
     jsr _wm_reactivate_body
     ldx #0
 !:
     pla
-    sta W0,x
+    sta RV,x
     inx
-    cpx #8
+    cpx #10
     bne !-
     rts
 
@@ -504,36 +517,45 @@ _wra_have_idx:
     rts
 
 // -----------------------------------------------------------------------------
-// wm_task_release — the running task is exiting. If its current window is a
-// real window other than ROOT, remove it from WINDOWS (the handle dies with
-// the task's scope, so nobody could ever CLOSE it) and request a repaint.
-// The target-cache is left for the switch-in of the next task. No-op while
-// the WM is off. Plain subroutine (V4' sub-calls).
+// wm_task_release — the running task is exiting: remove every window it
+// opened ("O" = its index) from WINDOWS — their handles die with the task's
+// scope, so nobody could ever CLOSE them — and request a repaint if any went.
+// Windows it merely USEd stay with their owners. Walks the list from the
+// top so a removal never shifts an unvisited index; index 0 is ROOT, which
+// is immortal. The target-cache is left for the switch-in of the next task.
+// No-op while the WM is off. Plain subroutine (V4' sub-calls); WMS_T0.
 // -----------------------------------------------------------------------------
 wm_task_release:
     lda WM_FLAGS
     lsr
     bcc _wtr_done
-    jsr _wm_cur_to_w0
-    beq _wtr_done
-    lda W0
-    cmp KROOTS+2*KROOT_ROOT
-    bne !+
-    lda W0+1
-    cmp KROOTS+2*KROOT_ROOT+1
-    beq _wtr_done
-!:
-    jsr wm_find_idx_c
-    bcc _wtr_flag                    // already gone: nothing to remove
-    pha
     jsr _wm_push_windows
-    pla
+    jsr list_len                     // A = len(WINDOWS) (consumes)
+    sta WMS_T0
+_wtr_loop:
+    dec WMS_T0
+    beq _wtr_done                    // ROOT reached
+    jsr _wm_push_windows
+    lda WMS_T0
     ldx #0
     jsr _fs_push_ax
-    jsr list_del                     // WINDOWS.del(idx)
-_wtr_flag:
+    jsr list_get                     // RV = WINDOWS[i]
+    lda RV
+    sta W0
+    lda RV+1
+    sta W0+1
+    ldx #WMK_O
+    jsr wm_dget_byte_x               // A = owner task
+    cmp ts_cur
+    bne _wtr_loop
+    jsr _wm_push_windows
+    lda WMS_T0
+    ldx #0
+    jsr _fs_push_ax
+    jsr list_del                     // WINDOWS.del(i)
     lda #1
     sta WM_REFRESH_PENDING
+    jmp _wtr_loop
 _wtr_done:
     rts
 
@@ -597,8 +619,9 @@ wm_idle_paint:
     lda WM_REFRESH_PENDING
     beq _wip_done
     lda WM_FLAGS
-    cmp #1                           // on, window desktop shown, not in EDIT
-    bne _wip_done
+    lsr
+    bcc _wip_drop                    // WM off: nothing to paint, drop the request
+    bne _wip_done                    // bit 1/2: EDIT shows, wait for its return
     lda KROOTS+2*KROOT_PAINTER+1
     beq _wip_done                    // no painter (a handle is never in page 0)
     sta W0+1
@@ -624,6 +647,13 @@ wm_idle_paint:
     cpx #4
     bne !-
 _wip_done:
+    rts
+_wip_drop:
+    // The request is raised without the WM too (EDIT left, CTRL+C=): left
+    // standing, every parser_stmt would call wm_stmt_paint for the rest of
+    // the session.
+    lda #0
+    sta WM_REFRESH_PENDING
     rts
 _wip_go:
     jmp (W2)
@@ -661,10 +691,17 @@ wm_focus_cur:
 // 0 "key" from kbd_getchar and repaints itself. Without the WM there is no
 // window desktop to go back to, and kbd_getchar does not yield while a
 // fullscreen desktop is held: EDIT is modal, as it always was.
+//
+// Bit 1 does not tell a shown fullscreen desktop from a hidden one: its
+// owner would write straight to $0400 either way. The invariant that keeps
+// this right is a convention, not a check — the owner (EDIT) draws only
+// after a key, and gets keys only while focused, i.e. while its desktop
+// shows (or the 0 "key" that announces its return).
 // -----------------------------------------------------------------------------
 
 // wm_screen_lock — SYS_SCREEN_LOCK: the running task opens its fullscreen
-// desktop, which shows at once with the keyboard focus.
+// desktop, which shows at once with the keyboard focus — from a background
+// task too (its EDIT opens over whatever the user was doing: intended).
 wm_screen_lock:
     ldx ts_cur
     lda #2
@@ -716,7 +753,7 @@ desk_release:
     ldy #$FF
     sty DESK_VIS
     stx TASK_FOCUS
-    ldy #1
+    ldy #2                           // focus changed: raise its window too
     sty WM_REFRESH_PENDING
 _dr_store:
     sta WM_FLAGS
@@ -765,7 +802,7 @@ _dn_desk0:
     lda WM_FLAGS
     and #$FF-4
     sta WM_FLAGS
-    lda #1
+    lda #2                           // focus (re)given: raise its window too
     sta WM_REFRESH_PENDING
 _dn_done:
     rts

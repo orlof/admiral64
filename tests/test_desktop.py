@@ -119,12 +119,29 @@ def test_unlock_brings_window_desktop_back(h):
     assert mem(h, "t_desk") == 0
     assert mem(h, "DESK_VIS") == 0xFF
     assert h.mpu.memory[WM_FLAGS] & 6 == 0
-    assert mem(h, "WM_REFRESH_PENDING") == 1
+    assert mem(h, "WM_REFRESH_PENDING") == 2     # focus given: raise its window
 
 
 def test_unlock_without_desktop_is_noop(h):
     h.call("wm_screen_unlock")
     assert mem(h, "DESK_VIS") == 0xFF
+    assert mem(h, "WM_REFRESH_PENDING") == 0
+
+
+def test_idle_paint_drops_request_without_wm(h):
+    # The request is raised without the WM too (EDIT left, CTRL+C=); the
+    # idle paint drops it instead of leaving every parser_stmt to call
+    # wm_stmt_paint for the rest of the session.
+    h.call("wm_screen_lock")
+    h.call("wm_screen_unlock")
+    assert mem(h, "WM_REFRESH_PENDING") == 2
+    h.call("wm_idle_paint")
+    assert mem(h, "WM_REFRESH_PENDING") == 0
+
+
+def test_stmt_paint_drops_request_without_wm(h):
+    poke(h, "WM_REFRESH_PENDING", 1)
+    run(h, 'A = 1')
     assert mem(h, "WM_REFRESH_PENDING") == 0
 
 
@@ -152,7 +169,7 @@ def test_desk_next_cycles_window_and_edit_desktops(h):
     assert mem(h, "DESK_VIS") == 0xFF
     assert mem(h, "TASK_FOCUS") == 1             # focus back where it was
     assert h.mpu.memory[WM_FLAGS] & 4 == 0
-    assert mem(h, "WM_REFRESH_PENDING") == 1
+    assert mem(h, "WM_REFRESH_PENDING") == 2     # focus given: raise its window
     h.call("desk_next")                          # → EDIT again
     assert mem(h, "DESK_VIS") == 0
     assert mem(h, "TASK_FOCUS") == 0
@@ -277,6 +294,18 @@ def _wm_edit(hw, edit_plugin_record):
 
 START = ('IMPORT "WM"\n'
          'W = WM.WINDOW(X=0, Y=10, W=10, H=5, T="T")\n')
+
+
+def test_getc_paints_while_waiting(hw):
+    # GETC waits through kbd_getchar: a repaint requested while it waits
+    # (focus change, another task's exit) runs in the wait loop, not only
+    # at the next statement boundary.
+    h = hw
+    pend = h.sym["WM_REFRESH_PENDING"]
+    Keys(h, [lambda: poke(h, "WM_REFRESH_PENDING", 1), 0, 0x41])
+    run(h, START + 'GETC()')                       # GETC is the last statement
+    assert ret_str(h) == b"A"
+    assert h.mpu.memory[pend] == 0
 
 
 def test_edit_repaints_when_its_desktop_returns(hw, edit_plugin_record):

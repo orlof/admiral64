@@ -399,10 +399,10 @@ Build: `python3 tools/build_plugin.py plugins/foo.asm build/plugin_foo.bin`
 ### Worked example: the window manager (`plugins/wmcore.asm`)
 
 The desktop is a plugin. `examples/wm.admiral` is a dict whose methods
-(`WINDOW USE CLOSE AT ATTR CUR REFRESH`) are keyword wrappers over one
+(`WINDOW USE CLOSE AT ATTR CUR REFRESH TOP`) are keyword wrappers over one
 native core `_C(op, ...)` — `LOAD("WMCORE")`, 2 KB — packed together by
 `tools/pack_object.py` into the disk object `WM`. The core keeps every
-window as an ordinary dict (`X Y W H T BUF R C`), the z-order list and the
+window as an ordinary dict (`X Y W H T BUF R C O`), the z-order list and the
 owner map in root slots 0-3, uses the `SYS_WM_*` slots for the kernel's
 read side (interior geometry, index lookup, the scroll blit, the focused
 task's window) and does the painting — borders, MAP rebuild, colour pass —

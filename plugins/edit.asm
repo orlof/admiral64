@@ -49,7 +49,8 @@
 .label edit_view_shift  = 17       // horizontal scroll (column 0..SCREEN_COLS-1)
 .label edit_scr_x       = 18       // cursor on-screen column
 .label edit_scr_y       = 19       // cursor on-screen row
-.label edit_dirty       = 20       // bit 0 = current line dirty, bit 1 = full screen dirty
+.label edit_dirty       = 20       // bit 0 = current line dirty, bit 1 = full screen dirty,
+                                   //  bit 2 / bit 3 = view scrolled one line down / up
 .label edit_clip_cut    = 21       // 1 if last key was kill-line (accumulating cuts)
 .label edit_clip_len    = 22
 .label edit_clip_buf    = 23       // EDIT_CLIP_CAP bytes
@@ -266,47 +267,36 @@ _bedit_down:
     lcall(edit_key_down)
 
 _bedit_after_key:
-    // Cursor moves alone don't set edit_dirty, so any key that slides the
-    // viewport — horizontally (edit_view_shift) when cursor crosses col 39,
-    // or vertically (edit_view_start) when cursor crosses the visible top/
-    // bottom — would otherwise leave the screen painted against the old
-    // origin. Stash all 3 origin bytes on the HW stack across
-    // edit_view_focus, XOR each post-call value against its saved twin into
-    // B0, and OR bit 1 (full-screen-dirty) if any byte differs.
+    // edit_view_focus marks a one-line vertical scroll (dirty bit 2 / 3) or
+    // a bigger jump (bit 1); a moved view_shift is a full redraw too.
     lds(edit_view_shift)
-    pha
-    lds(edit_view_start)
-    pha
-    lds(edit_view_start+1)
     pha
     lcall(edit_view_focus)
     pla
-    ldy #edit_view_start+1
-    eor (SB),y
-    sta B0
-    pla
-    ldy #edit_view_start
-    eor (SB),y
-    ora B0
-    sta B0
-    pla
     ldy #edit_view_shift
     eor (SB),y
-    ora B0
-    beq _bedit_check_dirty
-    lds(edit_dirty)
-    ora #$02
-    sts(edit_dirty)
-_bedit_check_dirty:
-    lds(edit_dirty)
-    and #$02
-    beq _bedit_check_line_dirty
+    beq !+
+    lda #$02
+!:
+    ldy #edit_dirty
+    ora (SB),y
+    lsr                                // bit 0 out
+    lsr                                // bit 1 → C
+    bcc !+
     lcall(edit_draw_screen)
+    bra(_bedit_update_cursor)
+!:
+    lsr                                // bit 2 → C, A = bit 3
+    bcs !+                             // down: A = 0, rows up
+    beq _bedit_check_line_dirty        // no scroll
+!:
+    lcall(edit_scroll_rows)            // up: A = 1, rows down
+    lcall(edit_draw_current_line)
     bra(_bedit_update_cursor)
 _bedit_check_line_dirty:
     lds(edit_dirty)
-    and #$01
-    beq _bedit_update_cursor
+    lsr
+    bcc _bedit_update_cursor
     lcall(edit_draw_current_line)
 _bedit_update_cursor:
     lds(edit_scr_x)
@@ -680,6 +670,28 @@ edit_gap_move:
     ldws(edit_gap_start, W0)
     ldws(edit_gap_end, W1)
     ldws(edit_pos, W2)
+    // view_start <= pos is behind the gap only when the gap is about to move
+    // right over it: those bytes slide down by the gap size, so view_start
+    // := gap_start + (view_start - gap_end).
+    ldy #edit_view_start
+    sec
+    lda (SB),y
+    sbc W1
+    tax
+    iny
+    lda (SB),y
+    sbc W1+1
+    bcc _egm_loop                    // view_start < gap_end: stays put
+    pha
+    clc
+    txa
+    adc W0
+    dey
+    sta (SB),y
+    iny
+    pla
+    adc W0+1
+    sta (SB),y
 
 _egm_loop:
     // Compare W1 (gap_end) vs W2 (pos). If W1 < W2 → move right.
@@ -976,93 +988,103 @@ _enext_done:
 // gap_start. Internal helper used by render and key handlers.
 //   in:  W0 = pointer
 //   out: W0 advanced
-//   clobbers: A. (X and Y preserved — edit_draw_line keeps its column in Y.)
+//   clobbers: A, Y. (X preserved.)
 // -----------------------------------------------------------------------------
 _edit_advance_w0:
     inc W0
     bne !+
     inc W0+1
 !:
-    tya
-    pha
     cmpws(W0, edit_gap_start)
     bne _eaw0_done
     ldws(edit_gap_end, W0)
 _eaw0_done:
-    pla
-    tay
     rts
 
 
 // -----------------------------------------------------------------------------
 // edit_draw_line — render one logical line to a screen row.
-//   in:  W0 = buffer pointer, start of line. May straddle the gap.
+//   in:  W0 = buffer pointer, start of line. May straddle the gap, and may
+//        sit on gap_start.
 //        A  = screen row (0..SCREEN_ROWS-1).
 //   out: W0 advanced past the trailing newline (or to buf_end if line was
 //        unterminated).
-//   clobbers: A, X, Y, W2, B0.
+//   clobbers: A, X, Y, W1, W2, W3, B0, B4, B5.
 //
-// `edit_view_shift` is the horizontal-scroll offset: that many leading chars
-// of the line are dropped. After drawing up to SCREEN_COLS chars, any
-// further line content is skipped (long lines clip at the right edge).
+// One pass over the line with B0 = the char's screen column, starting at
+// -view_shift: only columns 0..39 are stored (long lines clip at the right
+// edge, B0 stops at 40). The gap/end pointers are copied to ZP first (W1 =
+// gap_start, W3 = gap_end, B4:B5 = buf_end) — this loop runs ~1000 times a
+// screen, so no lcall and no (SB),y in it.
 // -----------------------------------------------------------------------------
 edit_draw_line:
     jsr SYS_SCR_ROW_W2_A            // W2 = SCREEN_BASE + row*40
-
-    // Phase 1: skip `view_shift` leading chars (or stop if line ends first).
+    ldws(edit_gap_start, W1)
+    ldws(edit_gap_end, W3)
+    ldws(edit_buf_end, B4)
     lds(edit_view_shift)
-    tax
-_edl_skip:
-    cpx #0
-    beq _edl_draw_init
-    lcall(_edl_at_line_end)
-    bcs _edl_draw_init               // line shorter than shift → stop skipping
-    lcall(_edit_advance_w0)
-    dex
-    bra(_edl_skip)
-
-_edl_draw_init:
-    ldy #0                            // Y = current screen col
-
-_edl_draw:
-    cpy #SCREEN_COLS
-    bcs _edl_skip_tail
-    sty B0                            // stash screen col
-    lcall(_edl_at_line_end)
-    bcs _edl_blank
-    ldy #0
-    lda (W0),y
-    jsr SYS_PETSCII_TO_SCREEN
-    ldy B0
-    sta (W2),y
-    lcall(_edit_advance_w0)           // Y preserved
-    iny
-    sty B0
-    bra(_edl_draw)
-_edl_blank:
-    ldy B0
-_edl_blank_loop:
-    cpy #SCREEN_COLS
-    bcs _edl_skip_tail
-    lda #$20
-    sta (W2),y
-    iny
-    bra(_edl_blank_loop)
-
-_edl_skip_tail:
-    // Walk W0 forward past the rest of the line and over the trailing
-    // newline, leaving W0 at the start of the next line (or buf_end).
-    lcall(_edl_at_buf_end)
-    bcs _edl_done                    // already at buf_end
+    eor #$FF
+    sta B0
+    inc B0                          // B0 = -view_shift
+    ldx #0                          // X = 1 once past the newline
+    beq _edl_hop                    // (always) W0 on gap_start → gap_end
+_edl_loop:
+    lda W0
+    cmp B4
+    bne !+
+    lda W0+1
+    cmp B5
+    beq _edl_eol                    // buf_end
+!:
     ldy #0
     lda (W0),y
     cmp #$0D
-    beq _edl_step_past_nl
-    lcall(_edit_advance_w0)
-    bra(_edl_skip_tail)
-_edl_step_past_nl:
-    lcall(_edit_advance_w0)
-_edl_done:
+    beq _edl_eol_nl
+    ldy B0
+    cpy #SCREEN_COLS
+    beq _edl_next                   // past the right edge: stay at 40
+    bcs _edl_inc                    // left of the view (negative column)
+    jsr SYS_PETSCII_TO_SCREEN
+    ldy B0
+    sta (W2),y
+_edl_inc:
+    inc B0
+_edl_next:
+    inc W0
+    bne _edl_hop
+    inc W0+1
+_edl_hop:
+    lda W0
+    cmp W1
+    bne !+
+    lda W0+1
+    cmp W1+1
+    bne !+
+    lda W3
+    sta W0
+    lda W3+1
+    sta W0+1
+!:
+    txa
+    beq _edl_loop
+    rts
+_edl_eol_nl:
+    inx                             // step over the '\r' after the fill
+_edl_eol:
+    ldy B0                          // blank the rest of the row
+    cpy #SCREEN_COLS+1
+    bcc _edl_fill
+    ldy #0                          // line ended left of the view
+_edl_fill:
+    cpy #SCREEN_COLS
+    bcs _edl_filled
+    lda #$20
+    sta (W2),y
+    iny
+    bne _edl_fill                   // (always)
+_edl_filled:
+    txa
+    bne _edl_next
     rts
 
 
@@ -1084,17 +1106,6 @@ _ell_yes:
     rts
 
 
-// _edl_at_buf_end — Carry set if W0 == buf_end. Clobbers A, Y.
-_edl_at_buf_end:
-    cmpws(W0, edit_buf_end)
-    bne _eabe_no
-    sec
-    rts
-_eabe_no:
-    clc
-    rts
-
-
 // -----------------------------------------------------------------------------
 // edit_draw_screen — render `view_start` onward into the full 25 rows.
 //   in:  edit_view_start, edit_view_shift, gap pointers.
@@ -1103,11 +1114,6 @@ _eabe_no:
 // -----------------------------------------------------------------------------
 edit_draw_screen:
     ldws(edit_view_start, W0)
-    // If W0 hits the gap, cross it.
-    cmpws(W0, edit_gap_start)
-    bne _eds_init
-    ldws(edit_gap_end, W0)
-_eds_init:
     ldx #0                            // X = current row
 _eds_loop:
     cpx #SCREEN_ROWS
@@ -1128,15 +1134,7 @@ _eds_done:
 // edit_draw_current_line — render only the line at edit_line, on row scr_y.
 // -----------------------------------------------------------------------------
 edit_draw_current_line:
-    ldws(edit_line, W0)
-    // If edit_line is at gap_start, hop W0 across to gap_end before drawing.
-    // edit_view_focus only sets edit_line at line starts, but a newly-empty
-    // buffer (after BS-to-empty) leaves edit_line == buf_start == gap_start,
-    // so the renderer would otherwise read garbage gap bytes.
-    cmpws(W0, edit_gap_start)
-    bne _edcl_draw
-    ldws(edit_gap_end, W0)
-_edcl_draw:
+    ldws(edit_line, W0)             // (edit_draw_line hops a gap_start W0)
     lds(edit_scr_y)
     lcall(edit_draw_line)
     lda #0
@@ -1245,6 +1243,16 @@ _evf_set_scr_x:
     cmp W2
     bcs _evf_window
 _evf_snap_up:
+    // One line up (nextline(line_ptr) == view_start) is a scroll; more is
+    // a full redraw.
+    ldws(edit_line, W0)
+    lcall(edit_nextline)
+    ldx #$08
+    cmpws(W0, edit_view_start)
+    beq !+
+    ldx #$02
+!:
+    lcall(_evf_mark)
     movss(edit_line, edit_view_start)
     lda #0
     sts(edit_scr_y)
@@ -1268,10 +1276,76 @@ _evf_window_found:
     sts(edit_scr_y)
     rts
 _evf_advance_view:
+    ldx #$04                         // first line down: a scroll
+    lds(edit_dirty)
+    and #$04
+    beq !+
+    ldx #$02                         // the second: full redraw
+!:
+    lcall(_evf_mark)
     ldws(edit_view_start, W0)
     lcall(edit_nextline)
     stws(W0, edit_view_start)
     bra(_evf_window)
+
+
+// _evf_mark — edit_dirty |= X. Clobbers A, Y.
+_evf_mark:
+    txa
+    ldy #edit_dirty
+    ora (SB),y
+    sta (SB),y
+    rts
+
+
+// -----------------------------------------------------------------------------
+// edit_scroll_rows — move screen rows 1..24 up one (A = 0) or rows 0..23
+// down one (A != 0). The row that opens keeps its old content: the caller
+// redraws it. ~13k cycles against ~110k for a full redraw.
+//   clobbers: A, X, Y, W2, W3, B0, B1.
+// -----------------------------------------------------------------------------
+edit_scroll_rows:
+    tax
+    bne _esr_down
+    lda #<SCREEN_BASE                // dst = row 0, src = dst + 40
+    sta W2
+    lda #>SCREEN_BASE
+    sta W2+1
+    lda #SCREEN_COLS
+    ldy #0
+    beq _esr_go                      // (always)
+_esr_down:
+    lda #<(SCREEN_BASE + (SCREEN_ROWS-1)*SCREEN_COLS)
+    sta W2                           // dst = row 24, src = dst - 40
+    lda #>(SCREEN_BASE + (SCREEN_ROWS-1)*SCREEN_COLS)
+    sta W2+1
+    lda #<(-SCREEN_COLS)
+    ldy #$FF
+_esr_go:
+    sta B0                           // B0:B1 = step
+    sty B1
+    ldx #SCREEN_ROWS-1
+_esr_row:
+    clc
+    lda W2
+    adc B0
+    sta W3
+    lda W2+1
+    adc B1
+    sta W3+1
+    ldy #SCREEN_COLS-1
+!:
+    lda (W3),y
+    sta (W2),y
+    dey
+    bpl !-
+    lda W3
+    sta W2
+    lda W3+1
+    sta W2+1
+    dex
+    bne _esr_row
+    rts
 
 
 // -----------------------------------------------------------------------------
@@ -1485,10 +1559,16 @@ edit_key_newline:
     lda #$0D
     lcall(edit_insert_char)          // clobbers W0..W3
 
-    // Skip if edit_line is in post-gap (cursor was at column 0).
-    cmpss(edit_line, edit_gap_end)
-    beq _eknl_done
-    ldws(edit_line, W0)
+    // W0 = start of the line the '\r' (at gap_start - 1) ended. Not
+    // edit_line: the gap move may have slid that line's bytes. At column 0
+    // that line is empty (W0 = the '\r' itself): no indent.
+    ldws(edit_gap_start, W0)
+    lda W0
+    bne !+
+    dec W0+1
+!:
+    dec W0
+    lcall(edit_bol)
 _eknl_loop:
     // Stop if W0 reaches gap_start (the '\r' we just inserted lives at
     // gap_start - 1, so stepping further would cross into gap content).

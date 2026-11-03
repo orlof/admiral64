@@ -1969,35 +1969,17 @@ _bdir_disk_err:
 
 
 // =============================================================================
-// builtin_getc() — block until KERNAL GETIN returns a non-zero byte; return
-// it as a 1-char TYPE_STR. Mirrors Admiral's `built_in_getchar`
-// (builtin.dasm16:661).
+// builtin_getc() — block until a key arrives; return it as a 1-char
+// TYPE_STR. Mirrors Admiral's `built_in_getchar` (builtin.dasm16:661).
+// The wait is kbd_getchar's (keyboard.asm): focus gate, yield to the other
+// tasks, pending desktop repaint. Its 0 "key" (a fullscreen desktop came
+// back) is for EDIT, not for Admiral code: wait on.
 // =============================================================================
 builtin_getc:
     preamble_call(0, 0)
-_bgc_spin:
-    // Interactive wait → this task's shell-restart guard is satisfied.
-    ldx ts_cur
-    lda #0
-    sta t_shell_retry,x
-    // Only the focused task reads the keyboard; others yield and wait.
-    lda ts_cur
-    cmp TASK_FOCUS
-    beq _bgc_read
-    jsr task_switch
-    jmp _bgc_spin
-_bgc_read:
-    inc $01                            // $34 → $35 → $36 (KERNAL+I/O in)
-    inc $01
-    jsr KERNAL_GETIN
-    pha
-    dec $01
-    dec $01
-    pla
-    bne _bgc_got
-    jsr task_switch                    // blocking-call yield to other tasks
-    jmp _bgc_spin
-_bgc_got:
+_bgc_wait:
+    jsr kbd_getchar
+    beq _bgc_wait
     sta B0
     jsr str_alloc_1_b0
     jmp postamble
@@ -2005,7 +1987,8 @@ _bgc_got:
 
 // =============================================================================
 // builtin_key() — non-blocking GETIN poll. Returns a 1-char TYPE_STR if a
-// key was buffered, else None. Mirrors Admiral's `built_in_key`.
+// key was buffered, else None. Mirrors Admiral's `built_in_key`. Only the
+// focused task reads the keyboard (as GETC/INPUT): the others get None.
 // =============================================================================
 builtin_key:
     preamble_call(0, 0)
@@ -2013,6 +1996,8 @@ builtin_key:
     ldx ts_cur
     lda #0
     sta t_shell_retry,x
+    cpx TASK_FOCUS
+    bne _bky_empty
     inc $01                            // $34 → $36 (KERNAL+I/O in)
     inc $01
     jsr KERNAL_GETIN

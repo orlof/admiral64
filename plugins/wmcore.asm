@@ -11,11 +11,13 @@
 //   WM.ATTR(P=, X=, Y=, W=, F=)       _C(4, P, X, Y, W, F)      → NONE
 //   WM.CUR()                          _C(5)                     → window | NONE
 //   WM.REFRESH()                      _C(6)                     → NONE
+//   WM.TOP(P=)                        _C(7, P)                  → NONE
 //
 // Model: WINDOWS (TYPE_LIST, root slot KROOT_WINDOWS) is the z-order, last =
 // topmost. A window is a TYPE_DICT {"X","Y","W","H" outer rect ints, "T"
 // title STR (bordered only), "BUF" cell buffer STR (interior only, stride =
-// interior width), "R","C" cursor ints}. MAP (TYPE_STR 1000 B, slot
+// interior width), "R","C" cursor ints, "O" owner task index (the kernel
+// closes a dying task's windows)}. MAP (TYPE_STR 1000 B, slot
 // KROOT_MAP) holds per screen cell the z-index of the owning window. The
 // screen is painted only by REFRESH here and by the kernel's write-through
 // (screen.asm) and scroll blit for owned cells.
@@ -31,6 +33,9 @@
 //
 // The kernel calls this core with argc 0 (B6 = 0) to repaint: wm_on registers
 // it as KROOT_PAINTER and wm_idle_paint runs op_refresh from the key wait.
+// The request flag's value says why: 1 = repaint, 2 = the keyboard focus
+// changed — op_refresh then raises the focused task's current window first,
+// so the task that reads the keys is never covered.
 //
 // CODE ABI (parser.asm _llp_code_call): B6 = argc (0..6), W1 = selector,
 // W2 W3 B0:B1 B2:B3 B4:B5 = args 1..5, LH = this code's handle. Out: C=1,
@@ -116,7 +121,7 @@ _e_sel:
     bne _e_type
     ldy #0
     lda (W1),y
-    cmp #7
+    cmp #8
     bcs _e_type
     sta P_SEL
     lptr(optab, W2)                   // W2 = &optab (valid: no alloc before use)
@@ -156,6 +161,8 @@ optab:
     .word loff(op_cur)
     .byte 1
     .word loff(op_refresh)
+    .byte 2
+    .word loff(op_raise)
 
 // --- shared returns ----------------------------------------------------------
 _ret_none:
@@ -443,6 +450,9 @@ _mkwin:
     lcall(_dset_int)
     lda #0
     ldx #WMK_C
+    lcall(_dset_int)
+    jsr SYS_TASK_CUR                  // owner: the kernel closes a dying
+    ldx #WMK_O                        // task's windows (wm_task_release)
     lcall(_dset_int)
     // Title (bordered) before BUF so the interior math sees it.
     lda P_TITLE
@@ -779,6 +789,20 @@ op_refresh:
     lda WM_FLAGS
     lsr
     bcc _rf_off
+    and #2                            // window desktop hidden: _refresh just
+    bne _rf_paint                     // leaves the request (its value too)
+    lda WM_PENDING_ADDR
+    cmp #2                            // the focus changed: raise its window
+    bne _rf_paint
+    jsr SYS_WM_FOCUS_CUR              // W0 = the focused task's window, 0 = none
+    lda W0
+    ora W0+1
+    beq _rf_paint
+    jsr SYS_WM_FIND_IDX_C             // A = its z
+    bcc _rf_paint                     // (not listed: fullscreen or gone)
+    sta P_Z
+    lcall(_raise_w0)
+_rf_paint:
     lcall(_refresh)
     ljmp(_ret_none)
 _rf_off:
@@ -786,16 +810,56 @@ _rf_off:
     sta WM_PENDING_ADDR
     ljmp(_ret_none)
 
+// =============================================================================
+// 7: TOP(P) → NONE — P on top of the z-order, repaint. ("RAISE" is a
+// language keyword, hence the wrapper's name.)
+// =============================================================================
+op_raise:
+    lcall(_require_listed)            // W0 = P, A = z
+    sta P_Z                           // (lcall clobbers A)
+    lcall(_raise_w0)
+    lcall(_refresh)
+    ljmp(_ret_none)
+
+// _raise_w0 — move the listed window W0 (P_Z = its z-index) to the end of
+// WINDOWS, unless it is there already, and reattach the running task's
+// target cache (its window's z may have shifted). ROOT (z = 0) stays where
+// the MAP rebuild expects it: a no-op. W0 kept. May GC (append).
+_raise_w0:
+    lda P_Z
+    beq _rz_done                      // ROOT
+    push_root(KROOT_WINDOWS)
+    jsr SYS_LIST_LEN                  // A = count (consumes)
+    sec
+    sbc #1
+    cmp P_Z
+    beq _rz_done                      // topmost already
+    push_root(KROOT_WINDOWS)
+    lda P_Z
+    ldx #0
+    jsr SYS_FS_PUSH_AX
+    jsr SYS_LIST_DEL                  // no allocation: W0 stays valid
+    push_root(KROOT_WINDOWS)
+    jsr SYS_RS_PUSH_W0                // (and rooted here across the append)
+    scall(SYS_LIST_APPEND)
+    jsr SYS_WM_REACTIVATE
+_rz_done:
+    rts
+
 // _refresh — Phase A: MAP ← z-order (ROOT = 0 everywhere, then rect-fill
 // windows 1..n-1 with their index). Phase B: blit every window bottom-up
 // (owned cells only). Phase C: colour pass. Clears WM_PENDING_ADDR. While
-// the window desktop is hidden (WM_FLAGS bit 2) it only leaves the request.
+// the window desktop is hidden (WM_FLAGS bit 2) it only leaves the request
+// (a standing one as it is: 2 keeps its focus raise for the return).
 _refresh:
     lda WM_FLAGS
     and #4                            // window desktop hidden (EDIT shows)?
     beq !+
+    lda WM_PENDING_ADDR
+    bne _rf_hidden                    // a request stands already
     lda #1                            // then later: its return repaints
     sta WM_PENDING_ADDR
+_rf_hidden:
     rts
 !:
     lcall(_map_zero)

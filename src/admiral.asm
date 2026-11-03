@@ -524,8 +524,8 @@ _irq_cbm_win:
     lda DESK_VIS
     bpl _irq_cbm_held                 // fullscreen desktop showing
     jsr task_focus_next
-    lda #1
-    sta WM_REFRESH_PENDING            // repaint focus colors at a safe point
+    lda #2                            // repaint at a safe point; 2 = the focus
+    sta WM_REFRESH_PENDING            // changed, raise its window first
 _irq_cbm_held:
     lda #$FF
     sta CBM_LAST

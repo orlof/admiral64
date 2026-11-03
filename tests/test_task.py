@@ -203,6 +203,24 @@ def test_only_focused_task_reads_keyboard(hd):
     assert scr(hd, 0, 15) == 0x00       # task read nothing (unfocused)
 
 
+def test_key_returns_none_without_focus(hd):
+    # KEY() is the non-blocking poll: an unfocused task used to read GETIN
+    # anyway and steal the focused shell's keys. It gets NONE now.
+    from test_parser import _stub_getin_queue
+    from test_str import place_str
+    _stub_getin_queue(hd, bytes([ord("A"), 0, 0]))
+    # (PRINT KEY() straight: a NONE-valued name reads as unbound in a body.)
+    src = ('SPAWN("CURSOR(0,15)\\nPRINT KEY()")\n'
+           'YIELD()\n'                              # the task polls, exits
+           'A = GETC()\nCURSOR(0,16)\nPRINT A')
+    handle = place_str(hd, hd.scratch, list(src.encode("ascii")))
+    hd.rs_push(handle)
+    hd.call("parser_eval", max_steps=20_000_000)
+    assert hd.mpu.memory[hd.sym["t_state"] + 1] == 0   # task ran to its end
+    assert scr(hd, 0, 15) == 0x0E       # 'N' of NONE: it did not read 'A'
+    assert scr(hd, 0, 16) == 0x01       # the focused main got it
+
+
 def test_focus_cycle_hands_keyboard_to_task(h):
     # task_focus_next moves focus to the next active task; then that task's
     # GETC reads while the (now unfocused) main would yield.
@@ -306,6 +324,33 @@ def test_task_exit_closes_its_window(hw):
     assert h.mpu.memory[h.sym["WM_REFRESH_PENDING"]] == 0
 
 
+def test_task_exit_closes_all_its_windows(hw):
+    """Every window the task opened goes, not only its current one: a task
+    that opened A and B, USEd A and exited used to leave B in WINDOWS for
+    good (its handle died with the task's scope, nobody could CLOSE it)."""
+    h = hw
+    wrun(h, 'SPAWN("A = WM.WINDOW(X=2, Y=2, W=10, H=5, T=\\"A\\")\\n'
+            'B = WM.WINDOW(X=20, Y=2, W=10, H=5, T=\\"B\\")\\nWM.USE(P=A)", <"WM": WM>)\n'
+            'YIELD()', max_steps=40_000_000)
+    assert h.mpu.memory[h.sym["t_state"] + 1] == 0
+    assert _windows_len(h) == 1                        # only ROOT left
+    assert h.mpu.memory[h.sym["WM_REFRESH_PENDING"]] == 1
+
+
+def test_task_exit_keeps_borrowed_window(hw):
+    """A window belongs to the task that opened it ("O"): one that merely
+    USEd another task's window leaves it in place when it exits."""
+    h = hw
+    wrun(h, 'C = WM.WINDOW(X=2, Y=2, W=10, H=5, T="C")\n'
+            'WM.USE(P=ROOT)\n'
+            'SPAWN("WM.USE(P=C)\\nPRINT \\"X\\"", <"WM": WM, "C": C>)\n'
+            'YIELD()', max_steps=40_000_000)
+    assert h.mpu.memory[h.sym["t_state"] + 1] == 0
+    assert _windows_len(h) == 2                        # ROOT + C
+    assert scr(h, 3, 3) == 0x18                        # 'X' landed in C
+    assert h.mpu.memory[h.sym["WM_REFRESH_PENDING"]] == 0
+
+
 # --- panics inside a spawned task --------------------------------------------
 
 def _q(src: str) -> str:
@@ -401,6 +446,25 @@ def test_suspended_task_lexer_survives_compaction(h):
     assert scr(h, 0, 21) == 0x11        # 'Q' — parsed from the moved source
 
 
+def test_gc_keeps_suspended_task_window(h):
+    """A suspended task's current window (block TB_WMCUR) is a GC root. A
+    task that does not keep its window in a variable (SEND(Q, WM.WINDOW(..))
+    and USE) would otherwise lose it once another task CLOSEs it: the dict
+    is freed, the handle may be reused by a new window, wm_find_idx_c
+    accepts that one and the task writes into the wrong window."""
+    from test_wmcore import _free_list
+    run(h, 'SPAWN("YIELD()")\nYIELD()')               # task 1 parked on YIELD
+    TB_WMCUR = 0x19C                                   # defs.asm
+    blk = h.mpu.memory[h.sym["t_blk_lo"] + 1] | (h.mpu.memory[h.sym["t_blk_hi"] + 1] << 8)
+    win = h.alloc_str(16)                              # referenced from nowhere else
+    h.write_word(blk + TB_WMCUR, win)
+    h.call("gc_collect")
+    assert win not in _free_list(h)
+    h.write_word(blk + TB_WMCUR, 0)                    # fullscreen: no root
+    h.call("gc_collect")
+    assert win in _free_list(h)
+
+
 # --- HW-stack image restore is NMI-safe --------------------------------------
 
 def test_switch_sets_sp_before_restoring_stack_image(h):
@@ -491,7 +555,7 @@ def test_focus_cycles_on_ctrl_cbm_chord_only(h):
     _keys_row7(h, 0x24)                               # CTRL + C=
     _irq(h)
     assert h.mpu.memory[focus] == 1
-    assert h.mpu.memory[h.sym["WM_REFRESH_PENDING"]] == 1
+    assert h.mpu.memory[h.sym["WM_REFRESH_PENDING"]] == 2   # focus changed: raise
     _irq(h)                                           # still held: no repeat
     assert h.mpu.memory[focus] == 1
     _keys_row7(h, 0x00)                               # released
@@ -515,6 +579,19 @@ def test_time_slice_requests_switch_every_n_ticks(h):
     assert h.mpu.memory[pend] == 0
     _irq(h)
     assert h.mpu.memory[pend] == 1
+
+
+def test_switch_in_starts_fresh_slice(h):
+    """A task switched in through a yield (GETIN poll, RECV, SLEEP) gets a
+    full slice of its own, not the outgoing task's leftovers: it used to
+    lose the CPU on its first statement when the slice was about to end."""
+    run(h, 'SPAWN("YIELD()")\nYIELD()')               # task 1 parked on YIELD
+    h.mpu.memory[h.sym["TASK_TICKS"]] = 1
+    h.mpu.memory[h.sym["TASK_SWITCH_PENDING"]] = 1
+    h.mpu.memory[h.sym["ts_target"]] = 1
+    h.call("ts_load_target_zp")                        # task_switch/task_exit path
+    assert h.mpu.memory[h.sym["TASK_TICKS"]] == 6      # TASK_SLICE_TICKS
+    assert h.mpu.memory[h.sym["TASK_SWITCH_PENDING"]] == 0
 
 
 def test_big_heap_does_not_clobber_task_state(h):

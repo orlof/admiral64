@@ -42,10 +42,11 @@
 // ch. 8). $02A7-$02FF is RAM no C64 ROM uses; it survives $01 banking.
 //
 // Repaint request flag: the kernel sets it when the desktop needs a repaint
-// (focus change, task exit, panic, EDIT unlock); the WM plugin's REFRESH
-// clears it. The kernel runs that REFRESH itself from the keyboard wait
-// (wm_idle_paint, through KROOT_PAINTER); Admiral code may read it with
-// PEEK(679).
+// (1: task exit, panic; 2: the keyboard focus changed — CTRL+C=, EDIT left,
+// a desktop switch — and the plugin raises the focused task's window before
+// painting); the WM plugin's REFRESH clears it. The kernel runs that REFRESH
+// itself from the keyboard wait and at statement boundaries (wm_idle_paint,
+// through KROOT_PAINTER); Admiral code may read it with PEEK(679).
 .const WM_PENDING_ADDR = $02A7
 
 // Scratch block. WM ops never yield (statement-level preemption, no blocking
@@ -75,6 +76,8 @@
 .const WMK_R   = 10
 .const WMK_C   = 12
 .const WMK_BUF = 14
+.const WMK_O   = 16                  // owner: the task index that opened it
+                                     // (wm_task_release closes a dying task's)
 
 // Kernel root slots: 8 handle words at KROOTS (fixed RAM, zeroed at boot)
 // that the GC marks on behalf of plugins — write the handle, 0 clears. Slots
@@ -167,5 +170,6 @@
 .const SYS_FS_PUSH_AX           = SYS_TAB + 3*59  // push word A (lo) X (hi) on FS
 .const SYS_KBD_GETCHAR          = SYS_TAB + 3*60  // GATE: → A = key (yields: others run/GC);
                                                   //  0 = "your fullscreen desktop is back"
-                                                  // slots 61-63 reserved
+.const SYS_TASK_CUR             = SYS_TAB + 3*61  // → A = the running task's index (leaf)
+                                                  // slots 62-63 reserved
 .const SYS_TAB_END              = SYS_TAB + 3*64  // = $08E0 (kernel code start)

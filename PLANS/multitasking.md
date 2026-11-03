@@ -280,7 +280,8 @@ kutsutaan `parser_stmt`istä.)
 - Per-task-oletusikkuna: `SPAWN` luo taskille ikkunan ja sen ROOT on
   taskin oman scopen muuttuja (prosessi-scope tekee tästä luontevan).
 - Fokusvaihto (C=+TAB) nostaa taskin ikkunan päällimmäiseksi
-  (WINDOWS-järjestys + REFRESH).
+  (WINDOWS-järjestys + REFRESH). *Tehty 2026-11-03*
+  (`PLANS/wm-review-fixes.md` vaihe 3: pyyntölipun arvo 2, op 7 = `WM.TOP`; RAISE on avainsana).
 - **EDIT ikkunanatiiviksi tässä vaiheessa** (WM-vaiheessa se on koko
   ruudun modaali screen lockilla): (1) `SYS_SCR_ROW_W2_A` → rivin kanta
   nykyisen ikkunan puskuriin (stride W), plugin ei muutu; (2) uusi
