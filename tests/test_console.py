@@ -478,6 +478,14 @@ def test_panic_in_an_owner_task_frees_its_console(hd):
     assert mem(hd, "CON_VIS") == 0 and mem(hd, "CON_ON") == 0
 
 
+def test_kill_ends_a_task_waiting_for_a_key_on_a_hidden_console(hd):
+    """A task parked in kbd_getchar (INPUT/GETC) while not CON_VIS never
+    reaches a statement boundary: the wait loop itself must poll t_brk."""
+    run_through_panics(hd, 'T = SPAWN("GETC()")\nYIELD()\nKILL(T)\nRECV(T)')
+    assert rv_int(hd) == -ERR_BREAK
+    assert mem(hd, "t_state", 1) == 0
+
+
 def test_crashed_task_without_a_shell_does_not_open_one(hd):
     """Only task 0 falls back to SYS's shell: a spawned task restarts a shell
     bound in its OWN scope or dies (-code on its channel), it never opens a

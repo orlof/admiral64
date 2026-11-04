@@ -7,7 +7,9 @@
 // ($01=$34), so we briefly flip it in around each GETIN call.
 //
 // Only the owner of the shown console (CON_VIS, console.asm) reads keys; any
-// other task waits by yielding. Neither routine allocates.
+// other task waits by yielding — and polls its break request while it does,
+// so KILL ends a task parked in INPUT/GETC/EDIT on a hidden console (there
+// is no statement boundary to reach otherwise). Neither routine allocates.
 // -----------------------------------------------------------------------------
 
 #importonce
@@ -30,6 +32,7 @@ kbd_getchar_spin:
     lda ts_cur
     cmp CON_VIS
     beq _kgc_read
+    jsr task_brk_check               // hidden: KILL ends the wait (ERR_BREAK)
 _kgc_yield:
     jsr task_switch                  // (also serves a pending console switch)
     jmp kbd_getchar_spin

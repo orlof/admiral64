@@ -62,7 +62,7 @@ Scopes are isolated, so values are passed explicitly — except for the system d
  - `SPAWN()` returns a result channel: the value of the task's last statement, or of its `RETURN`, is sent there when the body ends, so `RECV(T)` joins the task. A task that dies with an error sends the negated error code instead (`-2` for a division by zero), so a join never hangs.
  - `SLEEP(N)` — blocks for `N` jiffies (1/60 s) without consuming time slices.
  - `YIELD()` — gives the rest of the current slice away.
- - `KILL(T)` — asks the task whose result channel is `T` to stop: it breaks (error 8, `BREAK`) at its next statement, even out of a `RECV` or `SLEEP`, and `RECV(T)` then returns `-8`. The task ends even if it runs a shell (see the `SH` restart above). A `T` of a task that already ended is ignored.
+ - `KILL(T)` — asks the task whose result channel is `T` to stop: it breaks (error 8, `BREAK`) at its next statement, even out of a `RECV`, a `SLEEP` or a key wait on a hidden console, and `RECV(T)` then returns `-8`. The task ends even if it runs a shell (see the `SH` restart above). A `T` of a task that already ended is ignored.
  - `EXIT(V)` — ends the running task at once, from any depth: `V` (default `NONE`) is sent to its result channel as if the body had returned it, and its console closes. In task 0, `EXIT()` ends the running shell and starts it afresh, silently. Unlike an error, `EXIT` in a spawned task never restarts `SH`.
 
 ```
