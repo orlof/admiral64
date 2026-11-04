@@ -118,17 +118,16 @@ discard the result — see how the wrappers in `examples/hires.admiral` end with
    - Keep no variables and no self-modifying code inside the blob: the
      payload is read-only and may be shared between tasks. Mutable state
      goes in ZP registers, RS-rooted heap objects, an FS-locals block, or
-     the kernel root slots and the fixed WM scratch block (see the plugin
-     section).
+     the kernel root slots (see the plugin section).
 
 2. **Handles are stable, payload addresses are not.** You may call the
    kernel through the `SYS_*` slots. Allocation may run the garbage
    collector, and compaction moves heap payloads — the one you are editing,
    and **your own code's**. Nothing is pinned. Two consequences:
    - Slots marked `GATE` in `src/sys.inc` (`SYS_STR_ALLOC`,
-     `SYS_ARRAY_REPEAT`, `SYS_HEAP_REALLOC`, `SYS_SCREEN_LOCK/UNLOCK`,
+     `SYS_ARRAY_REPEAT`, `SYS_HEAP_REALLOC`, `SYS_DESKTOP`,
      `SYS_KBD_GETCHAR` (other tasks run, and may collect, while it waits), the
-     `SYS_DICT_*`/`SYS_LIST_*`/`SYS_ALLOC*` services, `SYS_WM_ON`) may
+     `SYS_DICT_*`/`SYS_LIST_*`/`SYS_ALLOC*` services) may
      allocate and must be
      called with `scall(SYS_X)` (= `jsr SYS_GATE ; .word SYS_X`), never a
      bare `jsr`: the gate keeps only a payload-relative return offset on the
@@ -347,22 +346,23 @@ example: 103 bytes of editor state including the clipboard.
 ### Long-lived state: kernel root slots and fixed RAM
 
 A plugin whose state must outlive one call — and one task — keeps it in heap
-objects and parks their handles in the **kernel root slots**: eight handle
+objects and parks their handles in the **kernel root slots**: four handle
 words at `KROOTS` (`$02D0`, `src/sys.inc`), which the collector marks as
 roots. Write the handle, write 0 to release; the object stays alive even if
-no scope refers to it. Slots `KROOT_MAP`, `KROOT_CURBUF`, `KROOT_WINDOWS`,
-`KROOT_ROOT` and `KROOT_PAINTER` (0-4) belong to the window manager and are
-read by kernel hooks; 5 (`KROOT_SYS`) is the system dict `SYS`; 6-7 are free. The 40 bytes at `WM_SCRATCH` (`$02A8`) are shared
-scratch: `WMS_IX..IH` (the output of `SYS_WM_INTERIOR`), `WMS_CUR` (the
-running task's current window handle) and `WMS_PLUGIN` (30 bytes for the WM
-plugin's temporaries). A routine that never yields — no `GETC`, no blocking
-call — may use such a block across tasks exactly like a kernel static;
-`plugins/wmcore.asm` does, `plugins/edit.asm` (which blocks on keys) uses
-FS locals instead. `WM_PENDING_ADDR` (`$02A7`, `PEEK(679)`) is the kernel's
-"desktop needs a repaint" flag; the WM plugin's `REFRESH` clears it. The kernel
-runs that REFRESH itself from the keyboard wait: `SYS_WM_ON` registers the
-calling core in root slot 4 (`KROOT_PAINTER`), and `wm_idle_paint` calls it
-with argc 0 (`B6 = 0`).
+no scope refers to it. Slot 0 (`KROOT_SYS`) is the system dict `SYS`; 1-3
+are free for plugins.
+
+### The screen
+
+Text output goes to the running task's desktop: the screen while that
+desktop is the shown one, else a buffer in the heap. A plugin must therefore
+write text through the `SYS_SCREEN_*` slots and `SYS_SCR_ROW_W2_A` (W2 = the
+row's base wherever it lives) rather than into `$0400` directly — unless it
+has just received a key from `SYS_KBD_GETCHAR`, which only the shown
+desktop's owner gets (`plugins/edit.asm` scrolls `$0400` in place that way).
+A whole-screen plugin opens a desktop of its own with `scall(SYS_DESKTOP)`
+(blank, shown; a no-op when the task already owns one) and may simply leave
+it: the desktop belongs to the task and ends with it.
 
 ### Calling convention (one ABI for everything)
 
@@ -383,8 +383,8 @@ with argc 0 (`B6 = 0`).
 1. Define `lib_base:` as the first label, holding the `jsr SYS_LENTER`.
 2. Call the kernel **only** through the `SYS_*` jump-table slots and read
    kernel statics only through the `SYSD_*` directory and the fixed RAM
-   constants (`src/sys.inc`, table at `$0810-$08DF` — fixed, append-only;
-   61 of 64 slots in use).
+   constants (`src/sys.inc`, table at `$0810-$08B8` — fixed, append-only;
+   51 slots).
 3. Never `jsr`/`jmp`/`lda`/`sta` an internal label directly; no
    `#<label`/`#>label`; no variables or SMC inside the payload; `scall` for
    `GATE` slots. `tools/build_plugin.py` assembles at three bases and fails
@@ -396,18 +396,14 @@ with argc 0 (`B6 = 0`).
 
 Build: `python3 tools/build_plugin.py plugins/foo.asm build/plugin_foo.bin`
 
-### Worked example: the window manager (`plugins/wmcore.asm`)
+### Worked example: the editor (`plugins/edit.asm`)
 
-The desktop is a plugin. `examples/wm.admiral` is a dict whose methods
-(`WINDOW USE CLOSE AT ATTR CUR REFRESH TOP`) are keyword wrappers over one
-native core `_C(op, ...)` — `LOAD("WMCORE")`, 2 KB — packed together by
-`tools/pack_object.py` into the disk object `WM`. The core keeps every
-window as an ordinary dict (`X Y W H T BUF R C O`), the z-order list and the
-owner map in root slots 0-3, uses the `SYS_WM_*` slots for the kernel's
-read side (interior geometry, index lookup, the scroll blit, the focused
-task's window) and does the painting — borders, MAP rebuild, colour pass —
-itself. The kernel keeps only what its own hooks need (`src/wmcore.asm`):
-the write-through target cache, switch-in reattach, a dying task's window
-removal, panic recovery, and the repaint flag.
+`EDIT` is a plugin: a gap-buffer editor whose whole state (103 bytes,
+clipboard included) lives in an FS-locals block, whose text buffer is an
+RS-rooted string grown with `SYS_HEAP_REALLOC`, and which takes the screen
+with `scall(SYS_DESKTOP)`. It waits for keys through `SYS_KBD_GETCHAR`, so
+the other tasks run — and may collect — while it waits; it re-derives its
+buffer pointers from the handle after every key. `IMPORT "EDIT"` makes it
+available to every task through `SYS`.
 (`make` does this for every `plugins/*.asm` and writes each record to the
 disk image as a SEQ file named after the source).

@@ -13,10 +13,7 @@ PACK_OBJ     := tools/pack_object.py
 VENV_PY      := .venv/bin/python3
 # Extensions packed as serialized objects (not source strings). Each must
 # correspond to an examples/<name>.admiral whose body ends with `RETURN <var>`.
-OBJECT_EXAMPLES := text hires mc wm ui
-# Extra `--code NAME=record` seeds per object library: WM embeds the native
-# core plugin (UI no longer embeds WM: it IMPORTs the shared one).
-OBJECT_CODE_wm := WMCORE=$(BUILD)/plugin_wmcore.bin
+OBJECT_EXAMPLES := text hires mc
 # VICE — install VICE and the binaries are at these paths on macOS.
 # Override with `make C1541=... X64=...` for other locations.
 VICE_BIN     := /Applications/vice-arm64-gtk3-3.9/bin
@@ -80,10 +77,9 @@ $(BUILD)/%.bin: $(EXAMPLES_DIR)/%.admiral $(PACK) | $(BUILD)
 # and gets the dict directly.
 define OBJECT_RULE
 $$(BUILD)/$1.bin: $$(EXAMPLES_DIR)/$1.admiral $$(PACK_OBJ) $$(PRG) $$(GFX_BINS) | $$(BUILD)
-	$$(VENV_PY) $$(PACK_OBJ) $$< $$@ $(shell echo $1 | tr a-z A-Z) --code $$(GFX_BINS) $$(OBJECT_CODE_$1)
+	$$(VENV_PY) $$(PACK_OBJ) $$< $$@ $(shell echo $1 | tr a-z A-Z) --code $$(GFX_BINS)
 endef
 $(foreach name,$(OBJECT_EXAMPLES),$(eval $(call OBJECT_RULE,$(name))))
-$(BUILD)/wm.bin: $(BUILD)/plugin_wmcore.bin
 
 # Bundle admiral.prg + every examples/*.admiral (packed) into a fresh .d64
 # via VICE's c1541. `-format` creates a blank disk; subsequent `-write`

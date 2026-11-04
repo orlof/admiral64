@@ -44,11 +44,11 @@
 // -----------------------------------------------------------------------------
 gc_mark:
     // --- Phase 1: roots → gray. ------------------------------------
-    // Kernel root slots (KROOTS, wmcore.asm) are roots too. Marked here,
-    // NOT at gc_mark_phase2 — phase 2 re-enters that label until a clean
-    // pass, and re-graying the roots each pass would never converge.
-    jsr kroots_mark
-    jsr task_gc_mark_all             // every active task's RS is a root set
+    // Every active task's RS, channels and desktop buffer, plus the kernel
+    // root slots (KROOTS). Marked here, NOT at gc_mark_phase2 — phase 2
+    // re-enters that label until a clean pass, and re-graying the roots
+    // each pass would never converge.
+    jsr task_gc_mark_all
     jmp gc_mark_phase2
 
 // gc_mark_rs_range — gray every non-null handle in RS slots [W0 .. ($0A:$0B)).
@@ -456,7 +456,6 @@ gc_compact_advance:
     jmp gc_compact_loop
 
 gc_compact_done:
-    jsr wm_gc_rederef            // moved payloads → refresh WM raw pointers
     lda GC_DEST
     sta NEXT_DATA
     lda GC_DEST+1
@@ -466,16 +465,16 @@ gc_compact_done:
 // -----------------------------------------------------------------------------
 // mem_copy_down — forward copy of W3 bytes from (W2) to (GC_DEST). Shared
 // primitive: used by `gc_compact` (where it slides live data down to close
-// gaps) and by `screen_scroll_up` (where it slides 24 rows up by one row,
-// also a downward-address copy in screen RAM).
+// gaps), by `screen_scroll_up` (where it slides 24 rows up by one row,
+// also a downward-address copy) and by desk_service (disjoint ranges).
 //
 // Page-loop pattern: Y indexes within the current 256-byte page; X counts
 // whole pages (W3+1), then remainder (W3). Only the high bytes of the
 // pointers get bumped (once per page).
 //
-// Forward copy is safe ONLY when source > dest (no aliasing of unread
-// bytes). Both current callers satisfy this — there is no general "memmove"
-// here; the name reflects the direction.
+// Forward copy is safe ONLY when source > dest or the ranges are disjoint
+// (no aliasing of unread bytes). Every caller satisfies this — there is no
+// general "memmove" here; the name reflects the direction.
 //
 // Side effects:
 //   - GC_DEST is advanced to dest + W3 (caller's next-iteration anchor).

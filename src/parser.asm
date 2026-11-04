@@ -214,23 +214,13 @@ ctrl_unwrap_rv:
 // we add.
 // -----------------------------------------------------------------------------
 parser_stmt:
-    // Run/Stop polled at every statement boundary by reading STOP_REQUESTED,
-    // which the IRQ handler sets (bit 7) when it sees the key go down on
-    // its ~16 ms CIA1 poll of PRB row 7 bit 7, and clears when it goes up.
-    // Bit 7 set → the focused task breaks: ERR_BREAK lands in the panic
-    // chain (panic_break consumes the request, so one press breaks one
-    // task) and the REPL recovers via the existing snapshot. A background
-    // task ignores the request (task_break_if_focused). Long inner loops in
-    // builtins won't break here — they don't re-enter parser_stmt — but
-    // tight user-level loops do every iteration.
-    //
-    // The "bit 7 set = break" encoding is deliberate: py65 has RAM default
-    // $00 at STOP_REQUESTED so tests never see a false break despite never
-    // running our IRQ.
-    bit STOP_REQUESTED
-    bpl !nostop+
-    jsr task_break_if_focused
-!nostop:
+    // Break requests (RUN/STOP on this task's desktop, KILL) are polled at
+    // every statement boundary: t_brk[ts_cur] set → ERR_BREAK lands in the
+    // panic chain (panic_break consumes the request) and the REPL recovers
+    // via the existing snapshot. Long inner loops in builtins won't break
+    // here — they don't re-enter parser_stmt — but tight user-level loops
+    // do every iteration.
+    jsr task_brk_check
     // Preemption: the IRQ sets TASK_SWITCH_PENDING; switch here, at a
     // statement boundary, where live state is on FS/RS (GC-safe) and the
     // shared allocator ZP is idle. Cleared before the switch so the running
@@ -241,13 +231,6 @@ parser_stmt:
     sta TASK_SWITCH_PENDING
     jsr task_switch
 !nopre:
-    // A pending desktop repaint runs here too, not only in a key wait: a
-    // task that never reads the keyboard (a counter loop) would otherwise
-    // leave the window desktop unpainted after a focus or desktop change.
-    lda WM_REFRESH_PENDING
-    beq !nopaint+
-    jsr wm_stmt_paint
-!nopaint:
     ldx LEX_TOKEN_KIND
     lda std_hi,x
     pha
@@ -1177,8 +1160,8 @@ stmt_cls:
 // -----------------------------------------------------------------------------
 // stmt_import — `import expr`: the library file named by expr (a STR) is
 // loaded into the system dict SYS (KROOT_SYS) under that name, unless SYS
-// already holds it. Every scope sees SYS (scope_get), so `IMPORT "WM"` then
-// `WM.WINDOW(...)` works in any task, and all tasks share one copy. One
+// already holds it. Every scope sees SYS (scope_get), so `IMPORT "EDIT"` then
+// `EDIT(...)` works in any task, and all tasks share one copy. One
 // statement, so check + load + store are atomic against task switches.
 // -----------------------------------------------------------------------------
 stmt_import:
@@ -1249,8 +1232,8 @@ _sp_loop:
     bne _sp_done
     jsr lexer_next                  // consume `,`
     // BASIC-style trailing comma: `PRINT X,` suppresses the newline (and
-    // the separator space) — lets windowed code place text without the
-    // implicit newline scrolling the bottom row.
+    // the separator space) — lets code place text without the implicit
+    // newline scrolling the bottom row.
     lda LEX_TOKEN_KIND
     cmp #TK_NEWLINE
     beq _sp_no_nl

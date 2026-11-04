@@ -4,10 +4,10 @@
 // KERNAL's IRQ (~60 Hz, fed by our irq_handler stub via SCNKEY) scans the
 // keyboard matrix and drops decoded PETSCII into the 10-byte buffer at $0277.
 // GETIN pops the next byte (0 if empty). KERNAL is normally banked OUT
-// ($01=$35), so we briefly flip it in around each GETIN call.
+// ($01=$34), so we briefly flip it in around each GETIN call.
 //
-// Both routines are V4' so callers use a uniform preamble/postamble contract.
-// Neither allocates, so no GC implications.
+// Only the owner of the shown desktop (DESK_VIS, desk.asm) reads keys; any
+// other task waits by yielding. Neither routine allocates.
 // -----------------------------------------------------------------------------
 
 #importonce
@@ -16,11 +16,9 @@
 #import "preamble.asm"
 
 // -----------------------------------------------------------------------------
-// kbd_getchar — blocking: spin on GETIN until it returns a non-zero PETSCII
-// byte, then return it in A.
-//   in:  (no args)
-//   out: A = PETSCII byte; 0 only for a fullscreen desktop's owner (EDIT):
-//        "your desktop is back, repaint it".
+// kbd_getchar — blocking: yield until this task's desktop is the shown one
+// and GETIN returns a non-zero PETSCII byte, then return it in A. V4'.
+//   out: A = PETSCII byte (never 0).
 // -----------------------------------------------------------------------------
 kbd_getchar:
     ldx ts_cur
@@ -29,38 +27,13 @@ kbd_getchar:
                                      // shell restart (if any) succeeded
     preamble_args(0, 0)
 kbd_getchar_spin:
-    // A pending desktop repaint (focus change, a task's window closed, EDIT
-    // left) runs here, in whichever task is waiting for a key.
-    jsr wm_idle_paint
-    // Only the focused task reads the keyboard; others yield and wait.
     lda ts_cur
-    cmp TASK_FOCUS
+    cmp DESK_VIS
     beq _kgc_read
 _kgc_yield:
-    // WM off + a fullscreen desktop (EDIT without the WM): no yield, EDIT
-    // is modal there. task_switch is a cheap no-op when this is the only
-    // task. (Preemption only fires at parser_stmt boundaries, and an idle
-    // prompt has none.)
-    lda WM_FLAGS
-    and #3
-    cmp #2
-    beq kbd_getchar_spin
-    jsr task_switch
+    jsr task_switch                  // (also serves a pending desktop switch)
     jmp kbd_getchar_spin
 _kgc_read:
-    // The owner of a fullscreen desktop that just came back on screen gets
-    // a 0 "key": repaint yourself (wmcore.asm desktops).
-    lda DESK_REDRAW
-    beq _kgc_getin
-    lda WM_FLAGS
-    and #2
-    beq _kgc_getin
-    lda #0
-    sta DESK_REDRAW
-    jsr screen_color_fill
-    lda #0
-    jmp postamble
-_kgc_getin:
     // Steady-state $01 = MEM_NORMAL ($34). Two INCs → $36 (KERNAL+I/O in)
     // for the GETIN call; two DECs back to $34.
     inc $01
@@ -75,7 +48,6 @@ _kgc_getin:
 
 // -----------------------------------------------------------------------------
 // kbd_poll — non-blocking: one GETIN read, return whatever it gave.
-//   in:  (no args)
 //   out: A = PETSCII byte (may be 0 when buffer empty).
 // -----------------------------------------------------------------------------
 kbd_poll:

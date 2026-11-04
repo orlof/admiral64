@@ -7,8 +7,8 @@ from conftest import W0, W1, FSP_ZP, RSP_ZP, NEXT_HANDLE_ZP
 # Task 0's stacks live in its task block, carved from the handle end at boot
 # (task_boot0): FS first, RS on top of it, RS end = block end = the handle
 # ceiling before the carve.
-TASK0_BLOCK_SIZE = 0xDA0
-TB_STACKS = 0x1A0
+TASK0_BLOCK_SIZE = 0xD9C
+TB_STACKS = 0x19C
 TASK0_FS_SIZE = 0x800
 
 

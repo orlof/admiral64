@@ -15,7 +15,7 @@ same name the user will type into LOAD("...").
 
 --code seeds extra records onto the pack-time disk before the source runs,
 each under its file stem uppercased: `--code build/gfx/hires_plot.bin` makes
-`LOAD("HIRES_PLOT")` resolve inside the source; `--code WM=build/wm.bin`
+`LOAD("HIRES_PLOT")` resolve inside the source; `--code NAME=path`
 names the record explicitly (any record stream, not only TYPE_CODE). This is how the graphics
 libraries pull their TYPE_CODE primitives (plugins/gfx/*.asm, built by
 tools/build_plugin.py) into the dict they SAVE — the primitives never ship
@@ -79,7 +79,7 @@ def pack(prg: Path, vs: Path, src: Path, save_name: str,
 
 def code_records(paths: list[str]) -> dict[bytes, bytes]:
     """{b"HIRES_PLOT": bytes, ...} from build/gfx/hires_plot.bin etc.
-    `NAME=path` names the record explicitly (WMCORE=build/plugin_wmcore.bin)."""
+    `NAME=path` names the record explicitly."""
     out = {}
     for p in paths:
         name, _, path = p.rpartition("=")

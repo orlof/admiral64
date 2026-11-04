@@ -7,6 +7,7 @@ later layer; these drive the switch cooperatively via YIELD.
 
 Because scopes are isolated, the observable shared channel here is the screen:
 each context has its own cursor, so tasks write to distinct cells via CURSOR.
+Desktops, the keyboard owner, RUN/STOP and KILL are in test_desktop.py.
 """
 from __future__ import annotations
 
@@ -14,7 +15,6 @@ import pytest
 
 from conftest import RV
 from test_parser import _eval, _eval_str
-from test_wm import run as wrun
 
 SCREEN = 0x0400
 
@@ -163,27 +163,6 @@ def test_getc_yields_to_task_while_waiting(hd):
     assert scr(hd, 0, 14) == 0x19       # 'Y' — task ran during the GETC wait
 
 
-def test_each_task_writes_to_its_own_window(hw):
-    # The crash fix: current-window is per-task. Task 1 opens window A and
-    # prints into it; main opens window B and prints into it. Neither's output
-    # lands in the other's window (shared global current-window used to cross
-    # them and overflow a heap buffer -> GC JAM).
-    # (The task stays alive on a YIELD: a task's window closes when it exits.
-    # The WM library is handed to the task through its ENV.)
-    h = hw
-    src = ('SPAWN("A = WM.WINDOW(X=2, Y=2, W=8, H=4, T=\\"A\\")\\nPRINT \\"X\\"\\nYIELD()", <"WM": WM>)\n'
-           'YIELD()\n'                                   # task: opens A, prints X, parks
-           'B = WM.WINDOW(X=20, Y=2, W=8, H=4, T="B")\n'
-           'PRINT "Y"')
-    wrun(h, src, max_steps=40_000_000)
-    # A interior origin (3,3); X there. B interior origin (21,3); Y there.
-    assert scr(h, 3, 3) == 0x18       # 'X' in task's window A
-    assert scr(h, 21, 3) == 0x19      # 'Y' in main's window B
-    # A's cell must NOT hold main's 'Y' and vice versa (no cross-write).
-    assert scr(h, 3, 3) != 0x19
-    assert scr(h, 21, 3) != 0x18
-
-
 def test_only_focused_task_reads_keyboard(hd):
     # Focus gates the keyboard: task 0 (REPL) is focused at boot; a spawned
     # task's GETC must NOT steal keys — it yields until focused. Here the
@@ -222,21 +201,6 @@ def test_key_returns_none_without_focus(hd):
     assert scr(hd, 0, 16) == 0x01       # the focused main got it
 
 
-def test_focus_cycle_hands_keyboard_to_task(h):
-    # task_focus_next moves focus to the next active task; then that task's
-    # GETC reads while the (now unfocused) main would yield.
-    from test_parser import _stub_getin_queue
-    from test_str import place_str
-    _stub_getin_queue(h, bytes([ord("Z"), 0, 0]))
-    src = 'SPAWN("K = GETC()\\nCURSOR(0,17)\\nPRINT K")\nYIELD()'
-    handle = place_str(h, h.scratch, list(src.encode("ascii")))
-    h.rs_push(handle)
-    # Simulate a C= tap: hand focus to task 1 before running.
-    h.mpu.memory[h.sym["TASK_FOCUS"]] = 1
-    h.call("parser_eval", max_steps=20_000_000)
-    assert scr(h, 0, 17) == 0x1A        # 'Z' read by the now-focused task
-
-
 def test_line_editor_state_is_per_task(h):
     """The in-progress line edit (repl_line_buf + anchor/base_col/len) must
     round-trip per task. Two shells (main REPL + a spawned shell's INPUT) each
@@ -247,9 +211,7 @@ def test_line_editor_state_is_per_task(h):
     LEN = h.sym["repl_line_len"]
     ANCHOR = h.sym["repl_line_anchor_row"]
     BASE = h.sym["repl_base_col"]
-    # Task 1 needs a task block (SPAWN carves it); park it on a YIELD. Both
-    # tasks are fullscreen (wm_cur_h == 0) so ts_load_target_zp's
-    # wm_reactivate takes the safe no-list path.
+    # Task 1 needs a task block (SPAWN carves it); park it on a YIELD.
     run(h, 'SPAWN("YIELD()")\nYIELD()')
 
     # Task 0 is mid-edit on "MAIN" at anchor row 5, base col 1.
@@ -279,77 +241,6 @@ def test_line_editor_state_is_per_task(h):
     assert h.mpu.memory[LEN] == 4
     assert h.mpu.memory[ANCHOR] == 5    # not 20 — the bug's smoking gun
     assert h.mpu.memory[BASE] == 1
-
-
-# --- window lifecycle across tasks -------------------------------------------
-
-def _windows_handle(h):
-    return h.read_word(h.sym["KROOTS_BASE"] + 2 * 2)        # KROOT_WINDOWS
-
-
-def _windows_len(h):
-    ptr = h.read_word(_windows_handle(h))              # H_PTR
-    return h.read_word(ptr)                            # O_LEN
-
-
-def test_resume_after_window_closed_falls_back_to_root(hw):
-    """A task suspended with window A current; A vanishes from WINDOWS while
-    it sleeps (another task closed it). On resume the task must reattach to
-    ROOT instead of panicking in wm_reactivate → error_handler."""
-    h = hw
-    src = ('SPAWN("W = WM.WINDOW(X=2, Y=2, W=10, H=5, T=\\"A\\")\\nYIELD()\\nCURSOR(0, 20)\\nPRINT \\"K\\"", <"WM": WM>)\n'
-           'YIELD()')
-    wrun(h, src, max_steps=40_000_000)
-    assert _windows_len(h) == 2
-    # Drop the task's window from WINDOWS (last element): O_LEN = 1.
-    h.write_word(h.read_word(_windows_handle(h)), 1)
-    # Resume the task from a fresh main program.
-    run(h, 'YIELD()', max_steps=20_000_000)
-    assert scr(h, 0, 20) == 0x0B        # 'K' printed via ROOT, no panic
-    assert h.mpu.memory[h.sym["t_state"] + 1] == 0     # ...and the task ran to its end
-
-
-def test_task_exit_closes_its_window(hw):
-    """A task that opened a window and exits normally: the kernel drops the
-    window from WINDOWS and requests a repaint (WM_REFRESH_PENDING); the
-    WM library's REFRESH then erases its frame."""
-    h = hw
-    wrun(h, 'SPAWN("W = WM.WINDOW(X=2, Y=2, W=10, H=5, T=\\"A\\")", <"WM": WM>)\nYIELD()',
-         max_steps=40_000_000)
-    assert h.mpu.memory[h.sym["t_state"] + 1] == 0     # task exited
-    assert _windows_len(h) == 1                        # only ROOT left
-    assert h.mpu.memory[h.sym["WM_REFRESH_PENDING"]] == 1
-    assert scr(h, 2, 2) == 0x70                        # stale frame until a repaint
-    wrun(h, 'WM.REFRESH()')
-    assert scr(h, 2, 2) != 0x70                        # frame corner repainted
-    assert h.mpu.memory[h.sym["WM_REFRESH_PENDING"]] == 0
-
-
-def test_task_exit_closes_all_its_windows(hw):
-    """Every window the task opened goes, not only its current one: a task
-    that opened A and B, USEd A and exited used to leave B in WINDOWS for
-    good (its handle died with the task's scope, nobody could CLOSE it)."""
-    h = hw
-    wrun(h, 'SPAWN("A = WM.WINDOW(X=2, Y=2, W=10, H=5, T=\\"A\\")\\n'
-            'B = WM.WINDOW(X=20, Y=2, W=10, H=5, T=\\"B\\")\\nWM.USE(P=A)", <"WM": WM>)\n'
-            'YIELD()', max_steps=40_000_000)
-    assert h.mpu.memory[h.sym["t_state"] + 1] == 0
-    assert _windows_len(h) == 1                        # only ROOT left
-    assert h.mpu.memory[h.sym["WM_REFRESH_PENDING"]] == 1
-
-
-def test_task_exit_keeps_borrowed_window(hw):
-    """A window belongs to the task that opened it ("O"): one that merely
-    USEd another task's window leaves it in place when it exits."""
-    h = hw
-    wrun(h, 'C = WM.WINDOW(X=2, Y=2, W=10, H=5, T="C")\n'
-            'WM.USE(P=ROOT)\n'
-            'SPAWN("WM.USE(P=C)\\nPRINT \\"X\\"", <"WM": WM, "C": C>)\n'
-            'YIELD()', max_steps=40_000_000)
-    assert h.mpu.memory[h.sym["t_state"] + 1] == 0
-    assert _windows_len(h) == 2                        # ROOT + C
-    assert scr(h, 3, 3) == 0x18                        # 'X' landed in C
-    assert h.mpu.memory[h.sym["WM_REFRESH_PENDING"]] == 0
 
 
 # --- panics inside a spawned task --------------------------------------------
@@ -411,24 +302,6 @@ def test_panic_in_task_restarts_task_shell(hd):
     assert hd.mpu.memory[hd.sym["t_state"] + 1] == 1   # task parked in its shell
 
 
-def test_panic_in_windowed_task_keeps_its_window(hw):
-    """The task's output target after a panic is its own window, not ROOT."""
-    hd = hw
-    body = ('W = WM.WINDOW(X=2, Y=2, W=12, H=6, T="A")\n'
-            'SHELL = "PRINT \\"Z\\"\\nYIELD()"\n'
-            'FOO')
-    src = ('WM = LOAD("WM")\n'
-           'SPAWN("' + _q(body) + '", <"WM": WM>)\n'
-           'YIELD()')
-    _run_through_panics(hd, src)
-    # The error text and the 'Z' both landed inside A's interior (cols 3..12,
-    # rows 3..6): the '?' of "?ERR" is the first cell written.
-    inside = [scr(hd, c, r) for r in range(3, 7) for c in range(3, 13)]
-    assert 0x3F in inside                   # '?'
-    assert 0x1A in inside                   # 'Z'
-    assert scr(hd, 0, 0) in (0x00, 0x20)     # nothing spilled into ROOT's corner
-
-
 # --- suspended task vs. another task's GC compaction ---------------------------
 
 def test_suspended_task_lexer_survives_compaction(h):
@@ -445,25 +318,6 @@ def test_suspended_task_lexer_survives_compaction(h):
            'YIELD()')                               # resume the task
     run(h, src, max_steps=30_000_000)
     assert scr(h, 0, 21) == 0x11        # 'Q' — parsed from the moved source
-
-
-def test_gc_keeps_suspended_task_window(h):
-    """A suspended task's current window (block TB_WMCUR) is a GC root. A
-    task that does not keep its window in a variable (SEND(Q, WM.WINDOW(..))
-    and USE) would otherwise lose it once another task CLOSEs it: the dict
-    is freed, the handle may be reused by a new window, wm_find_idx_c
-    accepts that one and the task writes into the wrong window."""
-    from test_wmcore import _free_list
-    run(h, 'SPAWN("YIELD()")\nYIELD()')               # task 1 parked on YIELD
-    TB_WMCUR = 0x19C                                   # defs.asm
-    blk = h.mpu.memory[h.sym["t_blk_lo"] + 1] | (h.mpu.memory[h.sym["t_blk_hi"] + 1] << 8)
-    win = h.alloc_str(16)                              # referenced from nowhere else
-    h.write_word(blk + TB_WMCUR, win)
-    h.call("gc_collect")
-    assert win not in _free_list(h)
-    h.write_word(blk + TB_WMCUR, 0)                    # fullscreen: no root
-    h.call("gc_collect")
-    assert win in _free_list(h)
 
 
 # --- HW-stack image restore is NMI-safe --------------------------------------
@@ -524,7 +378,7 @@ def test_shell_retry_guard_is_per_task(hd):
     assert hd.mpu.memory[guard + 1] == 0
 
 
-# --- IRQ: focus chord + time slice --------------------------------------------
+# --- IRQ: time slice (the desktop chord is in test_desktop.py) ---------------
 
 def _irq(h):
     """Run irq_handler once as the hardware would (RTI frame), with KERNAL
@@ -545,25 +399,6 @@ def _irq(h):
 def _keys_row7(h, pressed_bits):
     # irq_handler selects row 7, reads PRB, inverts: a pressed key is a 0 bit.
     h.mpu.memory[0xDC01] = (~pressed_bits) & 0xFF
-
-
-def test_focus_cycles_on_ctrl_cbm_chord_only(h):
-    h.mpu.memory[h.sym["t_state"] + 1] = 1            # a second task to focus
-    focus = h.sym["TASK_FOCUS"]
-    _keys_row7(h, 0x20)                               # bare C=
-    _irq(h)
-    assert h.mpu.memory[focus] == 0                   # no longer a hotkey
-    _keys_row7(h, 0x24)                               # CTRL + C=
-    _irq(h)
-    assert h.mpu.memory[focus] == 1
-    assert h.mpu.memory[h.sym["WM_REFRESH_PENDING"]] == 2   # focus changed: raise
-    _irq(h)                                           # still held: no repeat
-    assert h.mpu.memory[focus] == 1
-    _keys_row7(h, 0x00)                               # released
-    _irq(h)
-    _keys_row7(h, 0x24)
-    _irq(h)                                           # pressed again → wraps
-    assert h.mpu.memory[focus] == 0
 
 
 def test_time_slice_requests_switch_every_n_ticks(h):
@@ -615,8 +450,8 @@ def test_big_heap_does_not_clobber_task_state(h):
 
 # --- task blocks: carve, free list, GC retry, GC invisibility -----------------
 
-TASK_BLOCK_SIZE = 0x9A0          # defs.asm (runtime block)
-TASK0_BLOCK_SIZE = 0xDA0
+TASK_BLOCK_SIZE = 0x99C          # defs.asm (runtime block)
+TASK0_BLOCK_SIZE = 0xD9C
 TB_ZPSAVE = 0x100
 
 
@@ -863,84 +698,6 @@ def test_waiting_task_channel_is_a_gc_root(h):
            'SEND(E["Q"], 1)\n'
            'RECV(E["D"])')
     assert _eval(h, src, max_steps=10_000_000) == 2
-
-
-# --- RUN/STOP goes to the focused task -----------------------------------------
-# STOP_REQUESTED ($4B) is what the IRQ latches on a RUN/STOP press; the tests
-# set it by hand (no IRQ runs in py65). POKE(75, 128) does the same from
-# inside a program, at a chosen point.
-
-STOP_REQUESTED_ZP = 0x4B
-
-
-def test_runstop_breaks_only_the_focused_task(hd):
-    """Two tasks running, the spawned one focused (CTRL+C=): RUN/STOP must
-    end THAT task. Before, the latch was global and the first task to reach
-    a statement boundary died — main, here. The press is consumed by the
-    break, so main (which inherits the focus) runs on."""
-    src = ('SPAWN("WHILE 1:\\n  YIELD()")\n'
-           'YIELD()\n'
-           'CURSOR(0, 18)\nPRINT "M"')
-    hd.mpu.memory[STOP_REQUESTED_ZP] = 0x80
-    hd.mpu.memory[hd.sym["TASK_FOCUS"]] = 1
-    _run_through_panics(hd, src)
-    assert hd.mpu.memory[hd.sym["t_state"] + 1] == 0   # the focused task broke
-    assert scr(hd, 0, 18) == 0x0D                      # 'M': main ran on
-    assert hd.mpu.memory[STOP_REQUESTED_ZP] == 0       # one press, one break
-    assert hd.mpu.memory[hd.sym["TASK_FOCUS"]] == 0    # focus passed to main
-
-
-def test_runstop_spares_a_background_task(h):
-    """Focus on main: a RUN/STOP that lands while the background task runs
-    leaves it alone (it finishes its body) and breaks main at its next
-    statement instead."""
-    from test_str import place_str
-    from conftest import ERROR_CODE_ZP
-    src = ('SPAWN("POKE(75, 128)\\nCURSOR(0, 19)\\nPRINT \\"T\\"")\n'
-           'YIELD()\n'
-           'CURSOR(0, 18)\nPRINT "M"')
-    handle = place_str(h, h.scratch, list(src.encode("ascii")))
-    h.rs_push(handle)
-    h.call("parser_eval", max_steps=10_000_000, expect_panic=True)
-    assert h.mpu.memory[ERROR_CODE_ZP] == 0x08         # ERR_BREAK, in main
-    assert h.mpu.memory[h.sym["ts_cur"]] == 0
-    assert scr(h, 0, 19) == 0x14                       # 'T': the task finished
-    assert scr(h, 0, 18) == 0x00                       # main broke before 'M'
-    assert h.mpu.memory[STOP_REQUESTED_ZP] == 0        # consumed
-
-
-def test_runstop_does_not_wake_an_unfocused_sleeper(h):
-    """SLEEP's wait loop checks RUN/STOP too: an unfocused sleeping task
-    keeps sleeping; the focused main breaks."""
-    from test_str import place_str
-    from conftest import ERROR_CODE_ZP
-    src = ('SPAWN("SLEEP(1000)\\nCURSOR(0, 19)\\nPRINT \\"T\\"")\n'
-           'YIELD()\n'
-           'POKE(75, 128)\n'
-           'YIELD()\n'
-           'CURSOR(0, 18)\nPRINT "M"')
-    handle = place_str(h, h.scratch, list(src.encode("ascii")))
-    h.rs_push(handle)
-    h.call("parser_eval", max_steps=10_000_000, expect_panic=True)
-    assert h.mpu.memory[ERROR_CODE_ZP] == 0x08
-    assert h.mpu.memory[h.sym["ts_cur"]] == 0
-    assert h.mpu.memory[h.sym["t_state"] + 1] == 1     # still sleeping
-    assert scr(h, 0, 19) == 0x00                       # never printed 'T'
-
-
-def test_runstop_breaks_a_focused_sleeper(hd):
-    """The focused task's SLEEP is cut short by RUN/STOP (the wait would
-    otherwise run its full course); main is not broken afterwards."""
-    src = ('SPAWN("SLEEP(1000)\\nCURSOR(0, 19)\\nPRINT \\"T\\"")\n'
-           'YIELD()\n'
-           'POKE(75, 128)\n'
-           'YIELD()\n'
-           'CURSOR(0, 18)\nPRINT "M"')
-    hd.mpu.memory[hd.sym["TASK_FOCUS"]] = 1
-    _run_through_panics(hd, src)
-    assert hd.mpu.memory[hd.sym["t_state"] + 1] == 0   # the sleeper broke
-    assert scr(hd, 0, 19) == 0x00
-    assert scr(hd, 0, 18) == 0x0D                      # 'M': main ran on
 
 
 # --- scheduler: a RECV-blocked task must not end the runnable scan -----------

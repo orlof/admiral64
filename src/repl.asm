@@ -59,7 +59,7 @@
 // ts_load_target_zp in task.asm, via the t_ledit table). Two concurrent
 // shells — the main REPL and a spawned shell's INPUT() — are each parked
 // mid-edit inside _rpl_read_line's kbd_getchar spin; without per-task state
-// they share one buffer and cross-write each other's text and windows. Keep
+// they share one buffer and cross-write each other's text. Keep
 // these 7 contiguous and in sync with REPL_LEDIT_N.
 repl_ledit_scalars:
 repl_line_len:    .byte 0
@@ -510,19 +510,16 @@ _rrl_hist_down_load:
 
 // --- finish -----------------------------------------------------------------
 _rrl_finish:
-    // Park the screen cursor at end-of-line (clamped to the target width —
-    // the caller's $0D newline doesn't care, but the cell must be inside
-    // the window).
+    // Park the screen cursor at end-of-line (clamped to the row — the
+    // caller's $0D newline doesn't care, but the cell must be on it).
     lda repl_line_len
     sec
     sbc repl_view_shift
     clc
     adc repl_base_col
-    cmp wm_w
+    cmp #SCREEN_COLS
     bcc !+
-    lda wm_w
-    sec
-    sbc #1
+    lda #SCREEN_COLS-1
 !:
     sta SCREEN_COL
     rts
@@ -535,22 +532,17 @@ _rrl_finish:
 // stale glyphs left behind when the new line is shorter than the previous one
 // (a backspace, or a history recall onto a now-shorter buffer).
 //
-// Cells are written through _scr_write_cell so the WM write-through mirrors
-// them to the screen, and every column bound comes from the current target's
-// width (wm_w = 40 at boot → byte-identical to the old fullscreen behavior).
-// In a window narrower than the line, the tail beyond the last visible
-// column is simply not shown (the line buffer still holds it) — the REPL
-// has no horizontal scroll. Known limitation; use a wide window for the
-// REPL.
-//   clobbers: A, X, Y, W2 (+ WM row ptrs).
+// Cells are written straight into the row (W2 from scr_row_offset_to_w2:
+// the task's output desktop, shown or buffered).
+//   clobbers: A, X, Y, W2.
 // -----------------------------------------------------------------------------
 _rpl_redraw:
     lda repl_line_anchor_row
     sta SCREEN_ROW
-    jsr scr_row_offset_to_w2         // W2 = target row base (+ WM ptrs)
+    jsr scr_row_offset_to_w2         // W2 = row base on the output desktop
 
     // Horizontal scroll: keep the cursor inside the text columns
-    // [base_col .. wm_w). textwidth = wm_w - base_col.
+    // [base_col .. 40). textwidth = 40 - base_col.
     lda repl_view_shift
     cmp repl_line_pos
     bcc !+
@@ -558,7 +550,7 @@ _rpl_redraw:
     lda repl_line_pos                // shift > pos → shift = pos
     sta repl_view_shift
 !:
-    lda wm_w
+    lda #SCREEN_COLS
     sec
     sbc repl_base_col
     sta repl_scroll_tmp              // textwidth
@@ -589,7 +581,7 @@ _rpl_redraw:
 _rrd_ind_prompt:
     lda repl_prompt_last             // restore the prompt's last cell
 _rrd_ind_write:
-    jsr _scr_write_cell
+    sta (W2),y
 _rrd_after_ind:
 
     ldx repl_view_shift
@@ -605,17 +597,17 @@ _rrd_loop:
     clc
     adc repl_base_col                // y = base_col + (x - shift)
     tay
-    cpy wm_w
-    bcs _rrd_clip                    // ran off the window's right edge
+    cpy #SCREEN_COLS
+    bcs _rrd_clip                    // ran off the right edge
     pla
-    jsr _scr_write_cell              // mirrors to screen when owned
+    sta (W2),y
     inx
     jmp _rrd_loop
 _rrd_clip:
     pla                              // balance the stash; stop painting
 _rrd_pad:
-    // Erase every cell from the first unpainted column through the target's
-    // right edge so a shrinking line doesn't leave a stale tail visible.
+    // Erase every cell from the first unpainted column through the right
+    // edge so a shrinking line doesn't leave a stale tail visible.
     txa                              // x = last painted buffer index
     sec
     sbc repl_view_shift
@@ -624,11 +616,11 @@ _rrd_pad:
     tay
     lda #$20                         // screen-code space
 _rrd_pad_loop:
-    cpy wm_w
+    cpy #SCREEN_COLS
     bcs _rrd_pad_done
-    jsr _scr_write_cell
+    sta (W2),y
     iny
-    bne _rrd_pad_loop                // never wraps to 0 (wm_w <= 40)
+    bne _rrd_pad_loop                // never wraps to 0
 _rrd_pad_done:
 
     // Cursor at base_col + (pos - shift); the clamp above guarantees it fits.

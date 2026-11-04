@@ -2,7 +2,7 @@
 // Builtin-name table for try_builtin_lookup: entries sorted by name
 // length; each is .byte len, chars, <impl, >impl; terminated by 0.
 
-// 46 names, 319 bytes
+// 48 names, 336 bytes
 
 builtin_names:
     .byte 2, $49, $44, <builtin_id, >builtin_id
@@ -29,6 +29,7 @@ builtin_names:
     .byte 4, $43, $4F, $44, $45, <builtin_code, >builtin_code
     .byte 4, $45, $58, $45, $43, <builtin_exec, >builtin_exec
     .byte 4, $47, $45, $54, $43, <builtin_getc, >builtin_getc
+    .byte 4, $4B, $49, $4C, $4C, <builtin_kill, >builtin_kill
     .byte 4, $4C, $4F, $41, $44, <builtin_load, >builtin_load
     .byte 4, $50, $45, $45, $4B, <builtin_peek, >builtin_peek
     .byte 4, $50, $4F, $4B, $45, <builtin_poke, >builtin_poke
@@ -50,5 +51,6 @@ builtin_names:
     .byte 6, $43, $55, $52, $53, $4F, $52, <builtin_cursor, >builtin_cursor
     .byte 6, $46, $4F, $52, $4D, $41, $54, <builtin_format, >builtin_format
     .byte 6, $4C, $4F, $43, $41, $4C, $53, <builtin_locals, >builtin_locals
+    .byte 7, $44, $45, $53, $4B, $54, $4F, $50, <builtin_desktop, >builtin_desktop
     .byte 7, $47, $4C, $4F, $42, $41, $4C, $53, <builtin_globals, >builtin_globals
     .byte 0

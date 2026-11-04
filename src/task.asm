@@ -7,7 +7,8 @@
 // B0-B7, LEX_*, SCREEN_ROW/COL, CURRENT_SCOPE/ROOT_SCOPE, METHOD_RECEIVER),
 // and the 6510 hardware stack (page $01), copy-swapped through a per-task
 // buffer. SHARED (never swapped): the heap allocator + GC ($20-$30, $48),
-// WM_FLAGS, STOP_REQUESTED — one heap, one screen. Scopes are per-task.
+// DESK_VIS/DESK_ON — one heap, one screen. Scopes are per-task; so is the
+// output desktop (t_out, desk.asm).
 //
 // Scheduling: cooperative via YIELD(), plus preemption — the jiffy IRQ sets
 // TASK_SWITCH_PENDING and parser_stmt switches at the next statement boundary
@@ -24,7 +25,7 @@
 // first so the offsets are the same for every block):
 //   +$000  HW-stack image (256)      +$100  ZP file (53 of 64)
 //   +$140  lexer indent state (17/20) +$154  line editor (72)
-//   +$19C  current window handle     +$1A0  FS, then RS (sizes per block type)
+//   +$19C  FS, then RS (sizes per block type)
 // -----------------------------------------------------------------------------
 
 #importonce
@@ -73,9 +74,18 @@ t_wake_lo:   .fill MAX_TASKS, 0
 t_wake_hi:   .fill MAX_TASKS, 0
 t_res_lo:    .fill MAX_TASKS, 0
 t_res_hi:    .fill MAX_TASKS, 0
-// Fullscreen desktop (EDIT): 2 = the task holds one (WM_FLAGS bit 1 while it
-// runs, set at switch-in), 0 = none. See wmcore.asm "desktops".
-t_desk:      .fill MAX_TASKS, 0
+// Desktops (desk.asm). t_scr = the task's own desktop buffer (1000-byte
+// TYPE_STR; 0 = it owns no desktop — task 0 owns desktop 0 regardless and
+// gets its buffer with the first DESKTOP() anywhere); a GC root
+// (task_gc_mark_all). t_out = the desktop (task index) the task prints on:
+// its own once it owns one, else the parent's at SPAWN. t_brk = break
+// request: $80 → ERR_BREAK at the task's next statement boundary or wait
+// loop (task_brk_check); set by the IRQ (RUN/STOP, for the shown desktop's
+// owner) and by KILL.
+t_scr_lo:    .fill MAX_TASKS, 0
+t_scr_hi:    .fill MAX_TASKS, 0
+t_out:       .fill MAX_TASKS, 0
+t_brk:       .fill MAX_TASKS, 0
 // Free runtime task blocks (LIFO; link = first word of the block). 0 = none.
 tb_free:     .word 0
 // FS floor of the RUNNING task (t_blk + TB_STACKS): preamble's overflow
@@ -88,16 +98,16 @@ fs_floor:    .word 0
 .const T_LEDIT_SCAL_N = 7        // = REPL_LEDIT_N (repl.asm); kept in sync
 
 // -----------------------------------------------------------------------------
-// _tb_ptr — $4C/$4D (WM_SCR_PTR, transient scratch outside the saved ZP
-// ranges) = t_blk[X] + A:Y (lo:hi offset). Leaf; preserves X.
+// _tb_ptr — TB_PTR ($4C/$4D, transient scratch outside the saved ZP ranges)
+// = t_blk[X] + A:Y (lo:hi offset). Leaf; preserves X.
 // -----------------------------------------------------------------------------
 _tb_ptr:
     clc
     adc t_blk_lo,x
-    sta $4C
+    sta TB_PTR
     tya
     adc t_blk_hi,x
-    sta $4D
+    sta TB_PTR+1
     rts
 
 // -----------------------------------------------------------------------------
@@ -179,54 +189,16 @@ _tb_set_floor:
     sta fs_floor+1
     rts
 
-// -----------------------------------------------------------------------------
-// task_get_wmcur — W0 = task X's current-window handle: live wm_cur_h for
-// the running task, the block-saved copy for a suspended one. Clobbers A, Y,
-// $4C/$4D.
-// -----------------------------------------------------------------------------
-task_get_wmcur:
-    cpx ts_cur
-    bne _tgw_saved
-    lda wm_cur_h
-    sta W0
-    lda wm_cur_h+1
-    sta W0+1
-    rts
-_tgw_saved:
-    lda #<TB_WMCUR
-    ldy #>TB_WMCUR
-    jsr _tb_ptr
-    ldy #0
-    lda ($4C),y
-    sta W0
-    iny
-    lda ($4C),y
-    sta W0+1
-    rts
-
 // Preemption flag: set by the IRQ, checked (and cleared) at parser_stmt.
 TASK_SWITCH_PENDING: .byte 0
 // Ticks left in the current slice (defs.asm TASK_SLICE_TICKS; IRQ counts down).
 TASK_TICKS:          .byte 0
 
-// Keyboard focus: the task index whose kbd_getchar/GETC may read keys. Other
-// tasks' input waits (yields) until focused. Cycled by the CTRL+C= chord
-// via the IRQ. CBM_LAST latches the chord level for edge detection.
-TASK_FOCUS: .byte 0
+.label KROOTS_BASE = KROOTS          // (exported for the tests; code uses KROOTS)
+// IRQ edge latches: the CTRL+C= chord level (desktop switch) and the
+// RUN/STOP level seen by the previous tick (a press requests one break).
 CBM_LAST:   .byte 0
-// RUN/STOP level seen by the previous IRQ tick (edge detection: a press
-// requests one break, STOP_REQUESTED; a release withdraws the request).
 STOP_LAST:  .byte 0
-// Desktops (wmcore.asm): DESK_VIS = the task whose fullscreen desktop shows,
-// $FF = the window desktop. DESK0_FOCUS = the focus to give back when the
-// window desktop returns. DESK_REDRAW = the shown fullscreen desktop must
-// repaint itself (kbd_getchar hands its owner a 0 "key").
-DESK_VIS:    .byte $FF
-DESK0_FOCUS: .byte 0
-DESK_REDRAW: .byte 0
-// WM_REFRESH_PENDING ($02A7, sys.inc WM_PENDING_ADDR): 1 = window gone, 2 =
-// focus changed (the plugin raises the focused window) -> the WM plugin's
-// REFRESH repaints. Defined in wmcore.asm.
 
 // -----------------------------------------------------------------------------
 // task_init — boot: task 0 = the running REPL; others free.
@@ -235,21 +207,15 @@ task_init:
     lda #0
     sta ts_cur
     sta TASK_SWITCH_PENDING
-    sta TASK_FOCUS
     sta CBM_LAST
     sta STOP_LAST
-    sta STOP_REQUESTED
-    sta DESK_REDRAW
-    sta WM_REFRESH_PENDING
-    sta wm_cur_h                     // fullscreen (fixed RAM: not in the PRG image)
-    sta wm_cur_h+1
+    sta DESK_VIS                     // desktop 0 (task 0's) is the shown one
+    sta DESK_ON
     ldx #2*KROOT_COUNT-1
 !:
-    sta KROOTS,x                     // root slots empty (fixed RAM too)
+    sta KROOTS,x                     // root slots empty (fixed RAM: not in the PRG image)
     dex
     bpl !-
-    lda #$FF
-    sta DESK_VIS                     // the window desktop is showing
     lda #TASK_SLICE_TICKS
     sta TASK_TICKS
     ldx #MAX_TASKS-1
@@ -258,7 +224,10 @@ task_init:
     sta tb_free+1
 _ti_clear:
     sta t_state,x
-    sta t_desk,x
+    sta t_scr_lo,x
+    sta t_scr_hi,x
+    sta t_out,x
+    sta t_brk,x
     sta t_shell_retry,x
     sta t_wait_lo,x
     sta t_wait_hi,x
@@ -272,55 +241,24 @@ _ti_clear:
     sta t_state+0
     rts
 
-// sys_task_cur — SYS_TASK_CUR: A = the running task's index (the WM plugin
-// stamps it into a new window as its owner, "O"). Leaf.
+// sys_task_cur — SYS_TASK_CUR: A = the running task's index. Leaf.
 sys_task_cur:
     lda ts_cur
     rts
 
 // -----------------------------------------------------------------------------
-// task_break_if_focused — the caller saw STOP_REQUESTED's bit 7 (RUN/STOP
-// pressed): break (ERR_BREAK) only if the running task has the keyboard
-// focus. The request is global, so without this whichever task reached a
-// statement boundary first died, regardless of the window selected with
-// CTRL+C=. A background task runs on and the request stays pending until
-// the focused task's next statement (or a release withdraws it). Returns
-// with A clobbered, X/Y kept when the task is not focused. Leaf.
+// task_brk_check — break (ERR_BREAK) if a request is pending for the running
+// task (t_brk: RUN/STOP on its desktop, or KILL). Polled at every statement
+// boundary (parser_stmt) and in the RECV/SLEEP wait loops. The only caller
+// of panic_break, which consumes the request. Returns with X = ts_cur, A
+// clobbered, Y kept when there is no request. Leaf.
 // -----------------------------------------------------------------------------
-task_break_if_focused:
-    lda ts_cur
-    cmp TASK_FOCUS
-    bne !+
+task_brk_check:
+    ldx ts_cur
+    lda t_brk,x
+    beq !+
     jmp panic_break
 !:
-    rts
-
-// -----------------------------------------------------------------------------
-// task_focus_next — advance keyboard focus to the next active task (wraps)
-// that is not on a fullscreen desktop of its own; the current one only if
-// there is no other; $FF (nobody) if there is none at all — say the REPL is
-// in EDIT and its desktop is hidden. Works from TASK_FOCUS = $FF too.
-// Byte-only, IRQ-safe. Leaf.
-// -----------------------------------------------------------------------------
-task_focus_next:
-    ldx TASK_FOCUS
-    ldy #MAX_TASKS
-_tfn_loop:
-    inx
-    cpx #MAX_TASKS
-    bcc !+
-    ldx #0
-!:
-    lda t_state,x
-    beq _tfn_next
-    lda t_desk,x                     // on its own fullscreen desktop
-    beq _tfn_done
-_tfn_next:
-    dey
-    bne _tfn_loop
-    ldx #$FF                         // none: nobody reads keys
-_tfn_done:
-    stx TASK_FOCUS
     rts
 
 // -----------------------------------------------------------------------------
@@ -355,34 +293,31 @@ _tpn_done:
 // (O_LEN = 0 → Y = 1) made the scan stop at the first RECV-blocked task, so
 // a runnable task behind it in slot order never ran — a fed worker never
 // woke, and a task exiting with a blocked neighbour hung in task_exit.
-// A pending RUN/STOP wakes the focused task whatever it waits on (SLEEP,
-// RECV): its wait loop then sees the request and takes the break.
+// A pending break request (t_brk) wakes the task whatever it waits on
+// (SLEEP, RECV): its wait loop then sees the request and takes the break.
 _ts_runnable:
-    bit STOP_REQUESTED
-    bpl !+
-    cpx TASK_FOCUS
-    beq _tsr_rts
-!:
+    lda t_brk,x
+    bne _tsr_rts                     // break pending → runnable (Z clear)
     lda t_wake_lo,x
     ora t_wake_hi,x
     bne _tsr_no                      // sleeping
     lda t_wait_lo,x
-    sta $4E
+    sta TB_PTR2
     ora t_wait_hi,x
     beq _tsr_rts                     // not waiting → runnable
     lda t_wait_hi,x
-    sta $4F
+    sta TB_PTR2+1
     sty ts_y_tmp
     ldy #H_PTR
-    lda ($4E),y
-    sta $4C
+    lda (TB_PTR2),y
+    sta TB_PTR
     iny
-    lda ($4E),y
-    sta $4D
+    lda (TB_PTR2),y
+    sta TB_PTR+1
     ldy #O_LEN
-    lda ($4C),y
+    lda (TB_PTR),y
     iny
-    ora ($4C),y                      // A = O_LEN lo|hi: non-empty → runnable
+    ora (TB_PTR),y                   // A = O_LEN lo|hi: non-empty → runnable
     ldy ts_y_tmp
     cmp #0                           // Z from A again (ldy took it from Y)
     rts
@@ -396,7 +331,7 @@ _tsr_rts:
 // -----------------------------------------------------------------------------
 // ts_save_cur_zp / ts_load_target_zp — copy the 53-byte ZP register file to/
 // from a task's save block. Run before the critical section (jsr-clean). Both
-// use $4C/$4D (WM_SCR_PTR, transient scratch) as the block pointer — it is
+// use $4C/$4D (TB_PTR, transient scratch) as the block pointer — it is
 // outside the saved ranges, so saving/restoring never clobbers a live cell
 // ($08/$09 is SB, a per-task plugin register, and must round-trip intact).
 // -----------------------------------------------------------------------------
@@ -419,7 +354,7 @@ ts_save_cur_zp:
     ldx #ZPS_R1_LO
 _tscz_r1:
     lda $00,x
-    sta ($4C),y
+    sta (TB_PTR),y
     inx
     iny
     cpx #ZPS_R1_HI
@@ -427,7 +362,7 @@ _tscz_r1:
     ldx #ZPS_R2_LO
 _tscz_r2:
     lda $00,x
-    sta ($4C),y
+    sta (TB_PTR),y
     inx
     iny
     cpx #ZPS_R2_HI
@@ -440,7 +375,7 @@ _tscz_r2:
     ldy #16
 _tscz_ind:
     lda indent_stack,y               // indent_depth = indent_stack+16
-    sta ($4C),y
+    sta (TB_PTR),y
     dey
     bpl _tscz_ind
     // line editor: repl_line_buf(64) + repl_ledit_scalars(7) -> block TB_LEDIT
@@ -451,34 +386,23 @@ _tscz_ind:
     ldy #T_LEDIT_BUF_N - 1
 _tscz_lbuf:
     lda repl_line_buf,y
-    sta ($4C),y
+    sta (TB_PTR),y
     dey
     bpl _tscz_lbuf
     // advance pointer past the 64-byte line buffer, then copy the 7 scalars
-    lda $4C
+    lda TB_PTR
     clc
     adc #T_LEDIT_BUF_N
-    sta $4C
+    sta TB_PTR
     bcc !+
-    inc $4D
+    inc TB_PTR+1
 !:
     ldy #T_LEDIT_SCAL_N - 1
 _tscz_lsc:
     lda repl_ledit_scalars,y
-    sta ($4C),y
+    sta (TB_PTR),y
     dey
     bpl _tscz_lsc
-    // save current-window handle -> block TB_WMCUR
-    ldx ts_cur
-    lda #<TB_WMCUR
-    ldy #>TB_WMCUR
-    jsr _tb_ptr
-    ldy #0
-    lda wm_cur_h
-    sta ($4C),y
-    iny
-    lda wm_cur_h+1
-    sta ($4C),y
     rts
 
 ts_load_target_zp:
@@ -496,7 +420,7 @@ ts_load_target_zp:
     ldy #0
     ldx #ZPS_R1_LO
 _tltz_r1:
-    lda (WM_SCR_PTR),y
+    lda (TB_PTR),y
     sta $00,x
     inx
     iny
@@ -504,7 +428,7 @@ _tltz_r1:
     bne _tltz_r1
     ldx #ZPS_R2_LO
 _tltz_r2:
-    lda (WM_SCR_PTR),y
+    lda (TB_PTR),y
     sta $00,x
     inx
     iny
@@ -525,7 +449,7 @@ _tltz_r2:
     jsr _tb_ptr
     ldy #16
 _tltz_ind:
-    lda (WM_SCR_PTR),y
+    lda (TB_PTR),y
     sta indent_stack,y
     dey
     bpl _tltz_ind
@@ -536,54 +460,37 @@ _tltz_ind:
     jsr _tb_ptr
     ldy #T_LEDIT_BUF_N - 1
 _tltz_lbuf:
-    lda (WM_SCR_PTR),y
+    lda (TB_PTR),y
     sta repl_line_buf,y
     dey
     bpl _tltz_lbuf
-    lda WM_SCR_PTR
+    lda TB_PTR
     clc
     adc #T_LEDIT_BUF_N
-    sta WM_SCR_PTR
+    sta TB_PTR
     bcc !+
-    inc WM_SCR_PTR+1
+    inc TB_PTR+1
 !:
     ldy #T_LEDIT_SCAL_N - 1
 _tltz_lsc:
-    lda (WM_SCR_PTR),y
+    lda (TB_PTR),y
     sta repl_ledit_scalars,y
     dey
     bpl _tltz_lsc
-    // restore current-window handle and re-derive buf/geometry from it
     ldx ts_target
-    jsr _tb_set_floor                // preamble guard follows the target
-    lda #<TB_WMCUR
-    ldy #>TB_WMCUR
-    jsr _tb_ptr
-    ldy #0
-    lda ($4C),y
-    sta wm_cur_h
-    iny
-    lda ($4C),y
-    sta wm_cur_h+1
-    // WM_FLAGS bit 1 = this task owns the shown-or-hidden fullscreen desktop
-    // (raw screen writes). Bit 2 is the IRQ's, hence the sei.
-    ldx ts_target
-    php
-    sei
-    lda WM_FLAGS
-    and #$FF-2
-    ora t_desk,x
-    sta WM_FLAGS
-    plp
-    jmp wm_reactivate                // (rts from there)
+    jmp _tb_set_floor                // preamble guard follows the target
 
 // -----------------------------------------------------------------------------
-// task_switch — round-robin to the next active task; no-op if alone. The HW-
-// stack swap is a jsr/push/pull-free critical section; the image pointers
-// ($4C/$4D for the saver, $4E/$4F for the loader — both transient WM
-// scratch) are computed before the swap so no block is page-aligned.
+// task_switch — serve a pending desktop switch, then round-robin to the next
+// active task; no-op if alone. Every yield point comes through here
+// (parser_stmt preemption, kbd_getchar, RECV, SLEEP, YIELD), so the screen
+// follows DESK_VIS within a statement of the chord. The HW-stack swap is a
+// jsr/push/pull-free critical section; the image pointers (TB_PTR for the
+// saver, TB_PTR2 for the loader) are computed before the swap so no block
+// is page-aligned.
 // -----------------------------------------------------------------------------
 task_switch:
+    jsr desk_service
     jsr ts_pick_next
     cpx ts_cur
     bne !+
@@ -593,17 +500,17 @@ task_switch:
     jsr ts_save_cur_zp
     jsr ts_load_target_zp
 
-    // Image pointers: $4C/$4D = hwbuf[cur], $4E/$4F = hwbuf[target].
+    // Image pointers: TB_PTR = hwbuf[cur], TB_PTR2 = hwbuf[target].
     ldx ts_cur
     lda t_blk_lo,x
-    sta $4C
+    sta TB_PTR
     lda t_blk_hi,x
-    sta $4D
+    sta TB_PTR+1
     ldx ts_target
     lda t_blk_lo,x
-    sta $4E
+    sta TB_PTR2
     lda t_blk_hi,x
-    sta $4F
+    sta TB_PTR2+1
 
     // --- critical section: no jsr / push / pull until the rts ---
     // IRQ-off: a timer IRQ mid-swap would push onto the stack we are copying.
@@ -618,7 +525,7 @@ _tsw_sv:
     iny
     beq _tsw_sv_done
     lda $0100,y
-    sta ($4C),y                      // hwbuf[cur][y]
+    sta (TB_PTR),y                      // hwbuf[cur][y]
     jmp _tsw_sv
 _tsw_sv_done:
 
@@ -634,7 +541,7 @@ _tsw_ld:
     iny
     beq _tsw_ld_done
 _tsw_ld_ld:
-    lda ($4E),y                      // hwbuf[target][y]
+    lda (TB_PTR2),y                      // hwbuf[target][y]
     sta $0100,y
     jmp _tsw_ld
 _tsw_ld_done:
@@ -672,33 +579,42 @@ task_bootstrap:
 
 // -----------------------------------------------------------------------------
 // task_exit — free the current task and switch to another active one. Does NOT
-// save the dying task. Task 0 (the REPL) never exits. The task's current
-// window (unless ROOT) is removed from WINDOWS first — its handle lives in
-// the dying scope, so nothing else could ever close it.
+// save the dying task. Task 0 (the REPL) never exits. The task's desktop
+// goes with it: its buffer is dropped (GC frees it), tasks printing on it
+// fall back to desktop 0, and if it was the shown one the next owner's
+// desktop is shown right away (desk_service runs on the dying task's FS,
+// which is still ours here; the save copy is skipped since t_scr is 0).
 // -----------------------------------------------------------------------------
 task_exit:
-    jsr desk_release                 // drop its fullscreen desktop (if any)
-    jsr wm_task_release              // close the task's window (if any)
     ldx ts_cur
     stx _tex_dying
     lda #0
     sta t_state,x
+    sta t_scr_lo,x
+    sta t_scr_hi,x
+    ldy #MAX_TASKS-1
+_tex_out:
+    txa
+    cmp t_out,y
+    bne !+
+    lda #0
+    sta t_out,y                      // printed on the dying desktop → 0
+!:
+    dey
+    bpl _tex_out
+    cpx DESK_VIS
+    bne !+
+    jsr desk_next                    // X = dying: skipped (t_state = 0)
+!:
+    jsr desk_service
     jsr ts_pick_next                 // X = another active task (task 0 at worst)
     stx ts_target
-    // If the dying task held focus, pass it on (window desktop tasks only).
-    lda ts_cur
-    cmp TASK_FOCUS
-    bne !+
-    jsr task_focus_next
-    lda #2                           // focus changed: raise its window too
-    sta WM_REFRESH_PENDING
-!:
     jsr ts_load_target_zp
     ldx ts_target
     lda t_blk_lo,x
-    sta $4E
+    sta TB_PTR2
     lda t_blk_hi,x
-    sta $4F
+    sta TB_PTR2+1
     sei
     lda t_hwsp,x
     tax
@@ -708,7 +624,7 @@ _tex_loop:
     iny
     beq _tex_done
 _tex_ld:
-    lda ($4E),y                      // hwbuf[target][y]
+    lda (TB_PTR2),y                      // hwbuf[target][y]
     sta $0100,y
     jmp _tex_loop
 _tex_done:
@@ -719,25 +635,26 @@ _tex_done:
     // (link = its first word; the HW image never uses $0100/$0101).
     ldx _tex_dying
     lda t_blk_lo,x
-    sta $4C
+    sta TB_PTR
     lda t_blk_hi,x
-    sta $4D
+    sta TB_PTR+1
     ldy #0
     lda tb_free
-    sta ($4C),y
+    sta (TB_PTR),y
     iny
     lda tb_free+1
-    sta ($4C),y
-    lda $4C
+    sta (TB_PTR),y
+    lda TB_PTR
     sta tb_free
-    lda $4D
+    lda TB_PTR+1
     sta tb_free+1
     rts
 
 // -----------------------------------------------------------------------------
-// task_gc_mark_all — mark the RS roots of every active task. Running task uses
-// its live RSP; suspended tasks use the RSP saved in their ZP block (offset 2
-// = where $04 lands). FS is not GC-scanned. Clobbers A,X,Y,W0,W1,$0A,$0B.
+// task_gc_mark_all — mark the roots of every active task (RS, channels,
+// desktop buffer) and the kernel root slots. Running task uses its live
+// RSP; suspended tasks use the RSP saved in their ZP block (offset 2 =
+// where $04 lands). FS is not GC-scanned. Clobbers A,X,Y,W0,W1,$0A,$0B.
 // -----------------------------------------------------------------------------
 task_gc_mark_all:
     lda #0
@@ -764,10 +681,10 @@ _tgma_saved:
     ldy #>(TB_ZPSAVE + 2)
     jsr _tb_ptr
     ldy #0
-    lda ($4C),y
+    lda (TB_PTR),y
     sta W0
     iny
-    lda ($4C),y
+    lda (TB_PTR),y
     sta W0+1
 _tgma_walk:
     jsr gc_mark_rs_range
@@ -782,26 +699,27 @@ _tgma_walk:
     lda t_res_hi,x
     sta W1+1
     jsr _tgma_gray_w1
-    // A suspended task's current window (block TB_WMCUR): it may be the
-    // only reference left once another task CLOSEd the window. The running
-    // task's live wm_cur_h is kroots_mark's; its block copy is stale.
-    cpx ts_cur
-    beq _tgma_next
-    lda #<TB_WMCUR
-    ldy #>TB_WMCUR
-    jsr _tb_ptr
-    ldy #0
-    lda ($4C),y
+    lda t_scr_lo,x
     sta W1
-    iny
-    lda ($4C),y
+    lda t_scr_hi,x
     sta W1+1
-    jsr _tgma_gray_w1                // 0 = fullscreen: nothing to gray
+    jsr _tgma_gray_w1                // the task's desktop buffer (0 = none)
 _tgma_next:
     inc _tgma_i
     lda _tgma_i
     cmp #MAX_TASKS
     bne _tgma_loop
+    // Kernel root slots (KROOTS, sys.inc): SYS and the plugins' handles.
+    ldx #2*KROOT_COUNT-2
+_tgma_kr:
+    lda KROOTS,x
+    sta W1
+    lda KROOTS+1,x
+    sta W1+1
+    jsr _tgma_gray_w1
+    dex
+    dex
+    bpl _tgma_kr
     rts
 // _tgma_gray_w1 — gray the handle in W1 unless it is 0. Preserves X.
 _tgma_gray_w1:
@@ -814,37 +732,6 @@ _tgma_gray_w1:
     sta (W1),y
 _tgg_rts:
     rts
-
-// -----------------------------------------------------------------------------
-// task_set_others_root_window — set the saved current-window of every active
-// task EXCEPT the running one to the ROOT handle (A:X). Called from wm_start:
-// tasks that were fullscreen default to the ROOT console once the WM starts.
-// -----------------------------------------------------------------------------
-task_set_others_root_window:
-    sta _tsorw_lo
-    stx _tsorw_hi
-    ldx #0
-_tsorw_loop:
-    cpx ts_cur
-    beq _tsorw_next
-    lda t_state,x
-    beq _tsorw_next
-    lda #<TB_WMCUR
-    ldy #>TB_WMCUR
-    jsr _tb_ptr
-    ldy #0
-    lda _tsorw_lo
-    sta ($4C),y
-    iny
-    lda _tsorw_hi
-    sta ($4C),y
-_tsorw_next:
-    inx
-    cpx #MAX_TASKS
-    bne _tsorw_loop
-    rts
-_tsorw_lo: .byte 0
-_tsorw_hi: .byte 0
 
 // =============================================================================
 // Builtins.
@@ -974,6 +861,10 @@ _bsp_have_blk:
     sta t_wait_hi,x
     sta t_wake_lo,x
     sta t_wake_hi,x
+    sta t_brk,x
+    ldy ts_cur
+    lda t_out,y
+    sta t_out,x                      // prints on the parent's desktop until DESKTOP()
 
     // Scope: ENV as given, else a fresh dict (may GC; body rooted via the
     // args tuple on the caller RS).
@@ -1017,9 +908,9 @@ _bsp_have_scope:
     lda #<TB_ZPSAVE
     ldy #>TB_ZPSAVE
     jsr _tb_ptr
-    lda $4C
+    lda TB_PTR
     sta W3
-    lda $4D
+    lda TB_PTR+1
     sta W3+1                         // W3 = zpsave base
     ldy #ZPS_N-1
     lda #0
@@ -1083,28 +974,6 @@ _bsp_zero:
     lda #$FD
     sta t_hwsp,x
 
-    // Default current window: the ROOT console if the WM is running, else
-    // fullscreen (0). The task can open its own window with WINDOW().
-    lda #<TB_WMCUR
-    ldy #>TB_WMCUR
-    jsr _tb_ptr
-    ldy #0
-    lda WM_FLAGS
-    lsr
-    bcc _bsp_win0
-    lda KROOTS+2*KROOT_ROOT
-    sta ($4C),y
-    iny
-    lda KROOTS+2*KROOT_ROOT+1
-    sta ($4C),y
-    jmp _bsp_win_done
-_bsp_win0:
-    lda #0
-    sta ($4C),y
-    iny
-    sta ($4C),y
-_bsp_win_done:
-
     // Clean lexer indent state for the fresh task: all zero (depth 0,
     // stack[0]=0). parser_exec/lexer_init will set it up on entry.
     lda #<TB_INDENT
@@ -1113,7 +982,7 @@ _bsp_win_done:
     ldy #16
     lda #0
 _bsp_ind:
-    sta ($4C),y
+    sta (TB_PTR),y
     dey
     bpl _bsp_ind
 
@@ -1167,10 +1036,7 @@ _brecv_loop:
     iny
     ora (W2),y
     bne _brecv_pop
-    bit STOP_REQUESTED
-    bpl !+
-    jsr task_break_if_focused        // X kept
-!:
+    jsr task_brk_check               // X = ts_cur kept
     lda W0
     sta t_wait_lo,x
     lda W0+1
@@ -1215,14 +1081,27 @@ _bsl_loop:
     lda t_wake_lo,x
     ora t_wake_hi,x
     beq _bsl_done
-    bit STOP_REQUESTED
-    bpl _bsl_loop
-    lda ts_cur
-    cmp TASK_FOCUS
-    bne _bsl_loop                    // not focused: the break is not ours
-    lda #0
-    sta t_wake_lo,x
-    sta t_wake_hi,x
-    jmp panic_break
+    jsr task_brk_check               // (panic_break cancels the sleep)
+    jmp _bsl_loop
 _bsl_done:
+    jmp postamble_return_none
+
+// --- KILL(T) → NONE — request a break (ERR_BREAK) in the task whose result
+// channel is T (what SPAWN returned); the task's RECV(T) join then yields
+// -ERR_BREAK (-8). An unknown T is a silent no-op (the task already ended).
+builtin_kill:
+    jsr preamble_call_1_1_w0
+    ldx #MAX_TASKS-1
+_bk_loop:
+    lda t_res_lo,x
+    cmp W0
+    bne _bk_next
+    lda t_res_hi,x
+    cmp W0+1
+    bne _bk_next
+    lda #$80
+    sta t_brk,x
+_bk_next:
+    dex
+    bpl _bk_loop
     jmp postamble_return_none

@@ -143,16 +143,20 @@
 // instance's wait loop exits and restores the screen.
 .const NMI_PAUSED = $4A         // byte: 0 = idle, !0 = banner showing
 
-// --- Window-manager ZP (wm/screen.asm) ---------------------------------------
-// The output target ("current window") is described by statics in screen.asm
-// (wm_buf/wm_w/wm_h/...). These ZP cells are the per-character hot-path
-// scratch for the write-through path. $4C-$52 are free ($4B is
-// STOP_REQUESTED below; BASIC FP scratch starts at $53 and is
-// saved/restored around FP calls).
-.const WM_SCR_PTR = $4C   // word: screen row base for write-through
-.const WM_MAP_PTR = $4E   // word: MAP row base for write-through
-.const WM_FLAGS   = $50   // byte: bit0 = WM on, bit1 = running task owns a fullscreen
-                          // desktop (EDIT; set at switch-in), bit2 = window desktop hidden
+// --- Desktops (desk.asm) -----------------------------------------------------
+// DESK_VIS = the desktop (task index) the user wants shown; its owner is the
+// only task that reads keys. The IRQ's CTRL+C= chord moves it (desk_next).
+// DESK_ON = the desktop whose cells are in $0400 right now. DESK_VIS !=
+// DESK_ON means a switch is pending: desk_service, at the next task_switch,
+// copies the images. Both zeroed by task_init (py65 RAM default 0 = task 0's
+// desktop, so tests never see a pending switch). $4C-$4F: task.asm's block
+// pointers (transient; outside the saved ZP file, trampoline-safe since
+// preemption only fires at parser_stmt boundaries). $51-$54: PIC scratch.
+// BASIC FP scratch starts at $53 and is saved/restored around FP calls.
+.const DESK_VIS   = $4B   // byte: desktop to show (= the keyboard owner)
+.const TB_PTR     = $4C   // word: task block pointer (task.asm _tb_ptr)
+.const TB_PTR2    = $4E   // word: second block pointer (switch / exit)
+.const DESK_ON    = $50   // byte: desktop whose cells are in $0400
 
 // PIC trampoline scratch (plugin_rt.asm): transient target pointer and the
 // current payload base (re-derived from LH on every trampoline). Not
@@ -161,18 +165,8 @@
 .const PIC_TGT    = $51   // word
 .const PIC_BASE   = $53   // word
 
-// RUN/STOP latch. The IRQ handler polls CIA1 PRB row-7 directly each tick
-// and writes bit 7 here: $80 = STOP held, $00 = not held. parser_stmt then
-// reads this byte and panics ERR_BREAK when bit 7 is set. We don't go via
-// KERNAL's $91/SCNKEY pipeline because that mechanism turned out to be
-// unreliable mid-loop. Encoding "break = bit 7 set" (rather than = $7F)
-// means py65 RAM-default $00 reads as "no break" → tests don't see false
-// stops despite never running our IRQ.
-.const STOP_REQUESTED = $4B     // byte: bit 7 set → user pressed RUN/STOP
-
-// $02A7-$02CF (unused KERNAL workspace) hold the window manager's shared RAM:
-// the repaint flag and the scratch block the WM plugin and the kernel's
-// wmcore.asm share. Defined in sys.inc (ABI): WM_PENDING_ADDR, WM_SCRATCH.
+// $02D0-$02D7 (unused KERNAL workspace) hold the kernel root slots KROOTS
+// (sys.inc, ABI): 4 handle words the GC marks; slot 0 = SYS.
 
 // --- Panic error codes -------------------------------------------------------
 // Written to ERROR_CODE immediately before jmp error_handler.
@@ -190,11 +184,12 @@
 // --- Multitasking ------------------------------------------------------------
 // Preemption time slice in jiffy-IRQ ticks (~60 Hz): the IRQ requests a
 // task switch every TASK_SLICE_TICKS ticks. A switch copies the ZP file, the
-// line-editor state and the HW-stack image and re-derives the window target
-// (several thousand cycles), so switching on every tick would spend a large
+// line-editor state and the HW-stack image (several thousand cycles, plus
+// 2 KB of screen copies on a desktop switch), so switching on every tick would spend a large
 // share of the CPU switching when two tasks are busy.
 .const TASK_SLICE_TICKS = 6      // ~10 switches/s
-.const MAX_TASKS = 4             // task slots (0 = the REPL)
+.const MAX_TASKS = 4             // task slots (0 = the REPL) = desktops
+.const DESK_BUF_SIZE = 1000      // a hidden desktop's cell buffer (25*40)
 
 // --- Handle struct -----------------------------------------------------------
 .const H_PTR         = 0   // 2 bytes — pointer to heap object (header + payload)
@@ -385,8 +380,7 @@
 .const TB_ZPSAVE   = $100   // 64 (53 used): ZP register file $02-$1F, $31-$47
 .const TB_INDENT   = $140   // 20 (17 used): lexer indent_stack + indent_depth
 .const TB_LEDIT    = $154   // 72: repl_line_buf (64) + 7 editor scalars
-.const TB_WMCUR    = $19C   // 2: saved current-window handle (wm_cur_h)
-.const TB_STACKS   = $1A0   // FS (grows down to here) then RS
+.const TB_STACKS   = $19C   // FS (grows down to here) then RS
 // Stack sizes, from measured use (PLANS/multitasking.md §11, 2026-11-01):
 // the in-language assembler (examples/asm.admiral) needs ~1.45 KB of FS
 // (nested V4' frames + 30-byte lexer snapshots per loop level) and 256 B of
@@ -395,10 +389,10 @@
 // the handle table below the block.
 .const TB_FS_SIZE  = $600   // runtime task FS (1.5 KB)
 .const TB_RS_SIZE  = $200   // runtime task RS (256 handles)
-.const TASK_BLOCK_SIZE  = TB_STACKS + TB_FS_SIZE + TB_RS_SIZE       // $9A0
+.const TASK_BLOCK_SIZE  = TB_STACKS + TB_FS_SIZE + TB_RS_SIZE       // $99C
 .const TASK0_FS_SIZE = $800 // task 0 (shell): 2 KB
 .const TASK0_RS_SIZE = $400 // 1 KB (512 handles)
-.const TASK0_BLOCK_SIZE = TB_STACKS + TASK0_FS_SIZE + TASK0_RS_SIZE // $DA0
+.const TASK0_BLOCK_SIZE = TB_STACKS + TASK0_FS_SIZE + TASK0_RS_SIZE // $D9C
 
 // --- Heap region layout (bump allocator) -------------------------------------
 // With MEM_NORMAL ($34) the entire upper RAM is ours: $A000-$BFFF (under

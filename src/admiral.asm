@@ -10,16 +10,16 @@
 
 * = $0801 "Stub"
 
-// BASIC upstart stub: 10 SYS2272  → SYS $08E0 → label `cold`. The gap
-// between the stub and $08E0 holds the fixed-address system table
+// BASIC upstart stub: 10 SYS2233  → SYS $08B9 → label `cold`. The gap
+// between the stub and $08B9 holds the fixed-address system table
 // (systab.asm) that disk-loaded TYPE_CODE plugins link against.
-// Layout: [link $080B][line 10][SYS $9E]["2272"][eol $00][eop $00 $00].
-.byte $0B, $08, $0A, $00, $9E, $32, $32, $37, $32, $00, $00, $00
+// Layout: [link $080B][line 10][SYS $9E]["2233"][eol $00][eop $00 $00].
+.byte $0B, $08, $0A, $00, $9E, $32, $32, $33, $33, $00, $00, $00
 
 #import "systab.asm"
 
 * = SYS_TAB_END "Code"
-.if (* != $08E0) .error "kernel code must start at $08E0 (BASIC stub SYS target)"
+.if (* != $08B9) .error "kernel code must start at $08B9 (BASIC stub SYS target)"
 
 // cold — the SYS / RESET entry. Defaults the heap config to text (full heap),
 // then falls into boot. BITMAP(bool) sets GFX_CONFIG itself and JMPs to `boot`
@@ -57,7 +57,7 @@ boot:
     // unified body sees identical state regardless of path. Without the
     // $0314 hook, IRQs that fire during a $36/$37 window land in KERNAL's
     // $EA31 — that runs the cursor flash + jiffy clock + SCNKEY but doesn't
-    // touch our STOP_REQUESTED, so RUN/STOP detection misses ticks.
+    // poll RUN/STOP for us (t_brk), so break detection misses ticks.
     lda #<irq_handler
     sta $FFFE
     lda #>irq_handler
@@ -177,9 +177,12 @@ boot:
 // read, leaving A untouched and threading control through to the tail.
 // -----------------------------------------------------------------------------
 panic_break:
+    // in: X = ts_cur (task_brk_check). The request is consumed — one press
+    // (or KILL) breaks one task — and a SLEEP in progress is cancelled.
     lda #0
-    sta STOP_REQUESTED  // consumed: one press breaks one task, not the next
-                        // task to reach a statement boundary while held
+    sta t_brk,x
+    sta t_wake_lo,x
+    sta t_wake_hi,x
     lda #ERR_BREAK
     .byte $2C
 panic_stack:
@@ -292,19 +295,6 @@ _eh_unwound:
     // clear NMI_PAUSED in case the panic hit during a banner busy-wait.
     sta PAUSE_BLOCKED
     sta NMI_PAUSED
-
-    // WM recovery: drop the task's EDIT desktop and route the error output
-    // to ROOT — a panic mid-program may have left an arbitrary window (or
-    // the locked fullscreen) as the target. The sub-calls are V4' and the
-    // stacks were just reset, so calling them here is safe. A spawned task
-    // keeps its own window instead (re-derived; ROOT if it is gone).
-    lda ts_cur
-    beq _eh_wm0
-    jsr wm_panic_reset_task
-    jmp _eh_wm_done
-_eh_wm0:
-    jsr wm_panic_reset
-_eh_wm_done:
 
     // Newline so the message starts on a fresh row regardless of how far
     // the panicking print got.
@@ -521,52 +511,40 @@ irq_handler:
     // and KERNAL's $91 pipeline doesn't reliably reflect bare STOP holds in
     // our context). Row 7 / col 7 of the keyboard matrix is RUN/STOP: with
     // PRA = $7F (only row 7 driven low), PRB bit 7 is the STOP key — 0 if
-    // pressed. Edge-latched: a press writes $80 to STOP_REQUESTED, a
-    // release writes $00, a held key leaves it alone — so once the focused
-    // task's panic_break has consumed the request, holding the key a little
-    // longer does not break the task that inherits the focus (or a
-    // restarted SHELL) too. parser_stmt polls the byte cheaply (a single ZP
-    // read) without re-entering CIA1 / KERNAL at every statement boundary.
+    // pressed. Edge-latched through STOP_LAST: a press requests a break
+    // (t_brk, task.asm) from the owner of the shown desktop only; a held
+    // key does nothing more, and a release withdraws nothing (a KILL
+    // request must not be cancelled either). The task sees the request at
+    // its next statement boundary / wait loop (task_brk_check).
     lda #$7F
     sta $DC00                         // PRA = select row 7
     lda $DC01                         // PRB pin state
     eor #$FF                          // invert: pressed-bit becomes 1
-    tax                               // X = pressed bits (bit7=STOP, bit5=C=)
+    tax                               // X = pressed bits (bit7=STOP, bit5=C=, bit2=CTRL)
     and #$80                          // keep only bit 7 → $80 if pressed
     cmp STOP_LAST
     beq _irq_stop_same                // same level as last tick: no change
     sta STOP_LAST
-    sta STOP_REQUESTED                // press: request a break; release: withdraw
+    bcc _irq_stop_same                // A < old level: a release — nothing
+    ldy DESK_VIS
+    sta t_brk,y                       // press: break the shown desktop's owner
 _irq_stop_same:
 
-    // CTRL+C= chord cycles keyboard focus between the window desktop's
-    // tasks; CTRL+SHIFT+C= cycles the desktops (wmcore.asm desk_next). CTRL
-    // and C= sit in matrix row 7 (bit 2 = CTRL, bit 5 = C=), so the read
-    // above covers them; SHIFT comes from the KERNAL's SHFLAG ($028D bit 0)
-    // of the previous scan (press C= last). Modifiers alone produce no
-    // PETSCII — nothing lands in the key buffer. Edge-detected (rising).
-    // While a fullscreen desktop (EDIT) shows there is no window to cycle.
+    // CTRL+C= chord shows the next desktop (desk_next moves DESK_VIS; the
+    // screen copy happens at the next task_switch). CTRL and C= sit in
+    // matrix row 7 (bit 2 = CTRL, bit 5 = C=), so the read above covers
+    // them. Modifiers alone produce no PETSCII — nothing lands in the key
+    // buffer. Edge-detected (rising) through CBM_LAST.
     txa
     and #$24
     cmp #$24                          // both down?
     bne _irq_cbm_up
     lda CBM_LAST
     bne _irq_cbm_done                 // still held → no repeat
-    lda $028D
-    lsr                               // SHIFT → C
-    bcc _irq_cbm_win
     jsr desk_next
-    jmp _irq_cbm_held
-_irq_cbm_win:
-    lda DESK_VIS
-    bpl _irq_cbm_held                 // fullscreen desktop showing
-    jsr task_focus_next
-    lda #2                            // repaint at a safe point; 2 = the focus
-    sta WM_REFRESH_PENDING            // changed, raise its window first
-_irq_cbm_held:
     lda #$FF
     sta CBM_LAST
-    jmp _irq_cbm_done
+    bne _irq_cbm_done
 _irq_cbm_up:
     lda #0
     sta CBM_LAST
@@ -691,8 +669,8 @@ SAVED_DD00_BANK: .byte $00          // CIA2 bank bits = bank 3
 // -----------------------------------------------------------------------------
 // nmi_handler — RESTORE key = pause. Press RESTORE once to freeze execution
 // (the border turns red); press it again to resume. (The status banner that
-// used to overlay row 0 is gone — PLANS/multitasking.md stage 5; MEM() and the
-// WM plugin cover the heap figures.)
+// used to overlay row 0 is gone — PLANS/multitasking.md stage 5; MEM() covers
+// the heap figures.)
 //
 // Both entry paths ($FFFA direct via RAM, $0318 via KERNAL ROM's JMP) arrive
 // with identical stack state: only [PC_lo, PC_hi, P] from the NMI hardware
@@ -772,7 +750,7 @@ _nmi_exit:
 #import "statics.asm"
 #import "int_to_str.asm"
 #import "screen.asm"
-#import "wmcore.asm"
+#import "desk.asm"
 #import "task.asm"
 #import "keyboard.asm"
 #import "print.asm"

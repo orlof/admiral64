@@ -1,3 +1,5 @@
+Tila: vanhentunut (2026-11-04) — päällekkäiset ikkunat poistettiin kokonaan; tilalla taskikohtaiset desktopit (PLANS/multitasking.md luku 12).
+
 # UI-primitiivit: ikkunat ja valikot Admiral-ohjelmista
 
 Tila: toteutettu feature/wm-multitasking-haarassa (2026-09-01) — kernel-WM src/wm.asm + screen.asm-kohdekerros, UI-kirjasto examples/ui.admiral, EDIT screen lock. Poikkeamat suunnitelmasta: WINDOW-dictissä myos T; ei COL-varia viela; REPL ei tee USE(ROOT)ia per kehote (kayttaja hallitsee kohdetta; paniikki palauttaa ROOTiin). Alkuperainen ehdotus 2026-08-30: Tausta: `PLANS/c64os-feasibility.md` luvut 9–10 ja

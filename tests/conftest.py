@@ -1040,36 +1040,6 @@ SB_ZP = 0x08
 
 
 @pytest.fixture(scope="session")
-def wm_record(built) -> bytes:
-    """The WM library record: plugins/wmcore.asm built as a TYPE_CODE plugin,
-    then examples/wm.admiral packed (pack_object) with that core seeded as
-    WMCORE — the same bytes `make` writes to the disk as WM. Own output names
-    (``*_test.bin``) so make's build/ products are never touched."""
-    core = ROOT / "build" / "plugin_wmcore_test.bin"
-    r = subprocess.run(
-        [sys.executable, str(ROOT / "tools" / "build_plugin.py"),
-         str(ROOT / "plugins" / "wmcore.asm"), str(core)],
-        cwd=ROOT, capture_output=True, text=True)
-    assert r.returncode == 0, f"build_plugin failed:\n{r.stdout}{r.stderr}"
-    out = ROOT / "build" / "wm_test.bin"
-    r = subprocess.run(
-        [sys.executable, str(ROOT / "tools" / "pack_object.py"),
-         str(ROOT / "examples" / "wm.admiral"), str(out), "WM",
-         "--code", f"WMCORE={core}"],
-        cwd=ROOT, capture_output=True, text=True)
-    assert r.returncode == 0, r.stdout + r.stderr
-    return out.read_bytes()
-
-
-@pytest.fixture
-def hw(hd, wm_record) -> Harness:
-    """`hd` with the WM library on the mock disk: tests start with
-    ``WM = LOAD("WM")`` (test_wm.LOADW) and call ``WM.WINDOW(...)`` etc."""
-    hd.kernal_mock.files[b"WM"] = wm_record
-    return hd
-
-
-@pytest.fixture(scope="session")
 def edit_plugin_record() -> bytes:
     out = ROOT / "build" / "plugin_edit.bin"
     r = subprocess.run(
@@ -1078,6 +1048,14 @@ def edit_plugin_record() -> bytes:
         cwd=ROOT, capture_output=True, text=True)
     assert r.returncode == 0, f"build_plugin failed:\n{r.stdout}{r.stderr}"
     return out.read_bytes()
+
+
+@pytest.fixture
+def hde(hd, edit_plugin_record) -> Harness:
+    """`hd` with the EDIT plugin on the mock disk (`IMPORT "EDIT"` /
+    `LOAD("EDIT")`)."""
+    hd.kernal_mock.files[b"EDIT"] = edit_plugin_record
+    return hd
 
 
 @pytest.fixture(scope="session")
@@ -1152,3 +1130,162 @@ def seed_gfx(h: "Harness", records: dict[bytes, bytes]) -> "Harness":
     for name, rec in records.items():
         h.kernal_mock.add_file(name, rec)
     return h
+
+
+# =============================================================================
+# Shared helpers for the task / desktop / keyboard tests.
+#
+# py65 caveats: no IRQ runs (tests poke DESK_VIS / t_brk / TASK_SWITCH_PENDING
+# by hand, or run irq_handler once with test_task._irq); $D800 colour RAM is
+# plain RAM here (only the fill is checked; the handle table must stay
+# outside $D800-$DBFF, see the py65-colour-ram-overlap note).
+# =============================================================================
+
+SCREEN = 0x0400
+KERNAL_GETIN = 0xFFE4
+DESK = "DESK"
+DESK_VIS_ZP = 0x4B                # defs.asm (.const: not in the symbol file)
+DESK_ON_ZP = 0x50
+_ZP_NAMES = {"DESK_VIS": DESK_VIS_ZP, "DESK_ON": DESK_ON_ZP}
+
+
+def sym(h, name):
+    return _ZP_NAMES.get(name) or h.sym[name]
+
+
+def scr(h, col, row):
+    return h.mpu.memory[SCREEN + row * 40 + col]
+
+
+def screen_rows(h):
+    m = h.mpu.memory
+    return [bytes(m[SCREEN + r * 40:SCREEN + r * 40 + 40]) for r in range(25)]
+
+
+def mem(h, name, i=0):
+    return h.mpu.memory[sym(h, name) + i]
+
+
+def poke(h, name, value, i=0):
+    h.mpu.memory[sym(h, name) + i] = value
+
+
+def desk_buf(h, task):
+    """Payload address of task's desktop buffer (t_scr), or None."""
+    hnd = mem(h, "t_scr_lo", task) | (mem(h, "t_scr_hi", task) << 8)
+    if not hnd:
+        return None
+    return h.read_word(hnd) + 2          # H_PTR + O_HEADER
+
+
+def desk_rows(h, task):
+    """The 25 rows of task's desktop as it is stored: $0400 while shown,
+    else its buffer."""
+    if mem(h, "DESK_ON") == task:
+        return screen_rows(h)
+    base = desk_buf(h, task)
+    assert base is not None, f"task {task} has no desktop buffer"
+    m = h.mpu.memory
+    return [bytes(m[base + r * 40:base + r * 40 + 40]) for r in range(25)]
+
+
+def run_src(h, src, max_steps=15_000_000):
+    """parser_eval over src (fresh root scope); stops at a panic."""
+    from test_str import place_str
+    handle = place_str(h, h.scratch, list(src.encode("ascii")))
+    h.rs_push(handle)
+    h.call("parser_eval", max_steps=max_steps)
+    return h.read_word(RV)
+
+
+def run_through_panics(h, src, max_steps=20_000_000):
+    """Like run_src, but does not stop at error_handler: the kernel's own
+    recovery path runs and the program continues until parser_eval returns.
+    Needs the `hd` fixture — error_handler closes disk channels through the
+    KERNAL mock."""
+    from test_str import place_str
+    handle = place_str(h, h.scratch, list(src.encode("ascii")))
+    h.rs_push(handle)
+    sentinel = 0xFFFE
+    h.mpu.memory[0x0100 + h.mpu.sp] = (sentinel >> 8) & 0xFF
+    h.mpu.sp = (h.mpu.sp - 1) & 0xFF
+    h.mpu.memory[0x0100 + h.mpu.sp] = sentinel & 0xFF
+    h.mpu.sp = (h.mpu.sp - 1) & 0xFF
+    h.mpu.pc = h.sym["parser_eval"]
+    for _ in range(max_steps):
+        if h.mpu.pc == sentinel + 1:
+            return
+        if h.kernal_mock is not None and h.kernal_mock.step_hook():
+            continue
+        h.mpu.step()
+    raise TimeoutError(f"pc=${h.mpu.pc:04X}")
+
+
+def free_list(h) -> list[int]:
+    out, node = [], h.read_word(FREE_HEAD_ZP)
+    while node:
+        out.append(node)
+        node = h.read_word(node + 4)                # H_NEXT
+    return out
+
+
+def q(src: str) -> str:
+    """Quote Admiral source for embedding inside a "..." string literal."""
+    return src.replace('\\', '\\\\').replace('"', '\\"').replace('\n', '\\n')
+
+
+class Spin:
+    """Keys script entry: run fn at the next key-wait loop entry (whichever
+    task's; also one that is not the shown desktop's owner)."""
+
+    def __init__(self, fn=lambda: None):
+        self.fn = fn
+
+
+class Keys:
+    """Script the keyboard. Entries: an int = the next GETIN result; a
+    callable = run it at the next GETIN (snapshots), then go on; Spin(fn) =
+    run fn at the next kbd_getchar_spin entry; DESK = a CTRL+C= IRQ
+    (desk_next) at the next key-wait loop entry (GETIN says "no key"
+    meanwhile). An empty script answers "no key" forever."""
+
+    def __init__(self, h, script):
+        self.h = h
+        self.script = list(script)
+        self.stub = h.scratch + 0xF80
+        code = [0x48, 0x8A, 0x48, 0x98, 0x48,              # pha txa pha tya pha
+                0x20, h.sym["desk_next"] & 0xFF, h.sym["desk_next"] >> 8,
+                0x68, 0xA8, 0x68, 0xAA, 0x68, 0x40]        # pla tay pla tax pla rti
+        for i, b in enumerate(code):
+            h.mpu.memory[self.stub + i] = b
+        self.spin = h.sym["kbd_getchar_spin"]
+        mock = h.kernal_mock
+        self.orig = mock.step_hook
+        mock.step_hook = self.hook
+
+    def _irq(self):
+        m = self.h.mpu
+        for b in (m.pc >> 8, m.pc & 0xFF, m.p & ~0x10):
+            m.memory[0x100 + m.sp] = b
+            m.sp = (m.sp - 1) & 0xFF
+        m.p |= 0x04
+        m.pc = self.stub
+
+    def hook(self):
+        m = self.h.mpu
+        if m.pc == self.spin and self.script and isinstance(self.script[0], Spin):
+            self.script.pop(0).fn()
+            return self.orig()
+        if m.pc == self.spin and self.script and self.script[0] == DESK:
+            self.script.pop(0)
+            self._irq()
+            return True
+        if m.pc == KERNAL_GETIN:
+            while self.script and callable(self.script[0]):
+                self.script.pop(0)()
+            a = self.script.pop(0) if self.script and isinstance(self.script[0], int) else 0
+            m.a = a
+            m.p = (m.p & ~0x82) | (0x02 if a == 0 else 0) | (a & 0x80)
+            self.h.kernal_mock._simulate_rts()
+            return True
+        return self.orig()

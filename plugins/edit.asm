@@ -18,8 +18,8 @@
 //     accessed with the lds/sts/ldws/stws/cmpws/cmpss/movss/incws/decws
 //     macros (all clobber Y — re-load Y after them where it was live);
 //   - kernel calls ONLY through sys.inc SYS_* slots; the allocating ones
-//     (GATE: SYS_STR_ALLOC, SYS_SCREEN_LOCK/UNLOCK) through scall(), since
-//     their GC may move this very payload under us.
+//     (GATE: SYS_STR_ALLOC, SYS_HEAP_REALLOC, SYS_KBD_GETCHAR, SYS_DESKTOP)
+//     through scall(), since their GC may move this very payload under us.
 //
 // CODE ABI (parser.asm _llp_code_call): B6 = argc (0..1), W1 = seed STR,
 // LH = this code's handle. Out: carry set, W0 = result handle.
@@ -74,9 +74,10 @@ entry:
     locals_alloc(EDIT_STATE_SIZE)     // SB = our state block (on this task's FS)
     lda B6
     sts(edit_argc)
-    // Whole-screen mode: suppress WM write-through/refresh for the session.
-    // A panic mid-session is fine — error_handler clears the lock.
-    scall(SYS_SCREEN_LOCK)
+    // The editor takes the whole screen: the task's own desktop (a no-op in
+    // a task that already owns one, e.g. the REPL's). Other desktops stay
+    // reachable with CTRL+C= while we wait for keys.
+    scall(SYS_DESKTOP)
     lds(edit_argc)
     tax                               // Z := (argc == 0)
     beq _bedit_no_arg
@@ -175,8 +176,9 @@ _bedit_loop:
 
 _bedit_poll:
     // The kernel's key wait: other tasks run (and may GC — hence scall)
-    // while we wait, and only the focused task gets keys. A 0 "key" means
-    // our desktop is back on screen after CTRL+SHIFT+C=: repaint it all.
+    // while we wait, and only the shown desktop's owner gets keys. While
+    // ours is hidden every draw lands in its buffer, so nothing is
+    // repainted when it comes back.
     scall(SYS_KBD_GETCHAR)
     pha
     lcall(edit_rebase)                 // others may have run the GC
@@ -190,10 +192,6 @@ _bedit_poll:
     pha
     jsr SYS_SCREEN_HIDE_CURSOR
     pla
-    bne _bedit_dispatch
-    lda #$02                           // full-screen dirty
-    sts(edit_dirty)
-    ljmp(_bedit_after_key)
 
 _bedit_dispatch:
     cmp #$85                           // F1 → save & exit
@@ -422,13 +420,10 @@ _bedit_finish:
     beq _bedit_ret_rv
     jsr SYS_RS_POP_W0                  // drop arg
 _bedit_ret_rv:
-    // Park the result in W0 BEFORE unlocking — the unlock repaints the
-    // desktop (wm_refresh) and clobbers RV; W0 survives (V4').
     lda RV
     sta W0
     lda RV+1
     sta W0+1
-    scall(SYS_SCREEN_UNLOCK)
     locals_free(EDIT_STATE_SIZE)       // the dispatcher restores the caller's SB
     sec                                // carry set → W0 is a handle
     rts
@@ -1018,7 +1013,7 @@ _eaw0_done:
 // screen, so no lcall and no (SB),y in it.
 // -----------------------------------------------------------------------------
 edit_draw_line:
-    jsr SYS_SCR_ROW_W2_A            // W2 = SCREEN_BASE + row*40
+    jsr SYS_SCR_ROW_W2_A            // W2 = row base (the desktop: $0400 while shown)
     ldws(edit_gap_start, W1)
     ldws(edit_gap_end, W3)
     ldws(edit_buf_end, B4)
@@ -1301,7 +1296,9 @@ _evf_mark:
 // -----------------------------------------------------------------------------
 // edit_scroll_rows — move screen rows 1..24 up one (A = 0) or rows 0..23
 // down one (A != 0). The row that opens keeps its old content: the caller
-// redraws it. ~13k cycles against ~110k for a full redraw.
+// redraws it. ~13k cycles against ~110k for a full redraw. Works on $0400
+// directly: drawing only ever follows a key, and keys only come while our
+// desktop is the shown one.
 //   clobbers: A, X, Y, W2, W3, B0, B1.
 // -----------------------------------------------------------------------------
 edit_scroll_rows:

@@ -63,7 +63,7 @@ def test_code_call_five_args_no_crash(h):
 
 
 def test_code_call_six_args_reach_b4_b5(h):
-    # Arg 6 lands in B4:B5 ($1C:$1D) — the WM plugin's ATTR needs six.
+    # Arg 6 lands in B4:B5 ($1C:$1D): the sixth and last argument slot.
     # LDA B4 ; STA W0 ; LDA B5 ; STA W0+1 ; CLC ; RTS → returns arg 6's handle
     # address, which is a nonzero heap address.
     code = "\\xA5\\x1C\\x85\\x10\\xA5\\x1D\\x85\\x11\\x18\\x60"

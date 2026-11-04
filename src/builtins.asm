@@ -1411,7 +1411,7 @@ builtin_wset:
     sta B2                       // B2 = screen code
 
     lda B1
-    jsr scr40_row_to_w2_a        // W2 = SCREEN_BASE + row*40 (fullscreen by contract)
+    jsr scr_row_offset_to_w2_a   // W2 = row base on the task's output desktop
     ldy B0
     lda B2
     sta (W2),y
@@ -1445,7 +1445,7 @@ builtin_wget:
     sta B1
 
     lda B1
-    jsr scr40_row_to_w2_a
+    jsr scr_row_offset_to_w2_a
     ldy B0
     lda (W2),y                   // screen code
     cmp #$20
@@ -1971,15 +1971,12 @@ _bdir_disk_err:
 // =============================================================================
 // builtin_getc() — block until a key arrives; return it as a 1-char
 // TYPE_STR. Mirrors Admiral's `built_in_getchar` (builtin.dasm16:661).
-// The wait is kbd_getchar's (keyboard.asm): focus gate, yield to the other
-// tasks, pending desktop repaint. Its 0 "key" (a fullscreen desktop came
-// back) is for EDIT, not for Admiral code: wait on.
+// The wait is kbd_getchar's (keyboard.asm): only the shown desktop's owner
+// reads, the others yield meanwhile.
 // =============================================================================
 builtin_getc:
     preamble_call(0, 0)
-_bgc_wait:
     jsr kbd_getchar
-    beq _bgc_wait
     sta B0
     jsr str_alloc_1_b0
     jmp postamble
@@ -1988,7 +1985,8 @@ _bgc_wait:
 // =============================================================================
 // builtin_key() — non-blocking GETIN poll. Returns a 1-char TYPE_STR if a
 // key was buffered, else None. Mirrors Admiral's `built_in_key`. Only the
-// focused task reads the keyboard (as GETC/INPUT): the others get None.
+// shown desktop's owner reads the keyboard (as GETC/INPUT): the others get
+// None.
 // =============================================================================
 builtin_key:
     preamble_call(0, 0)
@@ -1996,7 +1994,7 @@ builtin_key:
     ldx ts_cur
     lda #0
     sta t_shell_retry,x
-    cpx TASK_FOCUS
+    cpx DESK_VIS
     bne _bky_empty
     inc $01                            // $34 → $36 (KERNAL+I/O in)
     inc $01
@@ -2030,7 +2028,7 @@ _bky_empty:
 // =============================================================================
 // builtin_input([prompt]) — print the optional prompt, then read one edited
 // line through the shared assembly line editor (_rpl_read_line): cursor keys,
-// history recall, live cursor, WM-aware redraw + horizontal scroll. Returns
+// history recall, live cursor, redraw + horizontal scroll. Returns
 // the line as a TYPE_STR (without the trailing newline).
 //
 // The editor uses the REPL's line buffer + history ring — so a program's

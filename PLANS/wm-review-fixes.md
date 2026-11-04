@@ -1,3 +1,5 @@
+Tila: vanhentunut (2026-11-04) — WM poistettiin; ks. PLANS/multitasking.md luku 12.
+
 # WM ja moniajo: katselmuksen korjaukset ja parannukset
 
 Tila: luonnos (2026-11-03). Lähtökohta: WM:n ja moniajon katselmus
