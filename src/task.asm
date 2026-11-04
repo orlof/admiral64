@@ -52,28 +52,33 @@ ts_y_tmp:    .byte 0                 // _ts_runnable: caller's Y (ts_pick_next's
 _bsp_slot:   .byte 0
 _tgma_i:     .byte 0
 _tex_dying:  .byte 0
-t_state:     .fill MAX_TASKS, 0      // 0 = free, 1 = active
-t_hwsp:      .fill MAX_TASKS, 0
-t_func_lo:   .fill MAX_TASKS, 0
-t_func_hi:   .fill MAX_TASKS, 0
-t_blk_lo:    .fill MAX_TASKS, 0      // task block base (see header)
-t_blk_hi:    .fill MAX_TASKS, 0
-// Shell-restart guard, per task (see repl_try_shell): set when a panic
-// restarts SHELL, cleared when THAT task reaches an interactive key wait.
+// The per-task tables live in the datasette buffer ($037C-$03C7, right
+// after repl_line_buf — tape is never used), not in the PRG image: task_init
+// clears them all (except t_blk[0], which task_boot0 set just before), so
+// nothing relies on an assembler zero fill. 18 tables x MAX_TASKS + 2 words.
+.const T_TABLES = $037C
+.label t_state     = T_TABLES + 0*MAX_TASKS   // 0 = free, 1 = active
+.label t_hwsp      = T_TABLES + 1*MAX_TASKS
+.label t_func_lo   = T_TABLES + 2*MAX_TASKS
+.label t_func_hi   = T_TABLES + 3*MAX_TASKS
+.label t_blk_lo    = T_TABLES + 4*MAX_TASKS   // task block base (see header)
+.label t_blk_hi    = T_TABLES + 5*MAX_TASKS
+// Shell-restart guard, per task (see shell_run): set when a panic
+// restarts SH, cleared when THAT task reaches an interactive key wait.
 // A single global byte let any other task's key wait defeat the guard.
-t_shell_retry: .fill MAX_TASKS, 0
+.label t_shell_retry = T_TABLES + 6*MAX_TASKS
 // Channels (PLANS/multitasking.md ch. 9). t_wait = list handle the task is
 // blocked on in RECV (0 = not waiting); t_wake = jiffies left in SLEEP (the
 // IRQ counts it down; 0 = awake); t_res = the task's result channel (a list
 // SPAWN returned to the parent; task_bootstrap appends the body's value).
 // ts_pick_next skips a task whose t_wake != 0 or whose t_wait list is empty.
 // t_wait/t_res are GC roots (task_gc_mark_all).
-t_wait_lo:   .fill MAX_TASKS, 0
-t_wait_hi:   .fill MAX_TASKS, 0
-t_wake_lo:   .fill MAX_TASKS, 0
-t_wake_hi:   .fill MAX_TASKS, 0
-t_res_lo:    .fill MAX_TASKS, 0
-t_res_hi:    .fill MAX_TASKS, 0
+.label t_wait_lo   = T_TABLES + 7*MAX_TASKS
+.label t_wait_hi   = T_TABLES + 8*MAX_TASKS
+.label t_wake_lo   = T_TABLES + 9*MAX_TASKS
+.label t_wake_hi   = T_TABLES + 10*MAX_TASKS
+.label t_res_lo    = T_TABLES + 11*MAX_TASKS
+.label t_res_hi    = T_TABLES + 12*MAX_TASKS
 // Consoles (console.asm). t_scr = the task's own console buffer (1000-byte
 // TYPE_STR; 0 = it owns no console — task 0 owns console 0 regardless and
 // gets its buffer with the first CONSOLE() anywhere); a GC root
@@ -82,15 +87,16 @@ t_res_hi:    .fill MAX_TASKS, 0
 // request: $80 → ERR_BREAK at the task's next statement boundary or wait
 // loop (task_brk_check); set by the IRQ (RUN/STOP, for the shown console's
 // owner) and by KILL.
-t_scr_lo:    .fill MAX_TASKS, 0
-t_scr_hi:    .fill MAX_TASKS, 0
-t_out:       .fill MAX_TASKS, 0
-t_brk:       .fill MAX_TASKS, 0
+.label t_scr_lo    = T_TABLES + 13*MAX_TASKS
+.label t_scr_hi    = T_TABLES + 14*MAX_TASKS
+.label t_out       = T_TABLES + 15*MAX_TASKS
+.label t_brk       = T_TABLES + 16*MAX_TASKS
 // Free runtime task blocks (LIFO; link = first word of the block). 0 = none.
-tb_free:     .word 0
+.label tb_free     = T_TABLES + 17*MAX_TASKS
 // FS floor of the RUNNING task (t_blk + TB_STACKS): preamble's overflow
 // guard compares FP against it. Set by task_boot0 and ts_load_target_zp.
-fs_floor:    .word 0
+.label fs_floor    = T_TABLES + 17*MAX_TASKS + 2
+.const T_TABLES_END = T_TABLES + 17*MAX_TASKS + 4   // $03C8
 
 // Line-editor image: repl_line_buf (64 B, at $033C) followed by the 7-byte
 // scalar block (repl_ledit_scalars). 72 B at TB_LEDIT.
@@ -224,6 +230,9 @@ task_init:
     sta tb_free+1
 _ti_clear:
     sta t_state,x
+    sta t_hwsp,x
+    sta t_func_lo,x
+    sta t_func_hi,x
     sta t_scr_lo,x
     sta t_scr_hi,x
     sta t_out,x
@@ -235,6 +244,11 @@ _ti_clear:
     sta t_wake_hi,x
     sta t_res_lo,x
     sta t_res_hi,x
+    cpx #0
+    beq !+                           // t_blk[0]: task_boot0 set it already
+    sta t_blk_lo,x
+    sta t_blk_hi,x
+!:
     dex
     bpl _ti_clear
     lda #1
@@ -563,6 +577,8 @@ task_bootstrap:
     sta W0+1
     rs_push(W0)
     jsr parser_exec                  // RV = body value (RETURN ends it)
+// task_deliver_rv — EXIT(V) joins here from error_handler with RV = V.
+task_deliver_rv:
     // Deliver it to the result channel SPAWN handed the parent: RECV(T)
     // is the join. Still on this task's stacks, so both are GC-rooted via
     // RS during the append. A task that panics exits via error_handler,
@@ -1086,9 +1102,24 @@ _bsl_loop:
 _bsl_done:
     jmp postamble_return_none
 
+// --- EXIT([V]) — leave the running program at once, from any depth. A
+// spawned task ends: V (default NONE) goes to its result channel as a RETURN
+// from the body would, and its console closes with it. In task 0 the
+// running shell ends and shell_run starts it afresh, silently (globals are
+// kept). A spawned task's SH is never restarted by EXIT — this is how a
+// shell is left on purpose.
+builtin_exit:
+    preamble_call(0, 1)
+    arg_get_or(0, NONE, eh_exit_val)
+    lda #EH_EXIT
+    sta eh_mode
+    jmp error_handler
+
 // --- KILL(T) → NONE — request a break (ERR_BREAK) in the task whose result
 // channel is T (what SPAWN returned); the task's RECV(T) join then yields
 // -ERR_BREAK (-8). An unknown T is a silent no-op (the task already ended).
+// The EH_KILL bit makes the break end the task even if it bound SH
+// (RUN/STOP only interrupts the running command; a shell restarts).
 builtin_kill:
     jsr preamble_call_1_1_w0
     ldx #MAX_TASKS-1
@@ -1099,7 +1130,7 @@ _bk_loop:
     lda t_res_hi,x
     cmp W0+1
     bne _bk_next
-    lda #$80
+    lda #$80 | EH_KILL
     sta t_brk,x
 _bk_next:
     dex

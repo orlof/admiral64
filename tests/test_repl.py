@@ -15,7 +15,9 @@ from __future__ import annotations
 
 import pytest
 
-from conftest import ERROR_CODE_ZP
+from conftest import ERROR_CODE_ZP, FSP_ZP
+from test_str import place_str
+from test_list import place_list
 
 # PETSCII control bytes used by the REPL editor.
 PET_RETURN = 0x0D
@@ -34,8 +36,20 @@ SCREEN_ROW_ZP = 0x33
 SCREEN_COL_ZP = 0x34
 
 
+def _place_history(h, entries: list[bytes], base_off: int = 0x200) -> int:
+    """Hand-place `entries` as TYPE_STRs plus a TYPE_LIST of them in the
+    scratch window; return the list handle (what INPUT's 2nd arg would be)."""
+    addr = h.scratch + base_off
+    handles = []
+    for e in entries:
+        handles.append(place_str(h, addr, list(e)))
+        addr += (10 + len(e) + 15) & ~15          # handle 8 + O_HEADER 2 + bytes
+    return place_list(h, addr, handles)
+
+
 def _drive_read_line(h, keys: list[int], anchor_row: int = 0,
-                     max_steps: int = 2_000_000) -> None:
+                     max_steps: int = 2_000_000, hist: list[bytes] | None = None,
+                     hist_handle: int | None = None, on_key=None) -> None:
     """Call `_rpl_read_line`, intercepting `kbd_getchar` to feed `keys`.
 
     `kbd_getchar` is replaced with a Python hook: the next byte from `keys`
@@ -43,20 +57,27 @@ def _drive_read_line(h, keys: list[int], anchor_row: int = 0,
     and execution resumes at the instruction after the JSR. When `keys` is
     exhausted the driver injects $0D so the routine terminates cleanly.
 
-    The harness pre-arms the screen state to mimic `repl_loop` having just
+    The harness pre-arms the screen state to mimic INPUT() having just
     printed a `>` prompt: SCREEN_ROW = anchor_row, SCREEN_COL = 1, and
     `repl_line_anchor_row` = anchor_row.
+
+    `hist` (list of byte strings, oldest first) is placed as a TYPE_LIST of
+    TYPE_STRs and its handle pushed on FS the way builtin_input does (0 when
+    there is none); `hist_handle` passes a raw handle instead. `on_key(idx)`
+    runs before each fed key (idx = 0-based key number).
     """
     sym = h.sym
+    if hist_handle is None:
+        hist_handle = _place_history(h, hist) if hist else 0
+    fsp = (h.read_word(FSP_ZP) - 2) & 0xFFFF
+    h.write_word(fsp, hist_handle)
+    h.write_word(FSP_ZP, fsp)
     h.mpu.memory[SCREEN_ROW_ZP] = anchor_row
     h.mpu.memory[SCREEN_COL_ZP] = 1
     h.mpu.memory[sym["repl_line_anchor_row"]] = anchor_row
     # Mimic repl_loop's printed '>' prompt cell (base_col-1 = 0) so the
     # editor's indicator-restore sees it.
     h.mpu.memory[0x0400 + anchor_row * 40 + 0] = 0x3E   # '>'  screencode
-
-    # NOTE: don't wipe repl_hist_count/head/view here — tests that pre-seed
-    # history via `_save_to_history` must keep that state across this call.
 
     sentinel = 0xFFFE
     h.mpu.memory[0x0100 + h.mpu.sp] = (sentinel >> 8) & 0xFF
@@ -73,6 +94,7 @@ def _drive_read_line(h, keys: list[int], anchor_row: int = 0,
     for _ in range(max_steps):
         pc = h.mpu.pc
         if pc == sentinel + 1:
+            h.write_word(FSP_ZP, fsp + 2)      # pop the history word
             return
         if pc == panic_pc:
             raise AssertionError(
@@ -80,6 +102,8 @@ def _drive_read_line(h, keys: list[int], anchor_row: int = 0,
                 f"${h.mpu.memory[ERROR_CODE_ZP]:02X}"
             )
         if pc == kbd_pc:
+            if on_key is not None:
+                on_key(idx)
             byte = feed[idx] if idx < len(feed) else PET_RETURN
             if idx < len(feed):
                 idx += 1
@@ -293,12 +317,10 @@ def test_redraw_clears_to_end_of_row(h):
     assert h.mpu.memory[SCREEN_BASE + 4] == 0x04    # 'D'
     assert h.mpu.memory[SCREEN_BASE + 6] == 0x06    # 'F'
 
-    # Seed history with a shorter entry.
-    _save_to_history(h, b"XYZ")
-
-    # Second drive on the same anchor row — UP recalls "XYZ", redraw must
-    # blank cells 4..39 even though only cells 4..6 held stale glyphs.
-    _drive_read_line(h, [PET_UP])
+    # Second drive on the same anchor row with a shorter history entry — UP
+    # recalls "XYZ", redraw must blank cells 4..39 even though only cells
+    # 4..6 held stale glyphs.
+    _drive_read_line(h, [PET_UP], hist=[b"XYZ"])
     assert h.mpu.memory[SCREEN_BASE + 1] == 0x18    # 'X'
     assert h.mpu.memory[SCREEN_BASE + 2] == 0x19    # 'Y'
     assert h.mpu.memory[SCREEN_BASE + 3] == 0x1A    # 'Z'
@@ -316,92 +338,121 @@ def _set_anchor(h, row: int) -> None:
     h.mpu.memory[SCREEN_COL_ZP] = 1
 
 
-def _save_to_history(h, line: bytes) -> None:
-    """Force a (line) into history by writing the buffer directly and calling
-    `_rpl_hist_save`. Avoids needing to drive a full submission cycle."""
-    base = h.sym["repl_line_buf"]
-    h.mpu.memory[h.sym["repl_line_len"]] = len(line)
-    for i, b in enumerate(line):
-        h.mpu.memory[base + i] = b
-    h.call("_rpl_hist_save")
-
-
-def test_history_save_skips_empty_line(h):
-    h.mpu.memory[h.sym["repl_line_len"]] = 0
-    h.call("_rpl_hist_save")
-    assert h.mpu.memory[h.sym["repl_hist_count"]] == 0
-
-
-def test_history_save_increments_count(h):
-    _save_to_history(h, b"a")
-    _save_to_history(h, b"bc")
-    assert h.mpu.memory[h.sym["repl_hist_count"]] == 2
-
-
-def test_history_count_caps_at_slots(h):
-    for line in [b"a", b"b", b"c", b"d", b"e", b"f"]:
-        _save_to_history(h, line)
-    # Ring is 2 slots (traded depth for the 64-char line); count saturates.
-    assert h.mpu.memory[h.sym["repl_hist_count"]] == 2
+def test_history_no_list_up_is_noop(h):
+    """INPUT without a history list (FS word 0): UP/DOWN do nothing."""
+    _drive_read_line(h, [PET_UP, PET_UP, PET_DOWN, ord("a")])
+    assert _line(h) == b"a"
 
 
 def test_history_up_recalls_newest(h):
-    _save_to_history(h, b"first")
-    _save_to_history(h, b"second")
-    _drive_read_line(h, [PET_UP])
+    _drive_read_line(h, [PET_UP], hist=[b"first", b"second"])
     assert _line(h) == b"second"
     assert _pos(h) == 6                   # cursor at end of recalled line
 
 
 def test_history_up_then_up_walks_older(h):
-    _save_to_history(h, b"older")
-    _save_to_history(h, b"newer")
-    _drive_read_line(h, [PET_UP, PET_UP])
+    _drive_read_line(h, [PET_UP, PET_UP], hist=[b"older", b"newer"])
     assert _line(h) == b"older"
 
 
 def test_history_up_clamps_at_oldest(h):
-    """Extra UPs after only two stored entries should not crash or wrap."""
-    _save_to_history(h, b"a")
-    _save_to_history(h, b"b")
-    _drive_read_line(h, [PET_UP, PET_UP, PET_UP, PET_UP])
+    """Extra UPs after only two entries should not crash or wrap."""
+    _drive_read_line(h, [PET_UP, PET_UP, PET_UP, PET_UP], hist=[b"a", b"b"])
     assert _line(h) == b"a"               # still at oldest
 
 
 def test_history_down_returns_to_empty(h):
     """UP into history then DOWN past it should empty the line."""
-    _save_to_history(h, b"hello")
-    _drive_read_line(h, [PET_UP, PET_DOWN])
+    _drive_read_line(h, [PET_UP, PET_DOWN], hist=[b"hello"])
     assert _len(h) == 0
 
 
-def test_history_overflow_evicts_oldest(h):
-    """After 3 saves into a 2-slot ring, UP*2 reaches the 2nd entry, not the
-    1st (which was rotated out)."""
-    for line in [b"one", b"two", b"three"]:
-        _save_to_history(h, line)
-    _drive_read_line(h, [PET_UP, PET_UP, PET_UP])
-    assert _line(h) == b"two"
-    assert h.mpu.memory[h.sym["repl_hist_count"]] == 2
+def test_history_depth_is_the_list_length(h):
+    """No ring any more: five entries, five UPs reach the first one."""
+    hist = [b"one", b"two", b"three", b"four", b"five"]
+    _drive_read_line(h, [PET_UP] * 5, hist=hist)
+    assert _line(h) == b"one"
+    _drive_read_line(h, [PET_UP] * 3, hist=hist)
+    assert _line(h) == b"three"
 
 
 def test_history_then_edit(h):
     """Recall a line, then append to it — recalled buffer must be writable."""
-    _save_to_history(h, b"abc")
-    _drive_read_line(h, [PET_UP, ord("d")])
+    _drive_read_line(h, [PET_UP, ord("d")], hist=[b"abc"])
     assert _line(h) == b"abcd"
+
+
+def test_history_long_entry_is_truncated(h):
+    """An entry longer than the 64-byte line buffer is clamped on recall."""
+    _drive_read_line(h, [PET_UP], hist=[bytes(range(0x41, 0x41 + 26)) * 3])
+    assert _len(h) == 64
+    assert _line(h) == (bytes(range(0x41, 0x41 + 26)) * 3)[:64]
+
+
+def test_history_empty_list_up_is_noop(h):
+    """A list with no entries behaves like no list."""
+    lst = place_list(h, h.scratch + 0x200, [])
+    _drive_read_line(h, [PET_UP, ord("z")], hist_handle=lst)
+    assert _line(h) == b"z"
+
+
+def test_history_non_list_panics_on_recall(h):
+    """The FS word must be a TYPE_LIST: a STR there is a type panic (the
+    builtin checks the argument; the editor checks again on use)."""
+    bad = place_str(h, h.scratch + 0x200, list(b"not a list"))
+    with pytest.raises(AssertionError):
+        _drive_read_line(h, [PET_UP], hist_handle=bad)
+
+
+def test_history_non_str_entry_panics_on_recall(h):
+    inner = place_list(h, h.scratch + 0x200, [])
+    lst = place_list(h, h.scratch + 0x240, [inner])
+    with pytest.raises(AssertionError):
+        _drive_read_line(h, [PET_UP], hist_handle=lst)
+
+
+def test_history_survives_a_move_between_keys(h):
+    """The editor re-derefs the list handle on every recall: moving the list
+    object and an entry (as a compacting GC would, handles stay put) between
+    two UPs must still recall the right text."""
+    H_PTR = 0                                  # defs.asm: handle bytes 0-1
+    hist = [b"older", b"newer"]
+    lst = _place_history(h, hist)
+    obj = h.read_word(lst + H_PTR)
+    n = h.read_word(obj)                       # O_LEN
+    size = 2 + 2 * n
+    first = h.read_word(obj + 2)               # entry 0 handle
+    first_obj = h.read_word(first + H_PTR)
+    first_size = 2 + h.read_word(first_obj)
+
+    def move(idx):
+        if idx != 1:
+            return
+        # Relocate the list object and the first entry's bytes.
+        dst = h.scratch + 0x600
+        for i in range(size):
+            h.mpu.memory[dst + i] = h.mpu.memory[obj + i]
+            h.mpu.memory[obj + i] = 0xEE
+        h.write_word(lst + H_PTR, dst)
+        dst2 = h.scratch + 0x700
+        for i in range(first_size):
+            h.mpu.memory[dst2 + i] = h.mpu.memory[first_obj + i]
+            h.mpu.memory[first_obj + i] = 0xEE
+        h.write_word(first + H_PTR, dst2)
+
+    _drive_read_line(h, [PET_UP, PET_UP], hist_handle=lst, on_key=move)
+    assert _line(h) == b"older"
 
 
 def test_history_view_resets_on_new_line(h):
     """After submitting, repl_hist_view must reset to 0 so the next UP starts
     from the newest, not from wherever the previous walk left off."""
-    _save_to_history(h, b"one")
-    _save_to_history(h, b"two")
+    hist = [b"one", b"two"]
 
     # First read: walk back to "one", finish.
-    _drive_read_line(h, [PET_UP, PET_UP])
+    _drive_read_line(h, [PET_UP, PET_UP], hist=hist)
     assert _line(h) == b"one"
 
     # Second read: a single UP should land on "two", not deeper.
-    _drive_read_line(h, [PET_UP])
+    _drive_read_line(h, [PET_UP], hist=hist)
     assert _line(h) == b"two"

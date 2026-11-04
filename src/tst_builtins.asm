@@ -2,7 +2,7 @@
 // Builtin-name table for try_builtin_lookup: entries sorted by name
 // length; each is .byte len, chars, <impl, >impl; terminated by 0.
 
-// 48 names, 336 bytes
+// 49 names, 343 bytes
 
 builtin_names:
     .byte 2, $49, $44, <builtin_id, >builtin_id
@@ -28,6 +28,7 @@ builtin_names:
     .byte 4, $42, $4F, $4F, $4C, <builtin_bool, >builtin_bool
     .byte 4, $43, $4F, $44, $45, <builtin_code, >builtin_code
     .byte 4, $45, $58, $45, $43, <builtin_exec, >builtin_exec
+    .byte 4, $45, $58, $49, $54, <builtin_exit, >builtin_exit
     .byte 4, $47, $45, $54, $43, <builtin_getc, >builtin_getc
     .byte 4, $4B, $49, $4C, $4C, <builtin_kill, >builtin_kill
     .byte 4, $4C, $4F, $41, $44, <builtin_load, >builtin_load

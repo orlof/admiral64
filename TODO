@@ -19,6 +19,14 @@ VICE-tarkistuslista (build/admiral.d64), konsolit:
    lopettaa editoritaskin ja sen konsolin.
 
 6. RUN/STOP pääruudulla kun piilotettu taski pyörii -> vain pääohjelma
-   katkeaa; pidetty näppäin ei katkaise uudelleenkäynnistynyttä SHELLiä.
+   katkeaa; pidetty näppäin ei katkaise uudelleenkäynnistynyttä SH:ta.
 
 7. BITMAP(TRUE) / LOAD("TEXT").SHOW() edestakaisin.
+
+8. Shell (PLANS/admiral-shell.md): boot -> "] " heti; 6*7 -> 42, _ -> 42;
+   UP palauttaa rivin, DOWN tyhjentää; FOO -> ?ERR 04 ja kehote, UP toimii
+   yhä; HIST tulostaa listan; EXIT() -> kehote, muuttujat tallella;
+   BITMAP(TRUE) boottaa shelliin; SPAWN("FOO") ei avaa shelliä.
+
+9. Levy ilman sh-tiedostoa + BITMAP(FALSE) -> ?SH; vaihda levy takaisin,
+   näppäin -> shell.

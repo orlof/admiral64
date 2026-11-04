@@ -32,7 +32,7 @@ boot:
     // BITMAP reaches `boot` via JMP from deep in a builtin call chain, so the
     // HW stack would leak across these warm restarts — reset it. Harmless on
     // the cold path
-    // (we never RTS back to BASIC; boot ends in `jmp repl_main`).
+    // (we never RTS back to BASIC; boot ends in `jmp shell_main`).
     ldx #$FF
     txs
 
@@ -165,9 +165,8 @@ boot:
     // (No blink yet — IRQ hook is future work.)
     jsr screen_show_cursor
 
-    // Hand off to the REPL. Never returns under normal operation; in the
-    // future an ESC key or `quit` builtin could break out.
-    jmp repl_main
+    // Hand off to the shell (IMPORT "SH" + run). Never returns.
+    jmp shell_main
 
 // -----------------------------------------------------------------------------
 // panic_<code> — load A with the ERR_* code, then fall through to a shared
@@ -179,6 +178,10 @@ boot:
 panic_break:
     // in: X = ts_cur (task_brk_check). The request is consumed — one press
     // (or KILL) breaks one task — and a SLEEP in progress is cancelled.
+    // KILL's bit ($40) tells error_handler to skip the shell restart.
+    lda t_brk,x
+    and #EH_KILL
+    sta eh_mode
     lda #0
     sta t_brk,x
     sta t_wake_lo,x
@@ -217,7 +220,8 @@ panic_type:
 //   1. Restoring HW SP, FP, RSP, FSP from the snapshot the REPL captured at
 //      its first-time setup. This unwinds whatever parser_exec was mid-doing.
 //   2. Printing "?ERROR <hex>" so the user can tell what went wrong.
-//   3. Jumping to repl_loop, which prints a fresh prompt and waits for input.
+//   3. Running the task's shell again (shell_run) — or, for a spawned task
+//      without a shell of its own, ending the task.
 // The persistent root scope stays on RS because the saved RSP points just
 // past it — vars defined before the panic survive.
 //
@@ -296,6 +300,17 @@ _eh_unwound:
     sta PAUSE_BLOCKED
     sta NMI_PAUSED
 
+    // How did we get here (eh_mode): a panic (0), KILL (EH_KILL: report, but
+    // no shell restart) or EXIT (EH_EXIT: silent, no restart). Cleared before
+    // anything can panic again, e.g. the restarted SH.
+    lda eh_mode
+    sta _eh_how
+    lda #0
+    sta eh_mode
+    lda _eh_how
+    cmp #EH_EXIT
+    beq _eh_exit
+
     // Newline so the message starts on a fresh row regardless of how far
     // the panicking print got.
     lda #$0D
@@ -333,15 +348,18 @@ _eh_unwound:
     lda #0
     sta ERROR_CODE
 
-    // User shell: if the global SHELL is bound, restart it (retry-guarded).
-    // Falls through to the kernel REPL when there is no shell, the shell
-    // RETURNed deliberately, or it crashed before reaching a key wait.
-    // In a spawned task ROOT_SCOPE is the task's scope, so a task that
-    // bound SHELL restarts it in its own window; otherwise the task ends.
-    jsr repl_try_shell
-
+    // Task 0 always goes back into its shell (shell_run falls back to
+    // "?SH" + reboot when there is none). In a spawned task ROOT_SCOPE is
+    // the task's scope: a task that bound SH restarts it on its own console
+    // (retry-guarded; shell_run returns when it cannot), otherwise the task
+    // ends. KILL skips the restart: it ends the task, shell or not.
     ldx ts_cur
-    beq _eh_repl
+    beq _eh_shell
+    lda _eh_how
+    bne !+
+    jsr shell_run
+!:
+    ldx ts_cur
     // A spawned task dies: deliver -code (a negative INT, so it cannot be
     // mistaken for a body value) to its result channel, so RECV(T) joins
     // instead of blocking forever. Still on this task's stacks, RS unwound
@@ -368,9 +386,23 @@ _eh_unwound:
     jsr list_append
 _eh_texit:
     jmp task_exit
+_eh_exit:
+    // EXIT(V): a spawned task delivers V like a RETURN from its body (RS is
+    // unwound to [body, scope]; nothing allocates before task_deliver_rv
+    // pushes V, so it stays valid). Task 0 runs its shell again, silently.
+    ldx ts_cur
+    beq _eh_shell
+    lda eh_exit_val
+    sta RV
+    lda eh_exit_val+1
+    sta RV+1
+    jmp task_deliver_rv
 _eh_last: .byte 0                     // ERROR_CODE as it was before the clear
-_eh_repl:
-    jmp repl_loop
+_eh_how:  .byte 0                     // eh_mode as it was before the clear
+eh_mode:  .byte 0                     // set by panic_break (KILL) / builtin_exit
+eh_exit_val: .word 0                  // EXIT's value (builtin_exit)
+_eh_shell:
+    jmp shell_run
 
 _err_nibble:
     cmp #$0A
@@ -527,6 +559,7 @@ irq_handler:
     sta STOP_LAST
     bcc _irq_stop_same                // A < old level: a release — nothing
     ldy CON_VIS
+    ora t_brk,y                       // keep a pending KILL bit
     sta t_brk,y                       // press: break the shown console's owner
 _irq_stop_same:
 

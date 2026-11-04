@@ -333,11 +333,11 @@ def test_break_request_cuts_a_sleep_short(hd):
 
 
 def test_break_request_consumed_once_shell_restart_runs_on(hd):
-    body = 'SHELL = "CURSOR(0, 19)\\nPRINT \\"R\\"\\nYIELD()"\nWHILE 1:\n  YIELD()'
+    body = 'SH = "CURSOR(0, 19)\\nPRINT \\"R\\"\\nYIELD()"\nWHILE 1:\n  YIELD()'
     src = ('SPAWN("' + q(body) + '")\nYIELD()\n'
            f'POKE({addr(hd, "t_brk", 1)}, 128)\nYIELD()')
     run_through_panics(hd, src)
-    assert scr(hd, 0, 19) == 0x12                       # the task's SHELL ran after the break
+    assert scr(hd, 0, 19) == 0x12                       # the task's SH ran after the break
     assert mem(hd, "t_state", 1) == 1                   # ...and was not broken again
     assert mem(hd, "t_brk", 1) == 0
 
@@ -372,6 +372,72 @@ def test_kill_of_the_shown_owner_shows_the_next_console(hd):
     assert mem(hd, "t_state", 1) == 0 and con_buf(hd, 1) is None
     assert mem(hd, "CON_VIS") == 0 and mem(hd, "CON_ON") == 0
     assert scr(hd, 0, 0) == 0x0D
+
+
+def test_kill_ends_a_task_that_bound_shell(hd):
+    """RUN/STOP restarts a task's SH; KILL ends the task regardless."""
+    body = 'SH = "' + q('CURSOR(0, 19)\nPRINT "R"\nYIELD()') + '"\nWHILE 1:\n  YIELD()'
+    run_through_panics(hd, 'T = SPAWN("' + q(body) + '")\nYIELD()\nKILL(T)\nRECV(T)')
+    assert rv_int(hd) == -ERR_BREAK
+    assert mem(hd, "t_state", 1) == 0
+    assert scr(hd, 0, 19) == 0x00                       # SH never restarted
+    assert mem(hd, "eh_mode") == 0
+
+
+def test_irq_runstop_keeps_a_pending_kill(h):
+    poke(h, "CON_VIS", 1)
+    poke(h, "t_brk", 0xC0, 1)                           # KILL pending
+    _keys_row7(h, 0x80)                                 # RUN/STOP press
+    _irq(h)
+    assert mem(h, "t_brk", 1) == 0xC0
+
+
+# --- EXIT ---------------------------------------------------------------------
+
+def test_exit_delivers_its_value_to_the_channel(hd):
+    run_through_panics(hd, 'T = SPAWN("EXIT(5)\\nRETURN 7")\nRECV(T)')
+    assert rv_int(hd) == 5
+    assert mem(hd, "t_state", 1) == 0
+
+
+def test_exit_without_value_delivers_none(hd):
+    run_through_panics(hd, 'T = SPAWN("EXIT()")\nRECV(T)')
+    assert hd.read_word(RV) == hd.sym["NONE"]
+
+
+def test_exit_from_a_shell_ends_the_task_and_its_console(hd):
+    """EXIT deep inside a SH() (function, EXEC) leaves the task: no
+    restart, no error report, the console goes with it."""
+    shell = 'F = "' + q('EXEC("EXIT(3)")') + '"\nF()'
+    body = 'CONSOLE()\nSH = "' + q(shell) + '"\nSH()'
+    src = ('CURSOR(0, 0)\nPRINT "M"\n'
+           'T = SPAWN("' + q(body) + '")\nYIELD()\nRECV(T)')
+    run_through_panics(hd, src)
+    assert rv_int(hd) == 3
+    assert mem(hd, "t_state", 1) == 0 and con_buf(hd, 1) is None
+    assert mem(hd, "CON_VIS") == 0 and mem(hd, "CON_ON") == 0
+    assert scr(hd, 0, 0) == 0x0D
+    assert mem(hd, "eh_mode") == 0
+
+
+def test_exit_in_task0_reruns_the_shell_silently(hd):
+    from test_str import place_str
+    src = 'CURSOR(0, 5)\nF = "EXIT(1)"\nF()\nPRINT "X"'
+    handle = place_str(hd, hd.scratch, list(src.encode("ascii")))
+    hd.rs_push(handle)
+    hd.mpu.pc = hd.sym["parser_eval"]
+    stop = hd.sym["shell_run"]
+    for _ in range(STEPS):
+        if hd.mpu.pc == stop:
+            break
+        if hd.kernal_mock.step_hook():
+            continue
+        hd.mpu.step()
+    else:
+        raise TimeoutError
+    assert hd.mpu.pc == stop
+    assert all(0x3F not in r and 0x18 not in r for r in screen_rows(hd))   # no "?ERROR", no "X"
+    assert mem(hd, "eh_mode") == 0
 
 
 # --- exit --------------------------------------------------------------------
@@ -412,8 +478,18 @@ def test_panic_in_an_owner_task_frees_its_console(hd):
     assert mem(hd, "CON_VIS") == 0 and mem(hd, "CON_ON") == 0
 
 
+def test_crashed_task_without_a_shell_does_not_open_one(hd):
+    """Only task 0 falls back to SYS's shell: a spawned task restarts a shell
+    bound in its OWN scope or dies (-code on its channel), it never opens a
+    shell on its parent's console."""
+    run_through_panics(hd, 'T = SPAWN("FOO")\nYIELD()\nRECV(T)')
+    assert rv_int(hd) == -4                             # -ERR_LEX (name not found)
+    assert mem(hd, "t_state", 1) == 0 and con_buf(hd, 1) is None
+    assert mem(hd, "CON_VIS") == 0
+
+
 def test_panic_with_a_shell_keeps_the_console(hd):
-    body = 'CONSOLE()\nSHELL = "CURSOR(0, 5)\\nPRINT \\"R\\"\\nYIELD()"\nFOO'
+    body = 'CONSOLE()\nSH = "CURSOR(0, 5)\\nPRINT \\"R\\"\\nYIELD()"\nFOO'
     run_through_panics(hd, 'SPAWN("' + q(body) + '")\nYIELD()')
     assert mem(hd, "t_state", 1) == 1 and con_buf(hd, 1) is not None
     assert mem(hd, "CON_VIS") == 1 and mem(hd, "CON_ON") == 1
@@ -502,7 +578,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 @pytest.fixture
 def hx(hd):
-    for name in ("shell", "shwin", "wtest"):
+    for name in ("sh", "shwin", "wtest"):
         out = ROOT / "build" / f"{name}_test.bin"
         r = subprocess.run(
             [sys.executable, str(ROOT / "tools" / "pack_str_record.py"),
@@ -520,6 +596,17 @@ def test_shwin_runs_a_shell_on_its_own_console(hx):
     assert mem(h, "t_out", 1) == 1 and mem(h, "CON_ON") == 1
     assert scr(h, 0, 0) == 0x1D and scr(h, 1, 0) == 0x20    # "] " prompt on console 1
     assert con_rows(h, 0)[0][0] == 0x0D                # main's screen in its buffer
+
+
+def test_shwin_exit_ends_the_shell_and_its_console(hx):
+    h = hx
+    Keys(h, list(b"EXIT()\r"))
+    run_through_panics(h, 'CURSOR(0, 0)\nPRINT "M"\nT = SPAWN(LOAD("SHWIN"))\nRECV(T)',
+                       max_steps=STEPS)
+    assert h.read_word(RV) == h.sym["NONE"]
+    assert mem(h, "t_state", 1) == 0 and con_buf(h, 1) is None
+    assert mem(h, "CON_VIS") == 0 and mem(h, "CON_ON") == 0
+    assert scr(h, 0, 0) == 0x0D
 
 
 def run_preempted(h, src, every=5_000, max_steps=60_000_000):

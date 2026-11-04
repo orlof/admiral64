@@ -1612,10 +1612,10 @@ _bcode_panic:
     jmp panic_type
 
 // =============================================================================
-// builtin_exec(src) — execute `src` in the ROOT scope with REPL semantics:
-// statements run one by one, the final non-NONE value is bound to `_` and
-// auto-printed. Always returns NONE (so shells built on EXEC never have to
-// store a NONE — the scope layer can't distinguish it from "missing").
+// builtin_exec(src) — execute `src` in the ROOT scope: statements run one by
+// one and the last statement's value is returned (NONE for statements and
+// NONE-valued expressions). Nothing is printed and `_` is not bound here —
+// that is shell policy (examples/sh.admiral binds GLOBALS()["_"] and prints).
 //
 // Runs in ROOT_SCOPE (Python-exec-style globals): a user shell's variables
 // must live in the root scope so they survive the shell call's own local
@@ -1656,8 +1656,7 @@ builtin_exec:
     lda W2+1
     sta CURRENT_SCOPE+1
 
-    jsr repl_bind_print                // `_` + auto-print if RV != NONE
-    jmp postamble_return_none
+    jmp postamble                      // RV = parser_exec's last value
 
 // =============================================================================
 // builtin_bitmap(on) — warm-restart Admiral into a heap config that does
@@ -2026,17 +2025,18 @@ _bky_empty:
 //
 // Mirrors Admiral's `built_in_input` (builtin.dasm16:135).
 // =============================================================================
-// builtin_input([prompt]) — print the optional prompt, then read one edited
-// line through the shared assembly line editor (_rpl_read_line): cursor keys,
-// history recall, live cursor, redraw + horizontal scroll. Returns
-// the line as a TYPE_STR (without the trailing newline).
+// builtin_input([prompt [, hist]]) — print the optional prompt, then read one
+// edited line through the shared assembly line editor (_rpl_read_line):
+// cursor keys, history recall, live cursor, redraw + horizontal scroll.
+// Returns the line as a TYPE_STR (without the trailing newline).
 //
-// The editor uses the REPL's line buffer + history ring — so a program's
-// INPUT shares the machine's command history. That is exactly right for a
-// shell; harmless for a prompt (empty history, or old commands recalled).
-// Line length caps at REPL_LINE_CAP (64).
+// `hist` is a TYPE_LIST of TYPE_STR the user keeps (a shell appends each
+// line itself): UP/DOWN recall its entries newest-first. Its handle sits on
+// FS while the editor runs (0 = no history); the editor re-derefs it on
+// every recall, so a GC during the key wait is harmless. Line length caps
+// at REPL_LINE_CAP (64).
 builtin_input:
-    preamble_call(0, 1)
+    preamble_call(0, 2)
 
     // Print the prompt (if any) so the cursor lands at the text start column.
     lda B7
@@ -2052,11 +2052,29 @@ builtin_input:
     jsr print_str
 _bin_no_prompt:
 
+    // History list (arg 1, optional) → word on FS for the editor's UP/DOWN
+    // (_rpl_hist_len reads it there); 0 = none.
+    lda #0
+    sta W0
+    sta W0+1
+    lda B7
+    cmp #2
+    bcc _bin_no_hist
+    arg_get(1, W0)
+    ldy #H_TYPE
+    lda (W0),y
+    cmp #TYPE_LIST
+    beq _bin_no_hist
+    jmp panic_type
+_bin_no_hist:
+    fs_push(W0)
+
     // Anchor the editor on the prompt's row; base_col/prompt_last are
     // captured by _rpl_read_line from the live cursor + screen.
     lda SCREEN_ROW
     sta repl_line_anchor_row
     jsr _rpl_read_line               // fills repl_line_buf / repl_line_len
+    fs_pop(W0)                       // drop the history word
 
     // Copy repl_line_buf[0..len) into a fresh TYPE_STR.
     lda repl_line_len

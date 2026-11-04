@@ -507,7 +507,7 @@ STR_QUOTE_OBJ:
     .word 1
     .byte $27                       // "'"
 
-// "_": the REPL's last-result name (repl_bind_print) and the object
+// "_": the shell's last-result name (sh.admiral binds it) and the object
 // prototype link (DICT(me), dict_get_proto).
 STR_UNDERSCORE:
     .word STR_UNDERSCORE_OBJ

@@ -99,7 +99,7 @@ Leave a 16-bit result in `W0` (`$10` lo, `$11` hi) and `RTS`. The dispatcher
 reads it and hands back a non-negative inline int. If your routine is a pure
 side-effect (e.g. plotting a pixel), wrap the user-facing method body to
 discard the result — see how the wrappers in `examples/hires.admiral` end with
-`RETURN NONE` to keep the REPL quiet.
+`RETURN NONE` to keep the shell quiet.
 
 ---
 
@@ -254,17 +254,17 @@ one routine per file, built by `tools/build_plugin.py`); the library source
 
 Two ways to invoke each operation:
 - **Wrapper method** (e.g. `H.COLOR`) — a `TYPE_STR` lambda that returns NONE
-  (so the REPL stays quiet). String-lambdas bind args by **keyword**:
+  (so the shell stays quiet). String-lambdas bind args by **keyword**:
   `H.COLOR(FG=1, BG=6)`. Positional `H.COLOR(1, 6)` errors with ERR_LEX.
 - **Native slot** (e.g. `H._COLOR`) — the underlying `TYPE_CODE`, callable
   positionally and a touch faster: `H._COLOR(1, 6)`. Returns the 16-bit `W0`
-  the routine left, which the REPL will auto-print (often a stale pointer).
+  the routine left, which the shell will auto-print (often a stale pointer).
 
 ```
 BITMAP(TRUE)                 -- enter the graphics config (do this first)
 H = LOAD("HIRES")            -- mono 320x200 — file IS the dict, no ()
 H.SHOW()                     -- VIC -> hi-res (row table at $FF40 pre-built)
-H.COLOR(FG=1, BG=6)          -- kwarg form, REPL-quiet
+H.COLOR(FG=1, BG=6)          -- kwarg form, shell-quiet
 H.CLEAR()                    -- zero the bitmap   (CLS is a reserved word)
 H.PLOT(X=160, Y=100)         -- set a pixel
 H.DRAW(X0=0, Y0=0, X1=319, Y1=199)   -- Bresenham line

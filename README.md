@@ -25,7 +25,7 @@ What this is
 
 Admiral64 is a self-hosted environment that boots from a `.PRG` on disk and gives you:
 
- - an interactive REPL with line editing and auto-printing of expressions (BASIC-style `PRINT X,` suppresses the newline),
+ - an interactive shell that is itself an Admiral program on the disk (`sh`, imported at boot — edit it to change the prompt or add startup commands); the kernel supplies the line editor and history recall (`INPUT(prompt [, hist])`), the shell does the rest (auto-printing of expressions, `_`, `HIST`; BASIC-style `PRINT X,` suppresses the newline),
  - a Python-inspired language with dynamic typing, first-class strings-as-functions, exceptions, and `me`-bound methods inside dicts,
  - a gap-buffer text editor (`IMPORT "EDIT"`, then `EDIT(s)` from any task) for writing programs without leaving Admiral,
  - a 1541 floppy filesystem with object-graph `save()` / `load()`,
@@ -37,6 +37,16 @@ Admiral64 is a self-hosted environment that boots from a `.PRG` on disk and give
  - consoles: fullscreen text screens, one per task (like Linux virtual consoles), switched with CTRL+C= — see below.
 
 Everything is written in 6510 assembly and assembles into one ~30 KB `admiral.prg`. There is no operating system underneath — Admiral *is* the operating system once it loads.
+
+<h6>The shell</h6>
+
+There is no kernel prompt: at boot the kernel does the equivalent of `IMPORT "SH"` and runs the shell it finds in `SYS["SH"]` — `examples/sh.admiral`, thirteen short lines of `INPUT` + `EXEC` (184 bytes). Replace the `sh` file on the disk to change it. What the kernel provides underneath:
+
+ - `INPUT(prompt [, hist])` — the line editor, as any program uses it. The optional `hist` is a list of strings that UP/DOWN recall (newest last); without it the keys do nothing. The shell appends each line to the global `HIST` itself, so the history is a plain list you can print, clear or save, and it survives an error.
+ - `EXEC(src)` — runs `src` in the global scope and returns the last value (`NONE` for statements). The shell prints a non-`NONE` result and binds it to `_`.
+ - After an error (`?ERR XX`) the kernel runs the shell again: task 0 takes `SH` from its global scope first (so `SH = LOAD("MYSH")` switches shells for the session), then from `SYS`. A spawned task is restarted only if it bound `SH` in its own scope. A shell that crashes before it reads a key is not retried; task 0 then prints `?SH`, waits for a key and reboots — which is also what happens when the disk in the drive has no `sh` (`BITMAP()` re-imports from whatever disk is in).
+ - `EXIT()` in task 0 ends the running shell and starts it afresh, silently; globals are kept.
+ - Don't use `SH` as a variable name in the global scope: the restart would try to call it.
 
 <h6>Multitasking and channels</h6>
 
@@ -52,7 +62,8 @@ Scopes are isolated, so values are passed explicitly — except for the system d
  - `SPAWN()` returns a result channel: the value of the task's last statement, or of its `RETURN`, is sent there when the body ends, so `RECV(T)` joins the task. A task that dies with an error sends the negated error code instead (`-2` for a division by zero), so a join never hangs.
  - `SLEEP(N)` — blocks for `N` jiffies (1/60 s) without consuming time slices.
  - `YIELD()` — gives the rest of the current slice away.
- - `KILL(T)` — asks the task whose result channel is `T` to stop: it breaks (error 8, `BREAK`) at its next statement, even out of a `RECV` or `SLEEP`, and `RECV(T)` then returns `-8`. A `T` of a task that already ended is ignored.
+ - `KILL(T)` — asks the task whose result channel is `T` to stop: it breaks (error 8, `BREAK`) at its next statement, even out of a `RECV` or `SLEEP`, and `RECV(T)` then returns `-8`. The task ends even if it runs a shell (see the `SH` restart above). A `T` of a task that already ended is ignored.
+ - `EXIT(V)` — ends the running task at once, from any depth: `V` (default `NONE`) is sent to its result channel as if the body had returned it, and its console closes. In task 0, `EXIT()` ends the running shell and starts it afresh, silently. Unlike an error, `EXIT` in a spawned task never restarts `SH`.
 
 ```
 Q = []
@@ -64,12 +75,12 @@ RECV(D)                    # 42
 
 <h6>Consoles</h6>
 
-A console is a fullscreen text screen of its own, like a Linux virtual console. Every task prints on one: at boot there is only console 0, the REPL's, and a spawned task prints on its parent's console until it opens its own.
+A console is a fullscreen text screen of its own, like a Linux virtual console. Every task prints on one: at boot there is only console 0, the shell's, and a spawned task prints on its parent's console until it opens its own.
 
  - `CONSOLE()` — gives the running task a console of its own and shows it, blank, with the cursor at the top left (a no-op in a task that already has one). The console is the task: a task has at most one, and it goes away when the task ends.
  - CTRL+C= shows the next console (in task order, wrapping). A hidden console keeps receiving its owner's output in a buffer and comes back exactly as it was left; the screen you leave is kept the same way.
  - Only the owner of the shown console reads the keyboard: elsewhere `INPUT`, `GETC()` and `EDIT` wait, `KEY()` returns `NONE`.
- - RUN/STOP breaks the owner of the shown console only (one press, one task); a task on another console runs on until you switch to it — or `KILL` it from where you are.
+ - RUN/STOP breaks the owner of the shown console only (one press, one task); a task on another console runs on until you switch to it — or `KILL` it from where you are. A task that bound `SH` (like SHWIN) restarts its shell after the break, as task 0 does: RUN/STOP interrupts the running command, `EXIT()` closes the shell.
  - `EDIT` runs on the task's own console (it opens one if needed) and leaves a blank screen behind; the other tasks keep running while you edit.
  - When the shown console's task ends, the next console is shown. Tasks that printed on it move to console 0.
 
@@ -79,7 +90,7 @@ T = SPAWN("CONSOLE()\nWHILE 1:\n  PRINT \"TICK\"\n  SLEEP(60)")
 KILL(T)                    # from here, once you are back
 ```
 
-`T = SPAWN(LOAD("SHWIN"))` opens a second shell on a console of its own. `BITMAP(TRUE)` is still a machine-wide mode, not a console.
+`T = SPAWN(LOAD("SHWIN"))` opens a second shell on a console of its own; type `EXIT()` there to close it (or `KILL(T)` from the main shell). `BITMAP(TRUE)` is still a machine-wide mode, not a console.
 
 **Atomicity guarantee.** A task switch only happens between statements, never inside one, so every builtin and method call — `SEND`, `RECV`, `APPEND`, `POP`, a subscript assignment — is atomic with respect to other tasks. No locks exist and none are needed for a single statement; an invariant that spans several statements (read, modify, write) is not protected. `FOR X IN Q` while another task appends is safe: the loop re-reads the length every iteration and may see the new items. Channels are plain lists, so an unread channel grows without bound.
 

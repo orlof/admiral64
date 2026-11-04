@@ -4570,11 +4570,11 @@ def test_input_caps_at_64(h):
 
 # --- parser_exec — REPL-flavored variant that reuses caller's scope ---------
 
-def test_error_handler_recovers_to_repl_loop(hd):
+def test_error_handler_recovers_to_shell_run(hd):
     """A panic during parser_exec must not wedge the system: error_handler
-    restores the snapshot, prints `?ERROR XX`, and jumps to repl_loop. We
-    verify by setting up a fake REPL state, triggering a panic, and asserting
-    PC eventually reaches repl_loop (i.e., the prompt is about to redraw).
+    restores the snapshot, prints `?ERROR XX`, and jumps to shell_run. We
+    verify by setting up a fake shell state, triggering a panic, and asserting
+    PC eventually reaches shell_run (i.e., the shell is about to rerun).
 
     Uses `hd` because error_handler now closes any leaked disk channels via
     KERNAL CLOSE — the kernal_mock traps those calls (which would otherwise
@@ -4602,16 +4602,16 @@ def test_error_handler_recovers_to_repl_loop(hd):
     # path the user hits when they type any unbound name.
     src = place_str(hd, hd.scratch, list(b"MEM"))
     hd.rs_push(src)
-    repl_loop = hd.sym["repl_loop"]
+    shell_run = hd.sym["shell_run"]
     hd.mpu.pc = hd.sym["parser_exec"]
     for _ in range(2_000_000):
-        if hd.mpu.pc == repl_loop:
+        if hd.mpu.pc == shell_run:
             break
         if hd.kernal_mock.step_hook():
             continue
         hd.mpu.step()
     else:
-        raise TimeoutError("error_handler did NOT jmp repl_loop")
+        raise TimeoutError("error_handler did NOT jmp shell_run")
 
     # ERROR_CODE should be cleared by error_handler before reprompt.
     assert hd.mpu.memory[0x27] == 0
@@ -4625,7 +4625,7 @@ def test_error_handler_recovers_to_repl_loop(hd):
 
 def test_parser_exec_prints_int_expression(h):
     """`print 1+2` writes '3' to screen RAM via parser_exec — the REPL's
-    smoke test, mirroring the exact source bytes repl_loop builds for
+    smoke test, mirroring the exact source bytes a shell's INPUT builds for
     `PRINT 1+2` typed on the keyboard (after the lowercase fold)."""
     CURRENT_SCOPE = 0x42
     ROOT_SCOPE = 0x44
@@ -4681,7 +4681,7 @@ def test_parser_exec_persists_vars_across_calls(h):
     CURRENT_SCOPE = 0x42
     ROOT_SCOPE = 0x44
 
-    # Caller-side setup (what repl_main does once at boot): allocate a root
+    # Caller-side setup (what shell_main does once at boot): allocate a root
     # scope, push it as a permanent RS root, cache the handle in the two
     # scope-pointer ZP cells.
     h.call("dict_alloc")

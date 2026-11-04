@@ -352,7 +352,7 @@ On the first OOM check failure within a single `alloc` call, `alloc` runs `gc_co
 
 ## Fatal panic
 
-Rather than burn bytes on error-return machinery at every call site, failing routines write an `ERR_*` code to `ERROR_CODE` then `jmp error_handler`. The handler restores the stack pointers from a snapshot the REPL captured at boot (`repl_rec_*` in `repl.asm`), closes any leaked disk channels (`disk_close_data` + `disk_close_cmd`), prints `?ERR XX`, and jumps back to `repl_loop` for a fresh prompt. The persistent root scope stays on RS because the snapshot points just past it — globals defined before the panic survive.
+Rather than burn bytes on error-return machinery at every call site, failing routines write an `ERR_*` code to `ERROR_CODE` then `jmp error_handler`. The handler restores the stack pointers from a snapshot the shell runner captured at boot (`repl_rec_*` in `repl.asm`, taken by `shell_main`), closes any leaked disk channels (`disk_close_data` + `disk_close_cmd`), prints `?ERR XX`, and runs the shell again (`shell_run`; see `PLANS/admiral-shell.md`). The persistent root scope stays on RS because the snapshot points just past it — globals defined before the panic survive.
 
 Panic codes:
 - `ERR_OOM` ($01) — `alloc` after unsuccessful GC retry.

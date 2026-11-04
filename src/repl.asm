@@ -1,12 +1,14 @@
 // -----------------------------------------------------------------------------
-// repl.asm — interactive top-level loop with line editing and history.
+// repl.asm — the line editor and the shell runner.
 //
 // Layout:
-//   repl_main       — one-time init: persistent root scope + error-recovery
-//                     snapshot, then drop into repl_loop. Never returns.
-//   repl_loop       — print prompt, capture anchor row, jsr _rpl_read_line,
-//                     emit newline, dispatch the line through parser_exec.
-//                     Forever.
+//   shell_main      — one-time init: persistent root scope + SYS + error-
+//                     recovery snapshot, IMPORT "SH" from disk, then
+//                     shell_run. Never returns.
+//   shell_run       — run the task's shell (SH in its root scope, or SYS for
+//                     task 0) as a body in a child scope; the panic / EXIT
+//                     re-entry point. Task 0 without a shell: "?SH", key,
+//                     reboot.
 //   _rpl_read_line  — read one editable line into repl_line_buf. Movable
 //                     cursor (LEFT/RIGHT/HOME/SHIFT-HOME), insert/delete,
 //                     UP/DOWN history. Returns when RETURN is pressed with
@@ -16,11 +18,11 @@
 //                     cursor at (anchor_row, 1 + pos). Single-row only —
 //                     REPL_LINE_CAP is sized so the prompt + line + cursor
 //                     fit on one 40-col row, no wrap math required.
-//   _rpl_hist_save  — push current line onto the history ring. Empty lines
-//                     are skipped; full ring rotates oldest out.
-//   _rpl_hist_load  — copy history slot[head - (view-1)] back into the
-//                     buffer. pos lands at end-of-line (= len), as in any
-//                     conventional shell history recall.
+//   _rpl_hist_len   — the history list INPUT was given (word at FS top,
+//                     0 = none): A:X = entry count, W2 = first slot.
+//   _rpl_hist_load  — copy entry count-view (view 1 = the list's last
+//                     element) into the buffer. pos lands at end-of-line
+//                     (= len), as in any conventional shell history recall.
 //
 // Editing keys (PETSCII):
 //     $1D right  $9D left  $13 home  $93 shift-home (= end)
@@ -41,17 +43,13 @@
 
 .const REPL_LINE_CAP = 64           // longer than the row: the editor
                                     // horizontally scrolls (repl_view_shift)
-.const REPL_HIST_SLOTS = 2
-.const REPL_HIST_SLOT_SZ = 1 + REPL_LINE_CAP   // 1 length byte + chars
 
 // --- static state -----------------------------------------------------------
-// repl_line_buf and repl_hist_slots live in the unused datasette buffer
-// region ($033C-$03FD, 194 bytes). We don't drive tape, so this RAM is
-// otherwise idle. Reads are always preceded by a write (line buf) or gated
-// by repl_hist_count (slots), so no init needed.
-// Layout: line 64 ($033C-$037B) + 2 history slots x 65 ($037C-$03FD).
+// repl_line_buf lives in the unused datasette buffer region ($033C-$03FD,
+// 194 bytes). We don't drive tape, so this RAM is otherwise idle. Reads are
+// always preceded by a write, so no init needed. The per-task tables follow
+// it at $037C (T_TABLES, task.asm); $03C8-$03FD is free.
 .label repl_line_buf   = $033C       // 64 bytes  — ends at $037B
-.label repl_hist_slots = $033C + REPL_LINE_CAP // 130 bytes — ends at $03FD
 
 // --- per-task line-editor state -------------------------------------------
 // These 7 bytes + the 64-byte repl_line_buf at $033C are the in-progress
@@ -75,15 +73,14 @@ repl_hist_view:   .byte 0           // recall depth: 0 = current line, 1..count
 
 // --- shared editor state ---------------------------------------------------
 repl_scroll_tmp:  .byte 0           // h-scroll math scratch (transient)
-// History ring (SHARED — one unified command history across all shells).
-// `head` is the index of the newest stored entry; `count` caps at
-// REPL_HIST_SLOTS. The per-task `repl_hist_view` above walks recall depth.
-repl_hist_count:  .byte 0
-repl_hist_head:   .byte 0
+// History is not kernel state: INPUT(prompt, hist) hands the editor a
+// TYPE_LIST of TYPE_STR (word at FS top while _rpl_read_line runs, 0 = none)
+// and the shell appends to it itself. Only the per-task `repl_hist_view`
+// above (recall depth into that list) lives here.
 
-// Recovery snapshot — captured ONCE at repl_main entry, after the root scope
+// Recovery snapshot — captured ONCE at shell_main entry, after the root scope
 // is allocated and rs_push'd. error_handler restores from these to undo any
-// stack growth a panicking parser_exec did, then jumps back to repl_loop.
+// stack growth a panicking parser_exec did, then runs the shell again.
 // The scope handle stays rooted because RSP recovers to just-past-scope.
 repl_rec_s:       .byte 0
 repl_rec_rsp:     .word 0
@@ -92,11 +89,12 @@ repl_rec_fp:      .word 0
 
 
 // -----------------------------------------------------------------------------
-// repl_main — boot entry. Allocates the persistent root scope, snapshots
-// stack pointers for error recovery, then falls through to repl_loop.
+// shell_main — boot entry. Allocates the persistent root scope and SYS,
+// snapshots the stack pointers for error recovery, imports the shell ("SH"
+// from disk into SYS through IMPORT's own routine, import_rs) and runs it.
 // Never returns under normal operation.
 // -----------------------------------------------------------------------------
-repl_main:
+shell_main:
     jsr scope_new_root               // permanent root on RS — never popped
     jsr sys_dict                     // SYS exists at the prompt
 
@@ -119,160 +117,111 @@ repl_main:
     lda FP+1
     sta repl_rec_fp+1
 
+    // The import can panic (no disk, no "sh" on it): the snapshot above is
+    // what error_handler unwinds to, and shell_run's fallback takes over.
+    rs_push_const(STR_SH_NAME)
+    jsr import_rs
     // fall through
 
 // -----------------------------------------------------------------------------
-// repl_loop — print prompt, read line, dispatch, repeat.
+// shell_run — run the task's shell: the callable bound to SH in the task's
+// ROOT_SCOPE or (task 0 only) in SYS, executed as a body via parser_exec
+// (the way task_bootstrap runs a task body) in a fresh child scope of the
+// root. Entered at boot (above), after a panic (error_handler, stacks
+// reset) and after EXIT() in task 0. Guarded per task by t_shell_retry: set
+// before the run, cleared by kbd_getchar/KEY once the shell reaches an
+// interactive wait — a shell that panics or returns BEFORE reading a key is
+// broken and is not run again.
+//   Task 0 without a runnable shell: "?SH", wait for a key, reboot (the
+//   disk may have been swapped; boot imports from whatever is in the drive).
+//   A spawned task without one: returns to error_handler, which ends the
+//   task. A spawned task runs only a shell bound in its OWN scope, so a
+//   crashed background task never opens a shell on its parent's console.
 // -----------------------------------------------------------------------------
-repl_loop:
-    // Prompt: '>' at column 0 of whichever row we're on. A single-char
-    // prompt on a 40-col row never wraps, so SCREEN_COL = 1 after this and
-    // SCREEN_ROW is the row we'll use as the line's edit anchor.
-    lda #$3E                         // '>'
-    jsr screen_put_char
-
-    lda SCREEN_ROW
-    sta repl_line_anchor_row
-
-    jsr _rpl_read_line               // returns with SCREEN_COL = 1 + len
-
-    // Newline so the dispatched line's output starts on a fresh row.
-    lda #$0D
-    jsr screen_put_char
-
-    // Empty submission → just reprompt.
-    lda repl_line_len
-    beq repl_loop
-
-    // Save before dispatching so a panicking parser_exec doesn't lose the
-    // line from history (error_handler recovery path lands us back here).
-    jsr _rpl_hist_save
-
-    // Allocate TYPE_STR of repl_line_len bytes; copy the buffer in.
-    lda repl_line_len
-    sta ALLOC_SIZE
-    lda #0
-    sta ALLOC_SIZE+1
-    jsr str_alloc                    // RV = new TYPE_STR handle
-
-    jsr deref_RV_to_W2               // W2 = payload base
-    ldy #0
-_rpl_copy:
-    cpy repl_line_len
-    bcs _rpl_copy_done
-    lda repl_line_buf,y
-    sta (W2),y
-    iny
-    jmp _rpl_copy
-_rpl_copy_done:
-
-    jsr rs_push_rv                   // source string (= old RV) for parser_exec
-
-    jsr parser_exec                  // consumes source on return; RV = result
-
-    // After parser_exec: if RV != NONE, both auto-print the value (Python-REPL
-    // style; assignments and statements return NONE and stay quiet) and bind
-    // `_` to it in ROOT_SCOPE. The same None check gates both so we don't
-    // poison `_` (scope_get can't distinguish NONE from missing) and don't
-    // spam the screen with phantom "None" lines after every statement.
-    //
-    // RS layout: push RV THREE times — once for print_value (consumed last),
-    // once for the "_" name slot and once for the scope_set value (consumed
-    // together first). scope_set leaves the bottom RV intact for print_value.
-    jsr repl_bind_print
-
-    jmp repl_loop
-
-
-// -----------------------------------------------------------------------------
-// repl_bind_print — REPL result semantics for the value in RV: if it isn't
-// NONE, bind it to `_` in the current scope and auto-print it. Shared by the
-// kernel REPL loop and builtin_exec (EXEC gives user shells the same
-// semantics). Caller context: callable from both V4' frames and the REPL's
-// flat loop — only V4' sub-calls inside.
-//   in:  RV = statement/turn result.   clobbers: A,X,Y, W's via sub-calls.
-// -----------------------------------------------------------------------------
-repl_bind_print:
-    lda RV
-    cmp #<NONE
-    bne !bind+
-    lda RV+1
-    cmp #>NONE
-    beq _rbp_skip
-!bind:
-    jsr rs_push_rv                   // bottom: RV for print_value
-    rs_push_const(STR_UNDERSCORE)
-    jsr rs_push_rv
-    jsr scope_set                    // pops UNDERSCORE+RV; bottom RV stays
-    jsr print_value                  // pops the bottom RV, prints it
-    lda #$0D
-    jsr screen_put_char
-_rbp_skip:
-    rts
-
-// -----------------------------------------------------------------------------
-// repl_try_shell — panic-recovery hook: if the global SHELL exists, restart
-// it by executing the constant source "SHELL()". Guarded per task by
-// t_shell_retry: set before the attempt, cleared by kbd_getchar once the
-// shell reaches an interactive wait — a shell that panics BEFORE reading a
-// key is broken, and a second panic falls through to the kernel REPL
-// instead of looping. (SHELL is looked up in ROOT_SCOPE, which is the
-// panicking task's own scope.)
-//   Called from error_handler with freshly reset stacks; returns to caller
-//   (which falls into repl_loop) when there is no shell / the guard trips /
-//   the shell RETURNs deliberately.
-// -----------------------------------------------------------------------------
-repl_try_shell:
+shell_run:
     ldx ts_cur
     lda t_shell_retry,x
-    bne _rts_give_up                 // previous restart never got to a key
-    // SHELL bound in ROOT_SCOPE?
-    lda ROOT_SCOPE
-    sta W0
-    lda ROOT_SCOPE+1
-    sta W0+1
-    rs_push(W0)
-    rs_push_const(STR_SHELL_NAME)
+    beq !+
+    jmp _sr_give_up                  // previous run never got to a key
+!:
+    rs_push(ROOT_SCOPE)
+    rs_push_const(STR_SH_NAME)
     jsr dict_get                     // RV = value or NONE
-    lda RV
-    cmp #<NONE
-    bne !have+
-    lda RV+1
-    cmp #>NONE
-    beq _rts_no_shell
-!have:
+    jsr _sr_rv_is_none
+    bne _sr_have
+    ldx ts_cur
+    bne _sr_give_up                  // spawned task: its own scope only
+    lda KROOTS+2*KROOT_SYS+1
+    beq _sr_give_up                  // no SYS (never a handle in page 0)
+    sta W0+1
+    lda KROOTS+2*KROOT_SYS
+    sta W0
+    rs_push(W0)
+    rs_push_const(STR_SH_NAME)
+    jsr dict_get
+    jsr _sr_rv_is_none
+    beq _sr_give_up
+_sr_have:
+    jsr rs_push_rv                   // RS: [body] — rooted for the run
     ldx ts_cur
     lda #1
     sta t_shell_retry,x
-    rs_push_const(STR_SHELL_CALL)
-    jsr parser_exec                  // runs "SHELL()"; returns if it RETURNs
-_rts_no_shell:
-_rts_give_up:
+    jsr scope_push_child             // RS: [body, old_scope, new_scope]
+    rs_peek(W0)
+    lda W0
+    sta CURRENT_SCOPE
+    lda W0+1
+    sta CURRENT_SCOPE+1
+    rs_peek_at(W0, 2)
+    rs_push(W0)                      // RS: [.., body] for parser_exec (consumed)
+    jsr parser_exec                  // runs until RETURN / end of body
+    // The shell returned on purpose: drop its frame and run it again (the
+    // retry guard stops one that returns without ever reading a key).
+    rs_drop(3)
+    lda ROOT_SCOPE
+    sta CURRENT_SCOPE
+    lda ROOT_SCOPE+1
+    sta CURRENT_SCOPE+1
+    jmp shell_run
+_sr_give_up:
     ldx ts_cur
     lda #0
     sta t_shell_retry,x
+    txa
+    beq _sr_fallback
+    rts                              // spawned task: error_handler ends it
+_sr_fallback:
+    lda #$3F                         // "?SH" + newline
+    jsr screen_put_char
+    lda #$53
+    jsr screen_put_char
+    lda #$48
+    jsr screen_put_char
+    lda #$0D
+    jsr screen_put_char
+    jsr kbd_getchar                  // any key: try the disk again
+    jmp boot
+
+// Z = 1 iff RV is NONE. Clobbers A.
+_sr_rv_is_none:
+    lda RV
+    cmp #<NONE
+    bne !+
+    lda RV+1
+    cmp #>NONE
+!:
     rts
 
-// "SHELL" (the global name) and "SHELL()" (the restart source).
-STR_SHELL_NAME:
-    .word STR_SHELL_NAME_OBJ
-    .word 7
+// "SH" — the shell's name (shell_run looks it up, shell_main imports it).
+STR_SH_NAME:
+    .word STR_SH_NAME_OBJ
+    .word 4
     .word 0
     .byte TYPE_STR
     .byte 0
-STR_SHELL_NAME_OBJ:
-    .word 5
-    .text "SHELL"
-
-STR_SHELL_CALL:
-    .word STR_SHELL_CALL_OBJ
-    .word 9
-    .word 0
-    .byte TYPE_STR
-    .byte 0
-STR_SHELL_CALL_OBJ:
-    .word 7
-    .text "SHELL()"
+STR_SH_NAME_OBJ:
+    .word 2
+    .text "SH"
 
 // -----------------------------------------------------------------------------
 // _rpl_read_line — read one editable line from the keyboard.
@@ -484,9 +433,14 @@ _rrl_back_to_top2:
     jmp _rrl_key_loop
 
 _rrl_hist_up:
-    lda repl_hist_view
-    cmp repl_hist_count
-    bcs _rrl_back_to_top2            // already at the oldest entry
+    jsr _rpl_hist_len                // A:X = entries in the history list
+    cpx #0
+    beq !+
+    lda #$FF                         // >= 256 entries: recall depth caps at 255
+!:
+    cmp repl_hist_view
+    beq _rrl_back_to_top2            // view == count: already at the oldest
+    bcc _rrl_back_to_top2            // (count < view: no list)
     inc repl_hist_view
     jsr _rpl_hist_load
     jsr _rpl_redraw
@@ -634,88 +588,83 @@ _rrd_pad_done:
 
 
 // -----------------------------------------------------------------------------
-// _rpl_hist_save — push current line onto the history ring.
-//
-// Empty lines are skipped (BASIC-style: pressing RETURN on an empty line
-// shouldn't pollute history). Otherwise: head = (head+1) mod SLOTS; count
-// saturates at SLOTS; slot[head] = (len byte, content).
-//   clobbers: A, X, Y, W2.
+// _rpl_hist_len — the history list the running INPUT was given: the word at
+// FS top (pushed by builtin_input around its _rpl_read_line call; 0 = none).
+// Re-read on every use: the key loop yields inside kbd_getchar and a GC may
+// move the list meanwhile, so no payload pointer survives across keys — only
+// the handle does (rooted by INPUT's args tuple on RS).
+//   out: A:X = element count (lo:hi), W2 = slot 0 (handle pointers),
+//        W0 = list handle. A = X = 0 when there is no list.
+//   Panics ERR_TYPE if the word is not a TYPE_LIST.
 // -----------------------------------------------------------------------------
-_rpl_hist_save:
-    lda repl_line_len
-    bne !+
-    rts                              // empty → no-op
-!:
-    // head = (head + 1) mod SLOTS.
-    lda repl_hist_head
-    clc
-    adc #1
-    cmp #REPL_HIST_SLOTS
-    bcc !+
-    lda #0
-!:
-    sta repl_hist_head
-
-    // count = min(count + 1, SLOTS).
-    lda repl_hist_count
-    cmp #REPL_HIST_SLOTS
-    bcs _rhs_count_done
-    clc
-    adc #1
-    sta repl_hist_count
-_rhs_count_done:
-
-    jsr _rpl_hist_addr               // W2 = &slot[head]
-
-    // slot[0] = len; slot[1..len] = buffer.
-    lda repl_line_len
+_rpl_hist_len:
     ldy #0
-    sta (W2),y
-    jsr inc_w2_w
-    ldy #0
-_rhs_copy:
-    cpy repl_line_len
-    bcs _rhs_copy_done
-    lda repl_line_buf,y
-    sta (W2),y
+    lda (FSP),y
+    sta W0
     iny
-    jmp _rhs_copy
-_rhs_copy_done:
+    lda (FSP),y
+    sta W0+1
+    ora W0
+    bne !+
+    tax                              // A = X = 0: no history
     rts
+!:
+    ldy #H_TYPE
+    lda (W0),y
+    cmp #TYPE_LIST
+    beq !+
+    jmp panic_type
+!:
+    jmp deref_W0_to_W2               // A = O_LEN lo, X = hi, W2 = payload
 
 
 // -----------------------------------------------------------------------------
-// _rpl_hist_load — copy history slot at depth `view` into repl_line_buf.
-// view 1 = newest (slot[head]); view 2 = one older; up to view = count.
-// Caller guarantees 1 <= view <= count (UP/DOWN handlers gate this).
-//
-// pos lands at len so the cursor sits at end-of-recalled-line, the conventional
-// shell-history behavior.
-//   clobbers: A, X, Y, W2.
+// _rpl_hist_load — copy the history entry at depth `view` into repl_line_buf.
+// view 1 = newest (the list's last element) ... view = count = the oldest.
+// Caller guarantees 1 <= view <= count (the UP/DOWN handlers gate this).
+// Entries longer than REPL_LINE_CAP are truncated; a non-STR entry panics
+// ERR_TYPE. pos lands at len so the cursor sits at end-of-recalled-line.
+//   clobbers: A, X, Y, W0, W2, B0, B1.
 // -----------------------------------------------------------------------------
 _rpl_hist_load:
-    // idx = (head - (view - 1) + SLOTS) mod SLOTS.
-    lda repl_hist_view
+    jsr _rpl_hist_len                // A:X = count, W2 = slot 0
     sec
-    sbc #1
-    sta B0                           // B0 = view - 1 (steps back from head)
-    lda repl_hist_head
-    sec
-    sbc B0
-    bpl _rhl_have_idx
+    sbc repl_hist_view
+    sta B0
+    txa
+    sbc #0
+    sta B1                           // B0:B1 = count - view (element index)
+    asl B0
+    rol B1                           // byte offset = 2 * index
+    lda W2
     clc
-    adc #REPL_HIST_SLOTS
-_rhl_have_idx:
-    sta B0                           // B0 = slot index
-
-    jsr _rpl_hist_addr_b0            // W2 = &slot[B0]
-
-    // Read len, then payload.
+    adc B0
+    sta W2
+    lda W2+1
+    adc B1
+    sta W2+1
     ldy #0
     lda (W2),y
+    sta W0
+    iny
+    lda (W2),y
+    sta W0+1                         // W0 = entry handle
+    ldy #H_TYPE
+    lda (W0),y
+    cmp #TYPE_STR
+    beq !+
+    jmp panic_type
+!:
+    jsr deref_W0_to_W2               // A:X = byte length, W2 = bytes
+    cpx #0
+    bne _rhl_clamp
+    cmp #REPL_LINE_CAP+1
+    bcc _rhl_have_len
+_rhl_clamp:
+    lda #REPL_LINE_CAP
+_rhl_have_len:
     sta repl_line_len
     sta repl_line_pos                // cursor lands at end-of-line
-    jsr inc_w2_w
     ldy #0
 _rhl_copy:
     cpy repl_line_len
@@ -725,37 +674,4 @@ _rhl_copy:
     iny
     jmp _rhl_copy
 _rhl_copy_done:
-    rts
-
-
-// -----------------------------------------------------------------------------
-// _rpl_hist_addr      — W2 = &repl_hist_slots[repl_hist_head].
-// _rpl_hist_addr_b0   — W2 = &repl_hist_slots[B0].
-// SLOT_SZ is 39 so we just add the constant `head` times — at most 3 adds.
-// Cheaper than a multiply for a 4-slot ring.
-//   clobbers: A, X. W2 written.
-// -----------------------------------------------------------------------------
-_rpl_hist_addr:
-    ldx repl_hist_head
-    jmp _rha_compute
-_rpl_hist_addr_b0:
-    ldx B0
-_rha_compute:
-    lda #<repl_hist_slots
-    sta W2
-    lda #>repl_hist_slots
-    sta W2+1
-    cpx #0
-    beq _rha_done
-_rha_loop:
-    clc
-    lda W2
-    adc #REPL_HIST_SLOT_SZ
-    sta W2
-    bcc !+
-    inc W2+1
-!:
-    dex
-    bne _rha_loop
-_rha_done:
     rts

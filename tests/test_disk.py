@@ -636,15 +636,15 @@ def test_error_handler_closes_data_lfn_after_panic(hd):
     # Trigger a panic by storing an error code and jumping to error_handler.
     hd.mpu.memory[ERROR_CODE_ZP] = ERR_DISK
     hd.mpu.pc = hd.sym["error_handler"]
-    repl_loop = hd.sym["repl_loop"]
+    shell_run = hd.sym["shell_run"]
     for _ in range(200_000):
-        if hd.mpu.pc == repl_loop:
+        if hd.mpu.pc == shell_run:
             break
         if hd.kernal_mock.step_hook():
             continue
         hd.mpu.step()
     else:
-        raise TimeoutError("error_handler did NOT reach repl_loop")
+        raise TimeoutError("error_handler did NOT reach shell_run")
 
     assert 2 not in hd.kernal_mock._channels, (
         "error_handler should have closed lfn 2"

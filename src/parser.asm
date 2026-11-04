@@ -1172,7 +1172,18 @@ stmt_import:
     jsr expression                  // RV = lazy name
     rs_push(RV)
     jsr eval                        // RV = name
-    rs_push(RV)                     // RS: [name] (rooted across sys_dict)
+    jsr rs_push_rv                  // RS: [name]
+    jsr import_rs
+    jmp postamble_return_none
+
+// -----------------------------------------------------------------------------
+// import_rs — IMPORT's body, shared with the boot path (shell_main): load the
+// library named by the TYPE_STR on RS into SYS unless it is there already.
+//   in:  1 handle on RS = name (consumed).  out: RV = NONE. May GC.
+// V4' wrapper.
+// -----------------------------------------------------------------------------
+import_rs:
+    preamble_args(1, 0)             // RS: [name] (rooted across sys_dict)
     jsr sys_dict                    // W0 = SYS
     rs_pop(RV)                      // RV = name
     rs_push(W0)                     // RS: [SYS]
@@ -1182,15 +1193,15 @@ stmt_import:
     jsr dict_get                    // consumes 2; RV = value or NONE
     lda RV
     cmp #<NONE
-    bne _si_done
+    bne _ir_done
     lda RV+1
     cmp #>NONE
-    bne _si_done                    // already imported
+    bne _ir_done                    // already imported
     rs_peek(W0)                     // W0 = name
     jsr load_w0                     // RV = the library (may GC; all rooted)
     jsr rs_push_rv                  // RS: [SYS, name, lib]
     jsr dict_set                    // consumes 3
-_si_done:
+_ir_done:
     jmp postamble_return_none
 
 // -----------------------------------------------------------------------------
@@ -2958,23 +2969,8 @@ _cd_jsr:
 // RS layout during body execution:
 //   [..., LHS, old_scope, new_scope, body_handle_for_lexer]
 _llp_str_call:
-    // Save current scope onto RS for restoration after the call.
-    lda CURRENT_SCOPE
-    sta W0
-    lda CURRENT_SCOPE+1
-    sta W0+1
-    rs_push(W0)                     // RS: [LHS, old_scope]
-
-    // New scope.
-    jsr dict_alloc                  // RV = empty dict
-    rs_push(RV)                     // RS: [LHS, old_scope, new_scope]
-
-    // Link parent: new_scope["^"] = ROOT_SCOPE.
-    rs_peek(W0)
-    rs_push(W0)                     // RS: [..., new_scope]
-    rs_push_const(STR_PARENT)
-    rs_push(ROOT_SCOPE)
-    jsr dict_set                    // consumes 3 → RS: [LHS, old, new]
+    // Save the current scope and make the call's own (parent "^" = root).
+    jsr scope_push_child            // RS: [LHS, old_scope, new_scope]
 
     // Parse kwargs in CALLER's scope (CURRENT_SCOPE unchanged), pushing each
     // (name, value) pair on RS for later binding. Track the count in B0.

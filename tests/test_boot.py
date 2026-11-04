@@ -25,7 +25,7 @@ def test_boot_prints_banner(h):
     # step cap, but we can also just run a fixed number of steps and
     # inspect memory.
     boot_addr = h.sym["boot"]
-    stop_addr = h.sym["repl_main"]      # boot now jumps into the REPL
+    stop_addr = h.sym["shell_main"]     # boot jumps into the shell runner
 
     # Arm the MPU at boot.
     h.mpu.pc = boot_addr
@@ -35,7 +35,7 @@ def test_boot_prints_banner(h):
             break
         h.mpu.step()
     else:
-        raise TimeoutError("boot did NOT reach repl_main")
+        raise TimeoutError("boot did NOT reach shell_main")
 
     expected = _expected_screen_codes("     **** COMMODORE 64 ADMIRAL ****")
     actual = [h.mpu.memory[SCREEN_BASE + i] for i in range(len(expected))]
@@ -71,7 +71,7 @@ def test_boot_prints_banner(h):
 
 def test_boot_sets_border_and_bg_to_green_theme(h):
     boot_addr = h.sym["boot"]
-    stop_addr = h.sym["repl_main"]      # boot now jumps into the REPL
+    stop_addr = h.sym["shell_main"]     # boot jumps into the shell runner
     h.mpu.pc = boot_addr
     for _ in range(1_000_000):
         if h.mpu.pc == stop_addr:

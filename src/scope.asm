@@ -23,7 +23,7 @@
 
 // -----------------------------------------------------------------------------
 // sys_dict — W0 = the system dict SYS (KROOT_SYS), created on first use with
-// SYS["SYS"] = SYS. Lazy so a bare boot leaves the heap empty; repl_main
+// SYS["SYS"] = SYS. Lazy so a bare boot leaves the heap empty; shell_main
 // calls it so the name SYS exists at the prompt. May GC. Clobbers A, X, Y, RV.
 // -----------------------------------------------------------------------------
 sys_dict:
@@ -48,7 +48,7 @@ _sd_have:
 // -----------------------------------------------------------------------------
 // scope_new_root — a fresh empty root scope: CURRENT_SCOPE = ROOT_SCOPE = new
 // dict, pushed on RS (the caller's GC root for it), METHOD_RECEIVER cleared.
-// Shared by parser_eval and repl_main (SPAWN builds its scope into the new
+// Shared by parser_eval and shell_main (SPAWN builds its scope into the new
 // task's saved registers instead). Clobbers A, X, Y, RV.
 // -----------------------------------------------------------------------------
 scope_new_root:
@@ -63,6 +63,28 @@ scope_new_root:
     sta METHOD_RECEIVER
     sta METHOD_RECEIVER+1
     jmp rs_push_rv
+
+// -----------------------------------------------------------------------------
+// scope_push_child — a fresh scope whose parent ("^") is ROOT_SCOPE: a
+// function call's or the shell's. Pushes the current scope, then the new
+// one, on RS (RS: [..., old_scope, new_scope]); CURRENT_SCOPE is left for
+// the caller to switch (a call binds its kwargs in the caller's scope
+// first). Plain subroutine for V4' bodies and the shell runner. Clobbers
+// A, X, Y, W0, RV. May GC (everything it holds is on RS).
+// -----------------------------------------------------------------------------
+scope_push_child:
+    lda CURRENT_SCOPE
+    sta W0
+    lda CURRENT_SCOPE+1
+    sta W0+1
+    rs_push(W0)                      // RS: [..., old_scope]
+    jsr dict_alloc                   // RV = empty dict
+    jsr rs_push_rv                   // RS: [..., old, new]
+    rs_peek(W0)
+    rs_push(W0)
+    rs_push_const(STR_PARENT)
+    rs_push(ROOT_SCOPE)
+    jmp dict_set                     // consumes 3 → RS: [..., old, new]
 
 // -----------------------------------------------------------------------------
 // scope_get — look up a name, walking the scope's parent chain.

@@ -289,15 +289,15 @@ def test_panic_in_task_leaves_main_intact(hd):
 
 
 def test_panic_in_task_restarts_task_shell(hd):
-    """A task that bound SHELL in its own scope gets it restarted after a
+    """A task that bound SH in its own scope gets it restarted after a
     panic, in the task (ROOT_SCOPE is per task)."""
-    body = ('SHELL = "CURSOR(0, 19)\\nPRINT \\"R\\"\\nYIELD()"\n'
+    body = ('SH = "CURSOR(0, 19)\\nPRINT \\"R\\"\\nYIELD()"\n'
             'FOO')
     src = ('SPAWN("' + _q(body) + '")\n'
            'YIELD()\n'
            'CURSOR(0, 18)\nPRINT "M"')
     _run_through_panics(hd, src)
-    assert scr(hd, 0, 19) == 0x12            # 'R' — the task's SHELL ran after the panic
+    assert scr(hd, 0, 19) == 0x12            # 'R' — the task's SH ran after the panic
     assert scr(hd, 0, 18) == 0x0D            # 'M' — main resumed
     assert hd.mpu.memory[hd.sym["t_state"] + 1] == 1   # task parked in its shell
 
@@ -775,9 +775,9 @@ def test_crashed_task_does_not_disturb_a_normal_result(hd):
 
 
 def test_crashed_task_with_shell_restarts_and_sends_nothing(hd):
-    """A task that bound SHELL restarts it on a panic instead of dying, so
+    """A task that bound SH restarts it on a panic instead of dying, so
     its channel stays empty (the restart is the recovery, not the exit)."""
-    body = 'SHELL = "' + _q('CURSOR(0, 19)\nPRINT "S"\nRECV([])') + '"\nX = 1 / 0'
+    body = 'SH = "' + _q('CURSOR(0, 19)\nPRINT "S"\nRECV([])') + '"\nX = 1 / 0'
     src = ('T = SPAWN("' + _q(body) + '")\n'
            'YIELD()\n'
            'LEN(T)')

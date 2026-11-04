@@ -324,6 +324,8 @@ koska plugin osoittaa omiin tavuihinsa vain `LH`-handlen kautta —
 
 ## 6. Shell Admiral-koodiksi
 
+> Toteutettu 2026-11: ks. `PLANS/admiral-shell.md` (ytimen REPL poistettu, `sh` importataan bootissa, `INPUT(prompt, hist)`, `EXEC` palauttaa arvon).
+
 Palaset: stringit ovat kutsuttavia; `parser_exec` on olemassa
 ("REPL-flavored variant that reuses caller's scope" — tarkka sopimus
 varmistettava). Tarvitaan:
