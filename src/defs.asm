@@ -143,20 +143,20 @@
 // instance's wait loop exits and restores the screen.
 .const NMI_PAUSED = $4A         // byte: 0 = idle, !0 = banner showing
 
-// --- Desktops (desk.asm) -----------------------------------------------------
-// DESK_VIS = the desktop (task index) the user wants shown; its owner is the
-// only task that reads keys. The IRQ's CTRL+C= chord moves it (desk_next).
-// DESK_ON = the desktop whose cells are in $0400 right now. DESK_VIS !=
-// DESK_ON means a switch is pending: desk_service, at the next task_switch,
+// --- Consoles (console.asm) -------------------------------------------------
+// CON_VIS = the console (task index) the user wants shown; its owner is the
+// only task that reads keys. The IRQ's CTRL+C= chord moves it (con_next).
+// CON_ON = the console whose cells are in $0400 right now. CON_VIS !=
+// CON_ON means a switch is pending: con_service, at the next task_switch,
 // copies the images. Both zeroed by task_init (py65 RAM default 0 = task 0's
-// desktop, so tests never see a pending switch). $4C-$4F: task.asm's block
+// console, so tests never see a pending switch). $4C-$4F: task.asm's block
 // pointers (transient; outside the saved ZP file, trampoline-safe since
 // preemption only fires at parser_stmt boundaries). $51-$54: PIC scratch.
 // BASIC FP scratch starts at $53 and is saved/restored around FP calls.
-.const DESK_VIS   = $4B   // byte: desktop to show (= the keyboard owner)
+.const CON_VIS    = $4B   // byte: console to show (= the keyboard owner)
 .const TB_PTR     = $4C   // word: task block pointer (task.asm _tb_ptr)
 .const TB_PTR2    = $4E   // word: second block pointer (switch / exit)
-.const DESK_ON    = $50   // byte: desktop whose cells are in $0400
+.const CON_ON     = $50   // byte: console whose cells are in $0400
 
 // PIC trampoline scratch (plugin_rt.asm): transient target pointer and the
 // current payload base (re-derived from LH on every trampoline). Not
@@ -185,11 +185,11 @@
 // Preemption time slice in jiffy-IRQ ticks (~60 Hz): the IRQ requests a
 // task switch every TASK_SLICE_TICKS ticks. A switch copies the ZP file, the
 // line-editor state and the HW-stack image (several thousand cycles, plus
-// 2 KB of screen copies on a desktop switch), so switching on every tick would spend a large
+// 2 KB of screen copies on a console switch), so switching on every tick would spend a large
 // share of the CPU switching when two tasks are busy.
 .const TASK_SLICE_TICKS = 6      // ~10 switches/s
-.const MAX_TASKS = 4             // task slots (0 = the REPL) = desktops
-.const DESK_BUF_SIZE = 1000      // a hidden desktop's cell buffer (25*40)
+.const MAX_TASKS = 4             // task slots (0 = the REPL) = consoles
+.const CON_BUF_SIZE = 1000      // a hidden console's cell buffer (25*40)
 
 // --- Handle struct -----------------------------------------------------------
 .const H_PTR         = 0   // 2 bytes — pointer to heap object (header + payload)

@@ -34,7 +34,7 @@ Admiral64 is a self-hosted environment that boots from a `.PRG` on disk and give
  - native 6510 extensions via `call()` — drop to machine code for inner loops (see [EXTENSIONS.md](EXTENSIONS.md)),
  - hi-res (320×200) and multicolor (160×200) bitmap graphics via a `BITMAP()` memory-mode switch plus on-disk drawing libraries (`hires`, `mc`, `text`) loaded as ready-to-use dicts,
  - preemptive multitasking (up to four tasks) with `SPAWN()` and list-backed channels (`SEND` / `RECV` / `SLEEP`) — see below,
- - desktops: fullscreen virtual consoles, one per task, switched with CTRL+C= — see below.
+ - consoles: fullscreen text screens, one per task (like Linux virtual consoles), switched with CTRL+C= — see below.
 
 Everything is written in 6510 assembly and assembles into one ~30 KB `admiral.prg`. There is no operating system underneath — Admiral *is* the operating system once it loads.
 
@@ -62,24 +62,24 @@ SEND(Q, 21)
 RECV(D)                    # 42
 ```
 
-<h6>Desktops</h6>
+<h6>Consoles</h6>
 
-A desktop is a fullscreen virtual console. Every task prints on one: at boot there is only desktop 0, the REPL's, and a spawned task prints on its parent's desktop until it opens its own.
+A console is a fullscreen text screen of its own, like a Linux virtual console. Every task prints on one: at boot there is only console 0, the REPL's, and a spawned task prints on its parent's console until it opens its own.
 
- - `DESKTOP()` — gives the running task a desktop of its own and shows it, blank, with the cursor at the top left (a no-op in a task that already has one). The desktop is the task: a task has at most one, and it goes away when the task ends.
- - CTRL+C= shows the next desktop (in task order, wrapping). A hidden desktop keeps receiving its owner's output in a buffer and comes back exactly as it was left; the screen you leave is kept the same way.
- - Only the owner of the shown desktop reads the keyboard: elsewhere `INPUT`, `GETC()` and `EDIT` wait, `KEY()` returns `NONE`.
- - RUN/STOP breaks the owner of the shown desktop only (one press, one task); a task on another desktop runs on until you switch to it — or `KILL` it from where you are.
- - `EDIT` runs on the task's own desktop (it opens one if needed) and leaves a blank screen behind; the other tasks keep running while you edit.
- - When the shown desktop's task ends, the next desktop is shown. Tasks that printed on it move to desktop 0.
+ - `CONSOLE()` — gives the running task a console of its own and shows it, blank, with the cursor at the top left (a no-op in a task that already has one). The console is the task: a task has at most one, and it goes away when the task ends.
+ - CTRL+C= shows the next console (in task order, wrapping). A hidden console keeps receiving its owner's output in a buffer and comes back exactly as it was left; the screen you leave is kept the same way.
+ - Only the owner of the shown console reads the keyboard: elsewhere `INPUT`, `GETC()` and `EDIT` wait, `KEY()` returns `NONE`.
+ - RUN/STOP breaks the owner of the shown console only (one press, one task); a task on another console runs on until you switch to it — or `KILL` it from where you are.
+ - `EDIT` runs on the task's own console (it opens one if needed) and leaves a blank screen behind; the other tasks keep running while you edit.
+ - When the shown console's task ends, the next console is shown. Tasks that printed on it move to console 0.
 
 ```
-T = SPAWN("DESKTOP()\nWHILE 1:\n  PRINT \"TICK\"\n  SLEEP(60)")
-                           # the ticker's desktop shows; CTRL+C= brings this one back
+T = SPAWN("CONSOLE()\nWHILE 1:\n  PRINT \"TICK\"\n  SLEEP(60)")
+                           # the ticker's console shows; CTRL+C= brings this one back
 KILL(T)                    # from here, once you are back
 ```
 
-`T = SPAWN(LOAD("SHWIN"))` opens a second shell on a desktop of its own. `BITMAP(TRUE)` is still a machine-wide mode, not a desktop.
+`T = SPAWN(LOAD("SHWIN"))` opens a second shell on a console of its own. `BITMAP(TRUE)` is still a machine-wide mode, not a console.
 
 **Atomicity guarantee.** A task switch only happens between statements, never inside one, so every builtin and method call — `SEND`, `RECV`, `APPEND`, `POP`, a subscript assignment — is atomic with respect to other tasks. No locks exist and none are needed for a single statement; an invariant that spans several statements (read, modify, write) is not protected. `FOR X IN Q` while another task appends is safe: the loop re-reads the length every iteration and may see the new items. Channels are plain lists, so an unread channel grows without bound.
 

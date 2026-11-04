@@ -7,8 +7,8 @@
 // B0-B7, LEX_*, SCREEN_ROW/COL, CURRENT_SCOPE/ROOT_SCOPE, METHOD_RECEIVER),
 // and the 6510 hardware stack (page $01), copy-swapped through a per-task
 // buffer. SHARED (never swapped): the heap allocator + GC ($20-$30, $48),
-// DESK_VIS/DESK_ON — one heap, one screen. Scopes are per-task; so is the
-// output desktop (t_out, desk.asm).
+// CON_VIS/CON_ON — one heap, one screen. Scopes are per-task; so is the
+// output console (t_out, console.asm).
 //
 // Scheduling: cooperative via YIELD(), plus preemption — the jiffy IRQ sets
 // TASK_SWITCH_PENDING and parser_stmt switches at the next statement boundary
@@ -74,13 +74,13 @@ t_wake_lo:   .fill MAX_TASKS, 0
 t_wake_hi:   .fill MAX_TASKS, 0
 t_res_lo:    .fill MAX_TASKS, 0
 t_res_hi:    .fill MAX_TASKS, 0
-// Desktops (desk.asm). t_scr = the task's own desktop buffer (1000-byte
-// TYPE_STR; 0 = it owns no desktop — task 0 owns desktop 0 regardless and
-// gets its buffer with the first DESKTOP() anywhere); a GC root
-// (task_gc_mark_all). t_out = the desktop (task index) the task prints on:
+// Consoles (console.asm). t_scr = the task's own console buffer (1000-byte
+// TYPE_STR; 0 = it owns no console — task 0 owns console 0 regardless and
+// gets its buffer with the first CONSOLE() anywhere); a GC root
+// (task_gc_mark_all). t_out = the console (task index) the task prints on:
 // its own once it owns one, else the parent's at SPAWN. t_brk = break
 // request: $80 → ERR_BREAK at the task's next statement boundary or wait
-// loop (task_brk_check); set by the IRQ (RUN/STOP, for the shown desktop's
+// loop (task_brk_check); set by the IRQ (RUN/STOP, for the shown console's
 // owner) and by KILL.
 t_scr_lo:    .fill MAX_TASKS, 0
 t_scr_hi:    .fill MAX_TASKS, 0
@@ -195,7 +195,7 @@ TASK_SWITCH_PENDING: .byte 0
 TASK_TICKS:          .byte 0
 
 .label KROOTS_BASE = KROOTS          // (exported for the tests; code uses KROOTS)
-// IRQ edge latches: the CTRL+C= chord level (desktop switch) and the
+// IRQ edge latches: the CTRL+C= chord level (console switch) and the
 // RUN/STOP level seen by the previous tick (a press requests one break).
 CBM_LAST:   .byte 0
 STOP_LAST:  .byte 0
@@ -209,8 +209,8 @@ task_init:
     sta TASK_SWITCH_PENDING
     sta CBM_LAST
     sta STOP_LAST
-    sta DESK_VIS                     // desktop 0 (task 0's) is the shown one
-    sta DESK_ON
+    sta CON_VIS                      // console 0 (task 0's) is the shown one
+    sta CON_ON
     ldx #2*KROOT_COUNT-1
 !:
     sta KROOTS,x                     // root slots empty (fixed RAM: not in the PRG image)
@@ -248,7 +248,7 @@ sys_task_cur:
 
 // -----------------------------------------------------------------------------
 // task_brk_check — break (ERR_BREAK) if a request is pending for the running
-// task (t_brk: RUN/STOP on its desktop, or KILL). Polled at every statement
+// task (t_brk: RUN/STOP on its console, or KILL). Polled at every statement
 // boundary (parser_stmt) and in the RECV/SLEEP wait loops. The only caller
 // of panic_break, which consumes the request. Returns with X = ts_cur, A
 // clobbered, Y kept when there is no request. Leaf.
@@ -481,16 +481,16 @@ _tltz_lsc:
     jmp _tb_set_floor                // preamble guard follows the target
 
 // -----------------------------------------------------------------------------
-// task_switch — serve a pending desktop switch, then round-robin to the next
+// task_switch — serve a pending console switch, then round-robin to the next
 // active task; no-op if alone. Every yield point comes through here
 // (parser_stmt preemption, kbd_getchar, RECV, SLEEP, YIELD), so the screen
-// follows DESK_VIS within a statement of the chord. The HW-stack swap is a
+// follows CON_VIS within a statement of the chord. The HW-stack swap is a
 // jsr/push/pull-free critical section; the image pointers (TB_PTR for the
 // saver, TB_PTR2 for the loader) are computed before the swap so no block
 // is page-aligned.
 // -----------------------------------------------------------------------------
 task_switch:
-    jsr desk_service
+    jsr con_service
     jsr ts_pick_next
     cpx ts_cur
     bne !+
@@ -579,10 +579,10 @@ task_bootstrap:
 
 // -----------------------------------------------------------------------------
 // task_exit — free the current task and switch to another active one. Does NOT
-// save the dying task. Task 0 (the REPL) never exits. The task's desktop
+// save the dying task. Task 0 (the REPL) never exits. The task's console
 // goes with it: its buffer is dropped (GC frees it), tasks printing on it
-// fall back to desktop 0, and if it was the shown one the next owner's
-// desktop is shown right away (desk_service runs on the dying task's FS,
+// fall back to console 0, and if it was the shown one the next owner's
+// console is shown right away (con_service runs on the dying task's FS,
 // which is still ours here; the save copy is skipped since t_scr is 0).
 // -----------------------------------------------------------------------------
 task_exit:
@@ -598,15 +598,15 @@ _tex_out:
     cmp t_out,y
     bne !+
     lda #0
-    sta t_out,y                      // printed on the dying desktop → 0
+    sta t_out,y                      // printed on the dying console → 0
 !:
     dey
     bpl _tex_out
-    cpx DESK_VIS
+    cpx CON_VIS
     bne !+
-    jsr desk_next                    // X = dying: skipped (t_state = 0)
+    jsr con_next                     // X = dying: skipped (t_state = 0)
 !:
-    jsr desk_service
+    jsr con_service
     jsr ts_pick_next                 // X = another active task (task 0 at worst)
     stx ts_target
     jsr ts_load_target_zp
@@ -652,7 +652,7 @@ _tex_done:
 
 // -----------------------------------------------------------------------------
 // task_gc_mark_all — mark the roots of every active task (RS, channels,
-// desktop buffer) and the kernel root slots. Running task uses its live
+// console buffer) and the kernel root slots. Running task uses its live
 // RSP; suspended tasks use the RSP saved in their ZP block (offset 2 =
 // where $04 lands). FS is not GC-scanned. Clobbers A,X,Y,W0,W1,$0A,$0B.
 // -----------------------------------------------------------------------------
@@ -703,7 +703,7 @@ _tgma_walk:
     sta W1
     lda t_scr_hi,x
     sta W1+1
-    jsr _tgma_gray_w1                // the task's desktop buffer (0 = none)
+    jsr _tgma_gray_w1                // the task's console buffer (0 = none)
 _tgma_next:
     inc _tgma_i
     lda _tgma_i
@@ -864,7 +864,7 @@ _bsp_have_blk:
     sta t_brk,x
     ldy ts_cur
     lda t_out,y
-    sta t_out,x                      // prints on the parent's desktop until DESKTOP()
+    sta t_out,x                      // prints on the parent's console until CONSOLE()
 
     // Scope: ENV as given, else a fresh dict (may GC; body rooted via the
     // args tuple on the caller RS).

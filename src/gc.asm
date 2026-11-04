@@ -44,7 +44,7 @@
 // -----------------------------------------------------------------------------
 gc_mark:
     // --- Phase 1: roots → gray. ------------------------------------
-    // Every active task's RS, channels and desktop buffer, plus the kernel
+    // Every active task's RS, channels and console buffer, plus the kernel
     // root slots (KROOTS). Marked here, NOT at gc_mark_phase2 — phase 2
     // re-enters that label until a clean pass, and re-graying the roots
     // each pass would never converge.
@@ -466,7 +466,7 @@ gc_compact_done:
 // mem_copy_down — forward copy of W3 bytes from (W2) to (GC_DEST). Shared
 // primitive: used by `gc_compact` (where it slides live data down to close
 // gaps), by `screen_scroll_up` (where it slides 24 rows up by one row,
-// also a downward-address copy) and by desk_service (disjoint ranges).
+// also a downward-address copy) and by con_service (disjoint ranges).
 //
 // Page-loop pattern: Y indexes within the current 256-byte page; X counts
 // whole pages (W3+1), then remainder (W3). Only the high bytes of the

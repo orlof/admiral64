@@ -1,22 +1,22 @@
-VICE-tarkistuslista (build/admiral.d64), desktopit:
+VICE-tarkistuslista (build/admiral.d64), konsolit:
 
 1. T = SPAWN(LOAD("SHWIN"))
    -> tyhjä ruutu ja "] " heti; 1+1 siellä. CTRL+C= -> pääruutu täsmälleen
    ennallaan; CTRL+C= takaisin -> 2 tallella.
 
 2. W = SPAWN(LOAD("WTEST"))
-   -> laskuri omalla desktopilla; CTRL+C= kiertää 0 -> 1 -> 2 -> 0; laskuri
+   -> laskuri omalla konsolilla; CTRL+C= kiertää 0 -> 1 -> 2 -> 0; laskuri
    etenee piilossa (puskuriin); värimuisti tasainen joka vaihdossa.
 
-3. RUN/STOP laskurin desktopilla -> vain laskuri kuolee, seuraava desktop
+3. RUN/STOP laskurin konsolilla -> vain laskuri kuolee, seuraava konsoli
    näkyy heti. Uusi WTEST ja KILL(W) pääruudulta -> RECV(W) antaa -8.
 
-4. IMPORT "EDIT" ; EDIT("HELLO")  (pääshell omistaa desktop 0:n: ei vaihtoa)
+4. IMPORT "EDIT" ; EDIT("HELLO")  (pääshell omistaa konsoli 0:n: ei vaihtoa)
    CTRL+C= toiseen shelliin: näppäimet menevät shelliin; takaisin -> editori
    ennallaan; F1 -> tyhjä ruutu, "HELLO" tulostuu.
 
 5. Toisessa shellissä EDIT, pääshell ajaa WHILE-silmukkaa; KILL(T) päästä
-   lopettaa editoritaskin ja sen desktopin.
+   lopettaa editoritaskin ja sen konsolin.
 
 6. RUN/STOP pääruudulla kun piilotettu taski pyörii -> vain pääohjelma
    katkeaa; pidetty näppäin ei katkaise uudelleenkäynnistynyttä SHELLiä.

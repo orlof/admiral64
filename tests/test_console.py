@@ -1,10 +1,10 @@
-"""Desktops (src/desk.asm): one fullscreen virtual console per task.
+"""Consoles (src/console.asm): one fullscreen text console per task.
 
-DESKTOP() gives the running task its own desktop and shows it; the IRQ's
-CTRL+C= chord (desk_next) moves DESK_VIS to the next owner and the next
-task_switch (desk_service) swaps the screen images; only the shown
-desktop's owner reads keys; RUN/STOP breaks that owner only; KILL(T) breaks
-any task. py65 runs no IRQ: the tests poke DESK_VIS / t_brk directly, or
+CONSOLE() gives the running task its own console and shows it; the IRQ's
+CTRL+C= chord (con_next) moves CON_VIS to the next owner and the next
+task_switch (con_service) swaps the screen images; only the shown
+console's owner reads keys; RUN/STOP breaks that owner only; KILL(T) breaks
+any task. py65 runs no IRQ: the tests poke CON_VIS / t_brk directly, or
 run irq_handler once (test_task._irq), and script the keyboard (Keys).
 """
 from __future__ import annotations
@@ -15,8 +15,8 @@ import sys
 
 import pytest
 
-from conftest import (RV, ERROR_CODE_ZP, DESK_VIS_ZP, Keys, Spin, DESK, scr, screen_rows,
-                      mem, poke, desk_buf, desk_rows, run_src,
+from conftest import (RV, ERROR_CODE_ZP, CON_VIS_ZP, Keys, Spin, CON, scr, screen_rows,
+                      mem, poke, con_buf, con_rows, run_src,
                       run_through_panics, free_list, q, sym)
 from test_parser import _stub_getin_queue, _read_int
 from test_task import _irq, _keys_row7
@@ -44,84 +44,84 @@ def addr(h, name, i=0):
     return sym(h, name) + i
 
 
-# Park a task after DESKTOP(): it owns desktop 1 and the screen shows it.
-OWN1 = 'SPAWN("DESKTOP()\\nYIELD()")\nYIELD()\n'
+# Park a task after CONSOLE(): it owns console 1 and the screen shows it.
+OWN1 = 'SPAWN("CONSOLE()\\nYIELD()")\nYIELD()\n'
 
 
 # --- creation ----------------------------------------------------------------
 
-def test_desktop_allocates_a_buffer_and_shows_it(h):
-    h.mpu.memory[0x0400 + 7] = 0x41                     # something on desktop 0
+def test_console_allocates_a_buffer_and_shows_it(h):
+    h.mpu.memory[0x0400 + 7] = 0x41                     # something on console 0
     run(h, OWN1)
     assert mem(h, "t_out", 1) == 1                      # owner
-    assert desk_buf(h, 1) is not None
+    assert con_buf(h, 1) is not None
     hnd = mem(h, "t_scr_lo", 1) | (mem(h, "t_scr_hi", 1) << 8)
     assert h.read_word(hnd + 2) == 1000 + 2             # H_SIZE (payload + O_HEADER)
-    assert mem(h, "DESK_VIS") == 1 and mem(h, "DESK_ON") == 1
+    assert mem(h, "CON_VIS") == 1 and mem(h, "CON_ON") == 1
     assert blank(screen_rows(h))                        # shown blank
     assert scr(h, 7, 0) == 0x20
 
 
-def test_desktop_returns_none_and_a_second_call_is_a_noop(h):
-    run(h, 'SPAWN("DESKTOP()\\nYIELD()\\nDESKTOP()\\nYIELD()")\nYIELD()')
+def test_console_returns_none_and_a_second_call_is_a_noop(h):
+    run(h, 'SPAWN("CONSOLE()\\nYIELD()\\nCONSOLE()\\nYIELD()")\nYIELD()')
     a = mem(h, "t_scr_lo", 1) | (mem(h, "t_scr_hi", 1) << 8)
-    run(h, 'YIELD()')                                   # the second DESKTOP()
+    run(h, 'YIELD()')                                   # the second CONSOLE()
     assert (mem(h, "t_scr_lo", 1) | (mem(h, "t_scr_hi", 1) << 8)) == a
-    assert mem(h, "DESK_VIS") == 1 and mem(h, "DESK_ON") == 1
-    assert run(h, 'DESKTOP()') == h.sym["NONE"]
+    assert mem(h, "CON_VIS") == 1 and mem(h, "CON_ON") == 1
+    assert run(h, 'CONSOLE()') == h.sym["NONE"]
 
 
-def test_task0_owns_desktop0_without_a_buffer(h):
-    assert mem(h, "t_out", 0) == 0 and desk_buf(h, 0) is None
-    run(h, 'DESKTOP()')                                 # no-op in task 0
-    assert desk_buf(h, 0) is None
-    assert mem(h, "DESK_VIS") == 0 and mem(h, "DESK_ON") == 0
+def test_task0_owns_console0_without_a_buffer(h):
+    assert mem(h, "t_out", 0) == 0 and con_buf(h, 0) is None
+    run(h, 'CONSOLE()')                                 # no-op in task 0
+    assert con_buf(h, 0) is None
+    assert mem(h, "CON_VIS") == 0 and mem(h, "CON_ON") == 0
 
 
-def test_first_desktop_saves_the_old_screen_into_desktop0s_buffer(h):
-    h.mpu.memory[0x0400 + 3 * 40 + 5] = 0x42            # 'B' on desktop 0
+def test_first_console_saves_the_old_screen_into_console0s_buffer(h):
+    h.mpu.memory[0x0400 + 3 * 40 + 5] = 0x42            # 'B' on console 0
     run(h, OWN1)
-    assert desk_buf(h, 0) is not None                   # allocated by that DESKTOP()
-    assert desk_rows(h, 0)[3][5] == 0x42
+    assert con_buf(h, 0) is not None                   # allocated by that CONSOLE()
+    assert con_rows(h, 0)[3][5] == 0x42
 
 
 def test_three_owners(h):
-    src = ('SPAWN("DESKTOP()\\nYIELD()")\nSPAWN("DESKTOP()\\nYIELD()")\n'
-           'SPAWN("DESKTOP()\\nYIELD()")\nYIELD()')
+    src = ('SPAWN("CONSOLE()\\nYIELD()")\nSPAWN("CONSOLE()\\nYIELD()")\n'
+           'SPAWN("CONSOLE()\\nYIELD()")\nYIELD()')
     run(h, src)
     assert [mem(h, "t_out", i) for i in range(4)] == [0, 1, 2, 3]
-    assert all(desk_buf(h, i) is not None for i in range(4))
-    assert mem(h, "DESK_VIS") == 3 and mem(h, "DESK_ON") == 3
+    assert all(con_buf(h, i) is not None for i in range(4))
+    assert mem(h, "CON_VIS") == 3 and mem(h, "CON_ON") == 3
 
 
 # --- output routing ----------------------------------------------------------
 
 def test_shown_owner_prints_on_the_screen(h):
-    run(h, 'SPAWN("DESKTOP()\\nCURSOR(0, 3)\\nPRINT \\"V\\"\\nYIELD()")\nYIELD()')
-    assert mem(h, "DESK_ON") == 1
+    run(h, 'SPAWN("CONSOLE()\\nCURSOR(0, 3)\\nPRINT \\"V\\"\\nYIELD()")\nYIELD()')
+    assert mem(h, "CON_ON") == 1
     assert scr(h, 0, 3) == 0x16                         # 'V'
 
 
 def test_hidden_owner_prints_into_its_buffer(h):
-    run(h, 'SPAWN("DESKTOP()\\nYIELD()\\nCURSOR(0, 3)\\nPRINT \\"H\\"\\nYIELD()")\nYIELD()')
-    poke(h, "DESK_VIS", 0)                              # chord: back to desktop 0
+    run(h, 'SPAWN("CONSOLE()\\nYIELD()\\nCURSOR(0, 3)\\nPRINT \\"H\\"\\nYIELD()")\nYIELD()')
+    poke(h, "CON_VIS", 0)                              # chord: back to console 0
     run(h, 'YIELD()')                                   # served; task 1 prints hidden
-    assert mem(h, "DESK_ON") == 0
+    assert mem(h, "CON_ON") == 0
     assert scr(h, 0, 3) != 0x08
-    assert desk_rows(h, 1)[3][0] == 0x08                # 'H' in the buffer
+    assert con_rows(h, 1)[3][0] == 0x08                # 'H' in the buffer
 
 
-def test_spawn_inherits_the_parents_output_desktop(h):
-    src = ('SPAWN("DESKTOP()\\nSPAWN(\\"CURSOR(0, 4)\\\\nPRINT \\\\\\"C\\\\\\"\\")\\nYIELD()\\nYIELD()")\n'
+def test_spawn_inherits_the_parents_output_console(h):
+    src = ('SPAWN("CONSOLE()\\nSPAWN(\\"CURSOR(0, 4)\\\\nPRINT \\\\\\"C\\\\\\"\\")\\nYIELD()\\nYIELD()")\n'
            'YIELD()\nYIELD()')
     run(h, src)
-    assert mem(h, "t_out", 2) == 1                      # the child prints on desktop 1
-    assert mem(h, "DESK_ON") == 1
-    assert scr(h, 0, 4) == 0x03                         # 'C' on desktop 1 (= the screen)
+    assert mem(h, "t_out", 2) == 1                      # the child prints on console 1
+    assert mem(h, "CON_ON") == 1
+    assert scr(h, 0, 4) == 0x03                         # 'C' on console 1 (= the screen)
 
 
-def test_owner_exit_sends_its_dependents_to_desktop0(h):
-    src = ('SPAWN("DESKTOP()\\nSPAWN(\\"RECV([])\\")\\nYIELD()")\n'
+def test_owner_exit_sends_its_dependents_to_console0(h):
+    src = ('SPAWN("CONSOLE()\\nSPAWN(\\"RECV([])\\")\\nYIELD()")\n'
            'YIELD()\nYIELD()')
     run(h, src)                                         # task 1 exits on the 2nd YIELD
     assert mem(h, "t_state", 1) == 0 and mem(h, "t_state", 2) == 1
@@ -129,103 +129,103 @@ def test_owner_exit_sends_its_dependents_to_desktop0(h):
 
 
 def test_hidden_scroll_stays_in_the_buffer(h):
-    body = 'DESKTOP()\nYIELD()\nI = 0\nWHILE I < 26:\n  PRINT I\n  I += 1\nYIELD()'
+    body = 'CONSOLE()\nYIELD()\nI = 0\nWHILE I < 26:\n  PRINT I\n  I += 1\nYIELD()'
     run(h, 'SPAWN("' + q(body) + '")\nYIELD()')
     before = screen_rows(h)
-    poke(h, "DESK_VIS", 0)
+    poke(h, "CON_VIS", 0)
     run(h, 'YIELD()')
-    assert mem(h, "DESK_ON") == 0
-    rows = desk_rows(h, 1)
+    assert mem(h, "CON_ON") == 0
+    rows = con_rows(h, 1)
     assert rows[23][0:2] == b"\x32\x35"                 # "25" on row 23 after one scroll
-    assert blank([screen_rows(h)[r] for r in range(5, 25)])  # desktop 0 untouched
+    assert blank([screen_rows(h)[r] for r in range(5, 25)])  # console 0 untouched
 
 
 # --- switching ---------------------------------------------------------------
 
 def test_round_trip_restores_both_screens(h):
-    run(h, 'CURSOR(0, 0)\nPRINT "M"\nSPAWN("DESKTOP()\\nPRINT \\"T\\"\\nWHILE 1:\\n  YIELD()")\nYIELD()')
-    assert scr(h, 0, 0) == 0x14                         # 'T': desktop 1 shows
-    poke(h, "DESK_VIS", 0)
+    run(h, 'CURSOR(0, 0)\nPRINT "M"\nSPAWN("CONSOLE()\\nPRINT \\"T\\"\\nWHILE 1:\\n  YIELD()")\nYIELD()')
+    assert scr(h, 0, 0) == 0x14                         # 'T': console 1 shows
+    poke(h, "CON_VIS", 0)
     run(h, 'YIELD()')
-    assert scr(h, 0, 0) == 0x0D                         # 'M': desktop 0 is back
-    poke(h, "DESK_VIS", 1)
+    assert scr(h, 0, 0) == 0x0D                         # 'M': console 0 is back
+    poke(h, "CON_VIS", 1)
     run(h, 'YIELD()')
-    assert scr(h, 0, 0) == 0x14                         # and desktop 1 again
+    assert scr(h, 0, 0) == 0x14                         # and console 1 again
 
 
 def test_switch_refills_colour_ram(h):
     run(h, OWN1)
     h.mpu.memory[COLOR_BASE + 123] = 0
-    poke(h, "DESK_VIS", 0)
+    poke(h, "CON_VIS", 0)
     run(h, 'YIELD()')
     assert h.mpu.memory[COLOR_BASE + 123] == COLOR_FG
 
 
-def test_desk_next_cycles_the_owners_in_task_order(h):
+def test_con_next_cycles_the_owners_in_task_order(h):
     for i in range(1, 4):
         poke(h, "t_state", 1, i)
     for i, o in enumerate([0, 1, 0, 3]):
         poke(h, "t_out", o, i)
-    h.call("desk_next")
-    assert mem(h, "DESK_VIS") == 1
-    h.call("desk_next")
-    assert mem(h, "DESK_VIS") == 3                      # task 2 is no owner
-    h.call("desk_next")
-    assert mem(h, "DESK_VIS") == 0                      # wraps
+    h.call("con_next")
+    assert mem(h, "CON_VIS") == 1
+    h.call("con_next")
+    assert mem(h, "CON_VIS") == 3                      # task 2 is no owner
+    h.call("con_next")
+    assert mem(h, "CON_VIS") == 0                      # wraps
 
 
-def test_desk_next_alone_is_a_noop(h):
-    h.call("desk_next")
-    assert mem(h, "DESK_VIS") == 0
+def test_con_next_alone_is_a_noop(h):
+    h.call("con_next")
+    assert mem(h, "CON_VIS") == 0
 
 
-def test_desk_next_does_not_copy_until_a_task_switch(h):
-    run(h, OWN1)                                        # desktop 1 shows, blank
-    poke(h, "DESK_VIS", 0)
+def test_con_next_does_not_copy_until_a_task_switch(h):
+    run(h, OWN1)                                        # console 1 shows, blank
+    poke(h, "CON_VIS", 0)
     h.mpu.memory[0x33] = h.mpu.memory[0x34] = 0         # main's cursor (SCREEN_ROW/COL)
     h.call("screen_put_char", a=0x41)                   # main prints: no switch here
-    assert mem(h, "DESK_ON") == 1 and scr(h, 0, 0) == 0x20
-    assert desk_rows(h, 0)[0][0] == 0x01                # 'A' went into desktop 0's buffer
+    assert mem(h, "CON_ON") == 1 and scr(h, 0, 0) == 0x20
+    assert con_rows(h, 0)[0][0] == 0x01                # 'A' went into console 0's buffer
     h.call("task_switch")
-    assert mem(h, "DESK_ON") == 0 and scr(h, 0, 0) == 0x01   # ...and shows now
+    assert mem(h, "CON_ON") == 0 and scr(h, 0, 0) == 0x01   # ...and shows now
 
 
 def test_pending_switch_is_served_at_a_statement_boundary(h):
     run(h, 'CURSOR(0, 0)\nPRINT "M"\n' + OWN1)
-    src = (f'POKE({DESK_VIS_ZP}, 0)\n'
+    src = (f'POKE({CON_VIS_ZP}, 0)\n'
            f'POKE({addr(h, "TASK_SWITCH_PENDING")}, 1)\n'
            'X = 1\n')                                   # preemption point
     run(h, src)
-    assert mem(h, "DESK_ON") == 0 and scr(h, 0, 0) == 0x0D
+    assert mem(h, "CON_ON") == 0 and scr(h, 0, 0) == 0x0D
 
 
-def test_irq_chord_moves_desk_vis_only(h):
-    run(h, OWN1)                                        # DESK_VIS = DESK_ON = 1
+def test_irq_chord_moves_con_vis_only(h):
+    run(h, OWN1)                                        # CON_VIS = CON_ON = 1
     _keys_row7(h, 0x20)                                 # bare C=
     _irq(h)
-    assert mem(h, "DESK_VIS") == 1
+    assert mem(h, "CON_VIS") == 1
     _keys_row7(h, 0x24)                                 # CTRL + C=
     _irq(h)
-    assert mem(h, "DESK_VIS") == 0 and mem(h, "DESK_ON") == 1   # no copy in the IRQ
+    assert mem(h, "CON_VIS") == 0 and mem(h, "CON_ON") == 1   # no copy in the IRQ
     _irq(h)                                             # still held: no repeat
-    assert mem(h, "DESK_VIS") == 0
+    assert mem(h, "CON_VIS") == 0
     _keys_row7(h, 0x00)
     _irq(h)
     _keys_row7(h, 0x24)
     _irq(h)
-    assert mem(h, "DESK_VIS") == 1
+    assert mem(h, "CON_VIS") == 1
 
 
 def test_switch_during_a_key_wait(hd):
-    # Task 1 waits for a key on its desktop; the chord fires (DESK entry):
-    # it yields, the screen switches to desktop 0, main reads the key.
+    # Task 1 waits for a key on its console; the chord fires (CON entry):
+    # it yields, the screen switches to console 0, main reads the key.
     h = hd
-    Keys(h, [DESK, 0x41])
+    Keys(h, [CON, 0x41])
     src = ('CURSOR(0, 0)\nPRINT "M"\n'
-           'SPAWN("DESKTOP()\\nK = GETC()")\nYIELD()\n'
+           'SPAWN("CONSOLE()\\nK = GETC()")\nYIELD()\n'
            'A = GETC()\nCURSOR(0, 1)\nPRINT A')
     run(h, src)
-    assert mem(h, "DESK_ON") == 0
+    assert mem(h, "CON_ON") == 0
     assert scr(h, 0, 0) == 0x0D and scr(h, 0, 1) == 0x01    # main got 'A'
     assert mem(h, "t_state", 1) == 1                    # task 1 still waits
 
@@ -234,38 +234,38 @@ def test_switch_during_a_key_wait(hd):
 
 def test_shown_owner_task_reads_keys(h):
     _stub_getin_queue(h, bytes([ord("Z"), 0, 0]))
-    run(h, 'SPAWN("DESKTOP()\\nK = GETC()\\nCURSOR(0, 17)\\nPRINT K\\nYIELD()")\nYIELD()')
-    assert mem(h, "DESK_ON") == 1
-    assert scr(h, 0, 17) == 0x1A                        # 'Z' on desktop 1
+    run(h, 'SPAWN("CONSOLE()\\nK = GETC()\\nCURSOR(0, 17)\\nPRINT K\\nYIELD()")\nYIELD()')
+    assert mem(h, "CON_ON") == 1
+    assert scr(h, 0, 17) == 0x1A                        # 'Z' on console 1
 
 
 def test_hidden_owner_input_waits(h):
     _stub_getin_queue(h, bytes([ord("A"), 0, 0]))
-    src = ('SPAWN("DESKTOP()\\nYIELD()\\nK = GETC()\\nCURSOR(0, 17)\\nPRINT K")\n'
+    src = ('SPAWN("CONSOLE()\\nYIELD()\\nK = GETC()\\nCURSOR(0, 17)\\nPRINT K")\n'
            'YIELD()\n'
-           f'POKE({DESK_VIS_ZP}, 0)\nYIELD()\n'
+           f'POKE({CON_VIS_ZP}, 0)\nYIELD()\n'
            'A = GETC()\nCURSOR(0, 16)\nPRINT A')
     run(h, src)
-    assert scr(h, 0, 16) == 0x01                        # main (desktop 0 shown) read it
+    assert scr(h, 0, 16) == 0x01                        # main (console 0 shown) read it
     assert mem(h, "t_state", 1) == 1                    # task 1 still in GETC
-    assert desk_rows(h, 1)[17][0] in (0x00, 0x20)
+    assert con_rows(h, 1)[17][0] in (0x00, 0x20)
 
 
 def test_key_is_none_for_a_hidden_owner(h):
     _stub_getin_queue(h, bytes([ord("A"), 0, 0]))
-    src = ('SPAWN("DESKTOP()\\nYIELD()\\nCURSOR(0, 15)\\nPRINT KEY()\\nYIELD()")\n'
+    src = ('SPAWN("CONSOLE()\\nYIELD()\\nCURSOR(0, 15)\\nPRINT KEY()\\nYIELD()")\n'
            'YIELD()\n'
-           f'POKE({DESK_VIS_ZP}, 0)\nYIELD()\n'
+           f'POKE({CON_VIS_ZP}, 0)\nYIELD()\n'
            'A = GETC()\nCURSOR(0, 16)\nPRINT A')
     run(h, src)
-    assert desk_rows(h, 1)[15][0] == 0x0E               # 'N' of NONE, in its buffer
+    assert con_rows(h, 1)[15][0] == 0x0E               # 'N' of NONE, in its buffer
     assert scr(h, 0, 16) == 0x01
 
 
 # --- RUN/STOP and KILL -------------------------------------------------------
 
 def test_irq_runstop_requests_a_break_for_the_shown_owner_on_press_only(h):
-    poke(h, "DESK_VIS", 1)
+    poke(h, "CON_VIS", 1)
     _keys_row7(h, 0x80)                                 # press
     _irq(h)
     assert mem(h, "t_brk", 1) == 0x80 and mem(h, "t_brk", 0) == 0
@@ -278,16 +278,16 @@ def test_irq_runstop_requests_a_break_for_the_shown_owner_on_press_only(h):
     assert mem(h, "t_brk", 1) == 0x80
 
 
-def test_break_ends_the_shown_owner_and_shows_the_next_desktop(hd):
+def test_break_ends_the_shown_owner_and_shows_the_next_console(hd):
     src = ('CURSOR(0, 0)\nPRINT "M"\n'
-           'SPAWN("DESKTOP()\\nWHILE 1:\\n  YIELD()")\nYIELD()\n'
+           'SPAWN("CONSOLE()\\nWHILE 1:\\n  YIELD()")\nYIELD()\n'
            f'POKE({addr(hd, "t_brk", 1)}, 128)\nYIELD()\n'
            'CURSOR(0, 18)\nPRINT "X"')
     run_through_panics(hd, src)
     assert mem(hd, "t_state", 1) == 0                   # the owner broke
     assert mem(hd, "t_brk", 1) == 0                     # consumed
-    assert mem(hd, "DESK_VIS") == 0 and mem(hd, "DESK_ON") == 0
-    assert scr(hd, 0, 0) == 0x0D and scr(hd, 0, 18) == 0x18    # desktop 0 shows, main ran on
+    assert mem(hd, "CON_VIS") == 0 and mem(hd, "CON_ON") == 0
+    assert scr(hd, 0, 0) == 0x0D and scr(hd, 0, 18) == 0x18    # console 0 shows, main ran on
 
 
 def test_break_request_spares_the_other_tasks(h):
@@ -364,25 +364,25 @@ def test_kill_unknown_channel_is_a_noop(h):
     assert mem(h, "t_brk", 0) == 0
 
 
-def test_kill_of_the_shown_owner_shows_the_next_desktop(hd):
+def test_kill_of_the_shown_owner_shows_the_next_console(hd):
     src = ('CURSOR(0, 0)\nPRINT "M"\n'
-           'T = SPAWN("DESKTOP()\\nWHILE 1:\\n  YIELD()")\nYIELD()\n'
+           'T = SPAWN("CONSOLE()\\nWHILE 1:\\n  YIELD()")\nYIELD()\n'
            'KILL(T)\nYIELD()')
     run_through_panics(hd, src)
-    assert mem(hd, "t_state", 1) == 0 and desk_buf(hd, 1) is None
-    assert mem(hd, "DESK_VIS") == 0 and mem(hd, "DESK_ON") == 0
+    assert mem(hd, "t_state", 1) == 0 and con_buf(hd, 1) is None
+    assert mem(hd, "CON_VIS") == 0 and mem(hd, "CON_ON") == 0
     assert scr(hd, 0, 0) == 0x0D
 
 
 # --- exit --------------------------------------------------------------------
 
-def test_shown_owner_exit_shows_the_next_desktop_at_once(h):
+def test_shown_owner_exit_shows_the_next_console_at_once(h):
     src = ('CURSOR(0, 1)\nPRINT "M"\n'
-           'SPAWN("DESKTOP()\\nCURSOR(0, 2)\\nPRINT \\"T\\"")\nYIELD()')
+           'SPAWN("CONSOLE()\\nCURSOR(0, 2)\\nPRINT \\"T\\"")\nYIELD()')
     h.mpu.memory[COLOR_BASE + 50] = 0
     run(h, src)
     assert mem(h, "t_state", 1) == 0
-    assert mem(h, "DESK_VIS") == 0 and mem(h, "DESK_ON") == 0
+    assert mem(h, "CON_VIS") == 0 and mem(h, "CON_ON") == 0
     assert scr(h, 0, 1) == 0x0D and scr(h, 0, 2) != 0x14
     assert h.mpu.memory[COLOR_BASE + 50] == COLOR_FG
 
@@ -391,38 +391,38 @@ def test_exited_owners_buffer_is_freed(h):
     run(h, OWN1)
     hnd = mem(h, "t_scr_lo", 1) | (mem(h, "t_scr_hi", 1) << 8)
     run(h, 'YIELD()')                                   # task 1 ends
-    assert desk_buf(h, 1) is None
+    assert con_buf(h, 1) is None
     h.call("gc_collect")
     assert hnd in free_list(h)
 
 
 def test_hidden_owner_exit_leaves_the_screen_alone(h):
     run(h, 'CURSOR(0, 0)\nPRINT "M"\n' + OWN1)
-    poke(h, "DESK_VIS", 0)
-    run(h, 'YIELD()')                                   # desktop 0 shows
-    assert mem(h, "DESK_ON") == 0
+    poke(h, "CON_VIS", 0)
+    run(h, 'YIELD()')                                   # console 0 shows
+    assert mem(h, "CON_ON") == 0
     run(h, 'YIELD()')                                   # task 1 ends hidden
-    assert mem(h, "t_state", 1) == 0 and desk_buf(h, 1) is None
-    assert mem(h, "DESK_ON") == 0 and scr(h, 0, 0) == 0x0D
+    assert mem(h, "t_state", 1) == 0 and con_buf(h, 1) is None
+    assert mem(h, "CON_ON") == 0 and scr(h, 0, 0) == 0x0D
 
 
-def test_panic_in_an_owner_task_frees_its_desktop(hd):
-    run_through_panics(hd, 'SPAWN("DESKTOP()\\nFOO")\nYIELD()')
-    assert mem(hd, "t_state", 1) == 0 and desk_buf(hd, 1) is None
-    assert mem(hd, "DESK_VIS") == 0 and mem(hd, "DESK_ON") == 0
+def test_panic_in_an_owner_task_frees_its_console(hd):
+    run_through_panics(hd, 'SPAWN("CONSOLE()\\nFOO")\nYIELD()')
+    assert mem(hd, "t_state", 1) == 0 and con_buf(hd, 1) is None
+    assert mem(hd, "CON_VIS") == 0 and mem(hd, "CON_ON") == 0
 
 
-def test_panic_with_a_shell_keeps_the_desktop(hd):
-    body = 'DESKTOP()\nSHELL = "CURSOR(0, 5)\\nPRINT \\"R\\"\\nYIELD()"\nFOO'
+def test_panic_with_a_shell_keeps_the_console(hd):
+    body = 'CONSOLE()\nSHELL = "CURSOR(0, 5)\\nPRINT \\"R\\"\\nYIELD()"\nFOO'
     run_through_panics(hd, 'SPAWN("' + q(body) + '")\nYIELD()')
-    assert mem(hd, "t_state", 1) == 1 and desk_buf(hd, 1) is not None
-    assert mem(hd, "DESK_VIS") == 1 and mem(hd, "DESK_ON") == 1
-    assert scr(hd, 0, 5) == 0x12                        # the shell runs on desktop 1
+    assert mem(hd, "t_state", 1) == 1 and con_buf(hd, 1) is not None
+    assert mem(hd, "CON_VIS") == 1 and mem(hd, "CON_ON") == 1
+    assert scr(hd, 0, 5) == 0x12                        # the shell runs on console 1
 
 
 # --- GC ----------------------------------------------------------------------
 
-def test_desktop_buffer_is_a_gc_root(h):
+def test_console_buffer_is_a_gc_root(h):
     run(h, OWN1)
     hnd = mem(h, "t_scr_lo", 1) | (mem(h, "t_scr_hi", 1) << 8)
     h.call("gc_collect")
@@ -430,43 +430,43 @@ def test_desktop_buffer_is_a_gc_root(h):
 
 
 def test_hidden_output_survives_compaction(h):
-    run(h, 'J = "x" * 600\nSPAWN("DESKTOP()\\nYIELD()\\nCURSOR(0, 3)\\nPRINT \\"H\\"\\nWHILE 1:\\n  YIELD()")\nYIELD()')
-    poke(h, "DESK_VIS", 0)
+    run(h, 'J = "x" * 600\nSPAWN("CONSOLE()\\nYIELD()\\nCURSOR(0, 3)\\nPRINT \\"H\\"\\nWHILE 1:\\n  YIELD()")\nYIELD()')
+    poke(h, "CON_VIS", 0)
     run(h, 'YIELD()')                                   # task 1 prints hidden
-    assert desk_rows(h, 1)[3][0] == 0x08
+    assert con_rows(h, 1)[3][0] == 0x08
     run(h, 'MEM()\nK = "z" * 700')                      # compaction + overwrite
-    assert desk_rows(h, 1)[3][0] == 0x08
-    poke(h, "DESK_VIS", 1)
+    assert con_rows(h, 1)[3][0] == 0x08
+    poke(h, "CON_VIS", 1)
     run(h, 'YIELD()')
     assert scr(h, 0, 3) == 0x08
 
 
-# --- EDIT on a desktop -------------------------------------------------------
+# --- EDIT on a console -------------------------------------------------------
 
-def test_edit_in_a_task_takes_a_desktop(hde):
+def test_edit_in_a_task_takes_a_console(hde):
     h = hde
     Keys(h, [0x41, F1])
     src = ('IMPORT "EDIT"\nSPAWN("S = EDIT()\\nCURSOR(0, 20)\\nPRINT S\\nYIELD()")\nYIELD()')
     run(h, src)
-    assert mem(h, "t_out", 1) == 1 and mem(h, "DESK_ON") == 1
+    assert mem(h, "t_out", 1) == 1 and mem(h, "CON_ON") == 1
     assert scr(h, 0, 20) == 0x01                        # 'A' typed, saved, printed
 
 
 def test_edit_screen_comes_back_from_its_buffer(hde):
     h = hde
-    # Task 1 edits HELLO (its desktop shows); the first poll finds no key
-    # and yields; main switches to desktop 0 (A: what the screen shows
+    # Task 1 edits HELLO (its console shows); the first poll finds no key
+    # and yields; main switches to console 0 (A: what the screen shows
     # then), switches back and yields: the key poll now sees HELLO again.
     seen = {}
     Keys(h, [0, lambda: seen.update(back=(scr(h, 0, 0), scr(h, 1, 0))), F1])
     src = ('IMPORT "EDIT"\nL = []\n'
            'SPAWN("S = EDIT(\\"HELLO\\")\\nL.APPEND(S)", <"L": L>)\nYIELD()\n'
-           f'POKE({DESK_VIS_ZP}, 0)\nYIELD()\n'
-           f'A = PEEK(1024)\nPOKE({DESK_VIS_ZP}, 1)\nYIELD()\nL.APPEND(A)\nL[1]')
+           f'POKE({CON_VIS_ZP}, 0)\nYIELD()\n'
+           f'A = PEEK(1024)\nPOKE({CON_VIS_ZP}, 1)\nYIELD()\nL.APPEND(A)\nL[1]')
     run(h, src)
-    assert rv_int(h) != 0x08                            # desktop 0 showed meanwhile
+    assert rv_int(h) != 0x08                            # console 0 showed meanwhile
     assert seen["back"] == (0x08, 0x05)                 # "HE" on screen when the key came
-    assert mem(h, "DESK_ON") == 0                       # task 1 ended: desktop 0 again
+    assert mem(h, "CON_ON") == 0                       # task 1 ended: console 0 again
 
 
 def test_other_tasks_run_during_edit(hde):
@@ -476,12 +476,12 @@ def test_other_tasks_run_during_edit(hde):
     assert rv_int(h) == 1
 
 
-def test_edit_exit_clears_the_screen_and_keeps_the_desktop(hde):
+def test_edit_exit_clears_the_screen_and_keeps_the_console(hde):
     h = hde
     Keys(h, [F1])
     run(h, 'IMPORT "EDIT"\nSPAWN("S = EDIT(\\"HI\\")\\nYIELD()")\nYIELD()')
     assert blank(screen_rows(h))
-    assert mem(h, "t_out", 1) == 1 and mem(h, "DESK_VIS") == 1
+    assert mem(h, "t_out", 1) == 1 and mem(h, "CON_VIS") == 1
 
 
 def test_gc_during_an_edit_key_wait(hde):
@@ -513,13 +513,13 @@ def hx(hd):
     return hd
 
 
-def test_shwin_runs_a_shell_on_its_own_desktop(hx):
+def test_shwin_runs_a_shell_on_its_own_console(hx):
     h = hx
     Keys(h, [0, 0, 0, 0])
     run(h, 'CURSOR(0, 0)\nPRINT "M"\nT = SPAWN(LOAD("SHWIN"))\nYIELD()')
-    assert mem(h, "t_out", 1) == 1 and mem(h, "DESK_ON") == 1
-    assert scr(h, 0, 0) == 0x1D and scr(h, 1, 0) == 0x20    # "] " prompt on desktop 1
-    assert desk_rows(h, 0)[0][0] == 0x0D                # main's screen in its buffer
+    assert mem(h, "t_out", 1) == 1 and mem(h, "CON_ON") == 1
+    assert scr(h, 0, 0) == 0x1D and scr(h, 1, 0) == 0x20    # "] " prompt on console 1
+    assert con_rows(h, 0)[0][0] == 0x0D                # main's screen in its buffer
 
 
 def run_preempted(h, src, every=5_000, max_steps=60_000_000):
@@ -547,13 +547,13 @@ def run_preempted(h, src, every=5_000, max_steps=60_000_000):
     raise TimeoutError(f"pc=${h.mpu.pc:04X}")
 
 
-def test_wtest_counts_on_its_own_desktop_and_kill_ends_it(hx):
+def test_wtest_counts_on_its_own_console_and_kill_ends_it(hx):
     h = hx
     src = ('T = SPAWN(LOAD("WTEST"))\nYIELD()\n'
-           f'POKE({DESK_VIS_ZP}, 0)\nYIELD()\n'
+           f'POKE({CON_VIS_ZP}, 0)\nYIELD()\n'
            'A = 0\nWHILE A < 40:\n  A += 1\n'
            'KILL(T)\nRECV(T)')
     run_preempted(h, src)
     assert rv_int(h) == -ERR_BREAK
-    assert mem(h, "t_state", 1) == 0 and desk_buf(h, 1) is None
-    assert mem(h, "DESK_ON") == 0
+    assert mem(h, "t_state", 1) == 0 and con_buf(h, 1) is None
+    assert mem(h, "CON_ON") == 0

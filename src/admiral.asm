@@ -512,7 +512,7 @@ irq_handler:
     // our context). Row 7 / col 7 of the keyboard matrix is RUN/STOP: with
     // PRA = $7F (only row 7 driven low), PRB bit 7 is the STOP key — 0 if
     // pressed. Edge-latched through STOP_LAST: a press requests a break
-    // (t_brk, task.asm) from the owner of the shown desktop only; a held
+    // (t_brk, task.asm) from the owner of the shown console only; a held
     // key does nothing more, and a release withdraws nothing (a KILL
     // request must not be cancelled either). The task sees the request at
     // its next statement boundary / wait loop (task_brk_check).
@@ -526,11 +526,11 @@ irq_handler:
     beq _irq_stop_same                // same level as last tick: no change
     sta STOP_LAST
     bcc _irq_stop_same                // A < old level: a release — nothing
-    ldy DESK_VIS
-    sta t_brk,y                       // press: break the shown desktop's owner
+    ldy CON_VIS
+    sta t_brk,y                       // press: break the shown console's owner
 _irq_stop_same:
 
-    // CTRL+C= chord shows the next desktop (desk_next moves DESK_VIS; the
+    // CTRL+C= chord shows the next console (con_next moves CON_VIS; the
     // screen copy happens at the next task_switch). CTRL and C= sit in
     // matrix row 7 (bit 2 = CTRL, bit 5 = C=), so the read above covers
     // them. Modifiers alone produce no PETSCII — nothing lands in the key
@@ -541,7 +541,7 @@ _irq_stop_same:
     bne _irq_cbm_up
     lda CBM_LAST
     bne _irq_cbm_done                 // still held → no repeat
-    jsr desk_next
+    jsr con_next
     lda #$FF
     sta CBM_LAST
     bne _irq_cbm_done
@@ -750,7 +750,7 @@ _nmi_exit:
 #import "statics.asm"
 #import "int_to_str.asm"
 #import "screen.asm"
-#import "desk.asm"
+#import "console.asm"
 #import "task.asm"
 #import "keyboard.asm"
 #import "print.asm"

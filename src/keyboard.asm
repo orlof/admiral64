@@ -6,7 +6,7 @@
 // GETIN pops the next byte (0 if empty). KERNAL is normally banked OUT
 // ($01=$34), so we briefly flip it in around each GETIN call.
 //
-// Only the owner of the shown desktop (DESK_VIS, desk.asm) reads keys; any
+// Only the owner of the shown console (CON_VIS, console.asm) reads keys; any
 // other task waits by yielding. Neither routine allocates.
 // -----------------------------------------------------------------------------
 
@@ -16,7 +16,7 @@
 #import "preamble.asm"
 
 // -----------------------------------------------------------------------------
-// kbd_getchar — blocking: yield until this task's desktop is the shown one
+// kbd_getchar — blocking: yield until this task's console is the shown one
 // and GETIN returns a non-zero PETSCII byte, then return it in A. V4'.
 //   out: A = PETSCII byte (never 0).
 // -----------------------------------------------------------------------------
@@ -28,10 +28,10 @@ kbd_getchar:
     preamble_args(0, 0)
 kbd_getchar_spin:
     lda ts_cur
-    cmp DESK_VIS
+    cmp CON_VIS
     beq _kgc_read
 _kgc_yield:
-    jsr task_switch                  // (also serves a pending desktop switch)
+    jsr task_switch                  // (also serves a pending console switch)
     jmp kbd_getchar_spin
 _kgc_read:
     // Steady-state $01 = MEM_NORMAL ($34). Two INCs → $36 (KERNAL+I/O in)

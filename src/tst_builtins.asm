@@ -51,6 +51,6 @@ builtin_names:
     .byte 6, $43, $55, $52, $53, $4F, $52, <builtin_cursor, >builtin_cursor
     .byte 6, $46, $4F, $52, $4D, $41, $54, <builtin_format, >builtin_format
     .byte 6, $4C, $4F, $43, $41, $4C, $53, <builtin_locals, >builtin_locals
-    .byte 7, $44, $45, $53, $4B, $54, $4F, $50, <builtin_desktop, >builtin_desktop
+    .byte 7, $43, $4F, $4E, $53, $4F, $4C, $45, <builtin_console, >builtin_console
     .byte 7, $47, $4C, $4F, $42, $41, $4C, $53, <builtin_globals, >builtin_globals
     .byte 0

@@ -533,13 +533,13 @@ _rrl_finish:
 // (a backspace, or a history recall onto a now-shorter buffer).
 //
 // Cells are written straight into the row (W2 from scr_row_offset_to_w2:
-// the task's output desktop, shown or buffered).
+// the task's output console, shown or buffered).
 //   clobbers: A, X, Y, W2.
 // -----------------------------------------------------------------------------
 _rpl_redraw:
     lda repl_line_anchor_row
     sta SCREEN_ROW
-    jsr scr_row_offset_to_w2         // W2 = row base on the output desktop
+    jsr scr_row_offset_to_w2         // W2 = row base on the output console
 
     // Horizontal scroll: keep the cursor inside the text columns
     // [base_col .. 40). textwidth = 40 - base_col.

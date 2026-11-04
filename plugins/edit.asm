@@ -18,7 +18,7 @@
 //     accessed with the lds/sts/ldws/stws/cmpws/cmpss/movss/incws/decws
 //     macros (all clobber Y — re-load Y after them where it was live);
 //   - kernel calls ONLY through sys.inc SYS_* slots; the allocating ones
-//     (GATE: SYS_STR_ALLOC, SYS_HEAP_REALLOC, SYS_KBD_GETCHAR, SYS_DESKTOP)
+//     (GATE: SYS_STR_ALLOC, SYS_HEAP_REALLOC, SYS_KBD_GETCHAR, SYS_CONSOLE)
 //     through scall(), since their GC may move this very payload under us.
 //
 // CODE ABI (parser.asm _llp_code_call): B6 = argc (0..1), W1 = seed STR,
@@ -74,10 +74,10 @@ entry:
     locals_alloc(EDIT_STATE_SIZE)     // SB = our state block (on this task's FS)
     lda B6
     sts(edit_argc)
-    // The editor takes the whole screen: the task's own desktop (a no-op in
-    // a task that already owns one, e.g. the REPL's). Other desktops stay
+    // The editor takes the whole screen: the task's own console (a no-op in
+    // a task that already owns one, e.g. the REPL's). Other consoles stay
     // reachable with CTRL+C= while we wait for keys.
-    scall(SYS_DESKTOP)
+    scall(SYS_CONSOLE)
     lds(edit_argc)
     tax                               // Z := (argc == 0)
     beq _bedit_no_arg
@@ -176,7 +176,7 @@ _bedit_loop:
 
 _bedit_poll:
     // The kernel's key wait: other tasks run (and may GC — hence scall)
-    // while we wait, and only the shown desktop's owner gets keys. While
+    // while we wait, and only the shown console's owner gets keys. While
     // ours is hidden every draw lands in its buffer, so nothing is
     // repainted when it comes back.
     scall(SYS_KBD_GETCHAR)
@@ -1013,7 +1013,7 @@ _eaw0_done:
 // screen, so no lcall and no (SB),y in it.
 // -----------------------------------------------------------------------------
 edit_draw_line:
-    jsr SYS_SCR_ROW_W2_A            // W2 = row base (the desktop: $0400 while shown)
+    jsr SYS_SCR_ROW_W2_A            // W2 = row base (the console: $0400 while shown)
     ldws(edit_gap_start, W1)
     ldws(edit_gap_end, W3)
     ldws(edit_buf_end, B4)
@@ -1298,7 +1298,7 @@ _evf_mark:
 // down one (A != 0). The row that opens keeps its old content: the caller
 // redraws it. ~13k cycles against ~110k for a full redraw. Works on $0400
 // directly: drawing only ever follows a key, and keys only come while our
-// desktop is the shown one.
+// console is the shown one.
 //   clobbers: A, X, Y, W2, W3, B0, B1.
 // -----------------------------------------------------------------------------
 edit_scroll_rows:

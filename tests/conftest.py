@@ -1133,9 +1133,9 @@ def seed_gfx(h: "Harness", records: dict[bytes, bytes]) -> "Harness":
 
 
 # =============================================================================
-# Shared helpers for the task / desktop / keyboard tests.
+# Shared helpers for the task / console / keyboard tests.
 #
-# py65 caveats: no IRQ runs (tests poke DESK_VIS / t_brk / TASK_SWITCH_PENDING
+# py65 caveats: no IRQ runs (tests poke CON_VIS / t_brk / TASK_SWITCH_PENDING
 # by hand, or run irq_handler once with test_task._irq); $D800 colour RAM is
 # plain RAM here (only the fill is checked; the handle table must stay
 # outside $D800-$DBFF, see the py65-colour-ram-overlap note).
@@ -1143,10 +1143,10 @@ def seed_gfx(h: "Harness", records: dict[bytes, bytes]) -> "Harness":
 
 SCREEN = 0x0400
 KERNAL_GETIN = 0xFFE4
-DESK = "DESK"
-DESK_VIS_ZP = 0x4B                # defs.asm (.const: not in the symbol file)
-DESK_ON_ZP = 0x50
-_ZP_NAMES = {"DESK_VIS": DESK_VIS_ZP, "DESK_ON": DESK_ON_ZP}
+CON = "CON"
+CON_VIS_ZP = 0x4B                # defs.asm (.const: not in the symbol file)
+CON_ON_ZP = 0x50
+_ZP_NAMES = {"CON_VIS": CON_VIS_ZP, "CON_ON": CON_ON_ZP}
 
 
 def sym(h, name):
@@ -1170,21 +1170,21 @@ def poke(h, name, value, i=0):
     h.mpu.memory[sym(h, name) + i] = value
 
 
-def desk_buf(h, task):
-    """Payload address of task's desktop buffer (t_scr), or None."""
+def con_buf(h, task):
+    """Payload address of task's console buffer (t_scr), or None."""
     hnd = mem(h, "t_scr_lo", task) | (mem(h, "t_scr_hi", task) << 8)
     if not hnd:
         return None
     return h.read_word(hnd) + 2          # H_PTR + O_HEADER
 
 
-def desk_rows(h, task):
-    """The 25 rows of task's desktop as it is stored: $0400 while shown,
+def con_rows(h, task):
+    """The 25 rows of task's console as it is stored: $0400 while shown,
     else its buffer."""
-    if mem(h, "DESK_ON") == task:
+    if mem(h, "CON_ON") == task:
         return screen_rows(h)
-    base = desk_buf(h, task)
-    assert base is not None, f"task {task} has no desktop buffer"
+    base = con_buf(h, task)
+    assert base is not None, f"task {task} has no console buffer"
     m = h.mpu.memory
     return [bytes(m[base + r * 40:base + r * 40 + 40]) for r in range(25)]
 
@@ -1236,7 +1236,7 @@ def q(src: str) -> str:
 
 class Spin:
     """Keys script entry: run fn at the next key-wait loop entry (whichever
-    task's; also one that is not the shown desktop's owner)."""
+    task's; also one that is not the shown console's owner)."""
 
     def __init__(self, fn=lambda: None):
         self.fn = fn
@@ -1245,8 +1245,8 @@ class Spin:
 class Keys:
     """Script the keyboard. Entries: an int = the next GETIN result; a
     callable = run it at the next GETIN (snapshots), then go on; Spin(fn) =
-    run fn at the next kbd_getchar_spin entry; DESK = a CTRL+C= IRQ
-    (desk_next) at the next key-wait loop entry (GETIN says "no key"
+    run fn at the next kbd_getchar_spin entry; CON = a CTRL+C= IRQ
+    (con_next) at the next key-wait loop entry (GETIN says "no key"
     meanwhile). An empty script answers "no key" forever."""
 
     def __init__(self, h, script):
@@ -1254,7 +1254,7 @@ class Keys:
         self.script = list(script)
         self.stub = h.scratch + 0xF80
         code = [0x48, 0x8A, 0x48, 0x98, 0x48,              # pha txa pha tya pha
-                0x20, h.sym["desk_next"] & 0xFF, h.sym["desk_next"] >> 8,
+                0x20, h.sym["con_next"] & 0xFF, h.sym["con_next"] >> 8,
                 0x68, 0xA8, 0x68, 0xAA, 0x68, 0x40]        # pla tay pla tax pla rti
         for i, b in enumerate(code):
             h.mpu.memory[self.stub + i] = b
@@ -1276,7 +1276,7 @@ class Keys:
         if m.pc == self.spin and self.script and isinstance(self.script[0], Spin):
             self.script.pop(0).fn()
             return self.orig()
-        if m.pc == self.spin and self.script and self.script[0] == DESK:
+        if m.pc == self.spin and self.script and self.script[0] == CON:
             self.script.pop(0)
             self._irq()
             return True

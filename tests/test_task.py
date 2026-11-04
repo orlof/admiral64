@@ -7,7 +7,7 @@ later layer; these drive the switch cooperatively via YIELD.
 
 Because scopes are isolated, the observable shared channel here is the screen:
 each context has its own cursor, so tasks write to distinct cells via CURSOR.
-Desktops, the keyboard owner, RUN/STOP and KILL are in test_desktop.py.
+Consoles, the keyboard owner, RUN/STOP and KILL are in test_console.py.
 """
 from __future__ import annotations
 
@@ -378,7 +378,7 @@ def test_shell_retry_guard_is_per_task(hd):
     assert hd.mpu.memory[guard + 1] == 0
 
 
-# --- IRQ: time slice (the desktop chord is in test_desktop.py) ---------------
+# --- IRQ: time slice (the console chord is in test_console.py) ---------------
 
 def _irq(h):
     """Run irq_handler once as the hardware would (RTI frame), with KERNAL

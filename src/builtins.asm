@@ -1411,7 +1411,7 @@ builtin_wset:
     sta B2                       // B2 = screen code
 
     lda B1
-    jsr scr_row_offset_to_w2_a   // W2 = row base on the task's output desktop
+    jsr scr_row_offset_to_w2_a   // W2 = row base on the task's output console
     ldy B0
     lda B2
     sta (W2),y
@@ -1971,7 +1971,7 @@ _bdir_disk_err:
 // =============================================================================
 // builtin_getc() — block until a key arrives; return it as a 1-char
 // TYPE_STR. Mirrors Admiral's `built_in_getchar` (builtin.dasm16:661).
-// The wait is kbd_getchar's (keyboard.asm): only the shown desktop's owner
+// The wait is kbd_getchar's (keyboard.asm): only the shown console's owner
 // reads, the others yield meanwhile.
 // =============================================================================
 builtin_getc:
@@ -1985,7 +1985,7 @@ builtin_getc:
 // =============================================================================
 // builtin_key() — non-blocking GETIN poll. Returns a 1-char TYPE_STR if a
 // key was buffered, else None. Mirrors Admiral's `built_in_key`. Only the
-// shown desktop's owner reads the keyboard (as GETC/INPUT): the others get
+// shown console's owner reads the keyboard (as GETC/INPUT): the others get
 // None.
 // =============================================================================
 builtin_key:
@@ -1994,7 +1994,7 @@ builtin_key:
     ldx ts_cur
     lda #0
     sta t_shell_retry,x
-    cpx DESK_VIS
+    cpx CON_VIS
     bne _bky_empty
     inc $01                            // $34 → $36 (KERNAL+I/O in)
     inc $01

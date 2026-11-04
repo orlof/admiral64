@@ -57,7 +57,7 @@ BUILTINS = [
     ("RECV",    "builtin_recv"),
     ("SLEEP",   "builtin_sleep"),
     ("KILL",    "builtin_kill"),
-    ("DESKTOP", "builtin_desktop"),
+    ("CONSOLE", "builtin_console"),
     ("KEY",     "builtin_key"),
     ("INPUT",   "builtin_input"),
     ("PEEK",    "builtin_peek"),

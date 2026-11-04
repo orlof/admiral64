@@ -70,7 +70,7 @@
 .const SYS_VAL_CMP              = SYS_TAB + 3*19  // val.asm
 .const SYS_VAL_TRUTHY           = SYS_TAB + 3*20
 .const SYS_ARRAY_REPEAT         = SYS_TAB + 3*21  // GATE: array.asm
-.const SYS_SCREEN_CLEAR         = SYS_TAB + 3*22  // screen.asm (the task's output desktop)
+.const SYS_SCREEN_CLEAR         = SYS_TAB + 3*22  // screen.asm (the task's output console)
 .const SYS_SCREEN_SHOW_CURSOR   = SYS_TAB + 3*23
 .const SYS_SCREEN_HIDE_CURSOR   = SYS_TAB + 3*24
 .const SYS_SCR_ROW_W2_A         = SYS_TAB + 3*25  // scr_row_offset_to_w2_a: A = row → W2 (clobbers X, Y)
@@ -102,8 +102,8 @@
 .const SYS_ALLOC_INLINE_INT     = SYS_TAB + 3*46  // GATE: W2:W3 (32-bit) → RV
 .const SYS_FS_PUSH_AX           = SYS_TAB + 3*47  // push word A (lo) X (hi) on FS
 .const SYS_KBD_GETCHAR          = SYS_TAB + 3*48  // GATE: → A = key; yields until the task's
-                                                  //  desktop is shown (others run and may GC)
+                                                  //  console is shown (others run and may GC)
 .const SYS_TASK_CUR             = SYS_TAB + 3*49  // → A = the running task's index (leaf)
-.const SYS_DESKTOP              = SYS_TAB + 3*50  // GATE: desk.asm desk_open: the task gets its
-                                                  //  own desktop, shown blank (no-op if it has one)
+.const SYS_CONSOLE              = SYS_TAB + 3*50  // GATE: console.asm con_open: the task gets its
+                                                  //  own console, shown blank (no-op if it has one)
 .const SYS_TAB_END              = SYS_TAB + 3*51  // = $08B9 (kernel code start)

@@ -214,7 +214,7 @@ ctrl_unwrap_rv:
 // we add.
 // -----------------------------------------------------------------------------
 parser_stmt:
-    // Break requests (RUN/STOP on this task's desktop, KILL) are polled at
+    // Break requests (RUN/STOP on this task's console, KILL) are polled at
     // every statement boundary: t_brk[ts_cur] set → ERR_BREAK lands in the
     // panic chain (panic_break consumes the request) and the REPL recovers
     // via the existing snapshot. Long inner loops in builtins won't break

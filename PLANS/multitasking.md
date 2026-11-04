@@ -967,33 +967,33 @@ ottaa fokuksen; muuten fokus on $FF (ei kenellekään). Kernalin MODE
 (31 576 → 31 827); `tests/test_desktop.py` 19 testiä.
 
 
-## 12. Desktop per task (2026-11-04)
+## 12. Konsoli per task (2026-11-04)
 
 Päällekkäiset ikkunat (WM-plugin, `src/wmcore.asm`, ruudunlukitus, fokus)
-poistettiin kokonaan. Tilalla VT/tmux-malli: **desktop = taskin koko ruudun
+poistettiin kokonaan. Tilalla VT/tmux-malli: **konsoli = taskin koko ruudun
 näyttö**, enintään `MAX_TASKS` kappaletta, identiteetti = taski-indeksi.
 
 Säännöt:
-- `DESKTOP()` antaa taskille oman desktopin ja näyttää sen heti tyhjänä
-  (no-op jos jo omistaa). Taski 0 omistaa desktop 0:n bootista; sen puskuri
-  varataan ensimmäisessä `DESKTOP()`-kutsussa missä tahansa.
-- Desktop = 1000 tavun TYPE_STR `t_scr[x]` (GC-juuri) + omistajan kursori
-  (ZP $33/$34, per taski). Näkyvä desktop (`DESK_ON`) elää $0400:ssa,
+- `CONSOLE()` antaa taskille oman konsolin ja näyttää sen heti tyhjänä
+  (no-op jos jo omistaa). Taski 0 omistaa konsoli 0:n bootista; sen puskuri
+  varataan ensimmäisessä `CONSOLE()`-kutsussa missä tahansa.
+- Konsoli = 1000 tavun TYPE_STR `t_scr[x]` (GC-juuri) + omistajan kursori
+  (ZP $33/$34, per taski). Näkyvä konsoli (`CON_ON`) elää $0400:ssa,
   piilotettu puskurissaan; vaihto kopioi molempiin suuntiin ja täyttää
   värimuistin. Tulostuspolku (`scr_row_offset_to_w2`) valitsee kohteen joka
-  rivillä `t_out[ts_cur]`:n ja `DESK_ON`:n perusteella — ei välimuistitettua
+  rivillä `t_out[ts_cur]`:n ja `CON_ON`:n perusteella — ei välimuistitettua
   raakaa osoitinta.
-- `t_out[x]` = taskin tulostusdesktop; SPAWN perii vanhemman. Omistajan
-  poistuessa riippuvaiset siirtyvät desktop 0:lle.
-- CTRL+C= (IRQ, `desk_next`) siirtää vain `DESK_VIS`-tavua; `desk_service`
-  (`task_switch`in alussa, `desk_open`ista ja `task_exit`istä) tekee kopiot.
-- Vain `DESK_VIS`:n omistaja lukee näppäimiä. RUN/STOP (painallus, ei
-  vapautus) → `t_brk[DESK_VIS]`; `KILL(T)` → `t_brk` kanavan T omistajalle;
+- `t_out[x]` = taskin tulostuskonsoli; SPAWN perii vanhemman. Omistajan
+  poistuessa riippuvaiset siirtyvät konsoli 0:lle.
+- CTRL+C= (IRQ, `con_next`) siirtää vain `CON_VIS`-tavua; `con_service`
+  (`task_switch`in alussa, `con_open`ista ja `task_exit`istä) tekee kopiot.
+- Vain `CON_VIS`:n omistaja lukee näppäimiä. RUN/STOP (painallus, ei
+  vapautus) → `t_brk[CON_VIS]`; `KILL(T)` → `t_brk` kanavan T omistajalle;
   `task_brk_check` lausekohdissa ja RECV/SLEEP-silmukoissa → ERR_BREAK.
-- EDIT: `scall(SYS_DESKTOP)` alussa, ei lukitusta, ei repaint-näppäintä,
+- EDIT: `scall(SYS_CONSOLE)` alussa, ei lukitusta, ei repaint-näppäintä,
   poistuu tyhjälle ruudulle.
 - SYS-taulu numeroitiin uudelleen (51 slottia, `$0820-$08B8`, SYS 2233);
   KROOTS = 4 slottia ($02D0-$02D7, SYS = 0).
 
 Mitattu: kernelin yläraja `$8506` → `$7F0F` (PRG 32005 → 30480 tavua, −1525); keossa WM-plugin
-ja kääreet (3,2 KB) poissa, desktop maksaa 1 KB + kahva.
+ja kääreet (3,2 KB) poissa, konsoli maksaa 1 KB + kahva.
