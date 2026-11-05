@@ -11,7 +11,7 @@ from conftest import ERROR_CODE_ZP
 from test_str import place_str
 from test_parser import _eval
 
-ERR_NAME = 0x04            # ERR_LEX doubles as "name not found"
+ERR_NAME = 0x0B            # name not found (defs.asm)
 STEPS = 40_000_000
 
 

@@ -211,9 +211,10 @@ _dbs_match:
     jmp postamble
 
 // -----------------------------------------------------------------------------
-// dict_get — look up `key`, return value handle or NONE.
+// dict_get — look up `key`, return value handle or MISSING.
 //   in:  RS: dict (deeper), key (top).
-//   out: RV = value handle, or NONE if key not present. Args consumed.
+//   out: RV = value handle, or MISSING if key not present (a NONE value is a
+//        hit). Args consumed. Plugins get NONE for a miss (dict_get_none).
 // -----------------------------------------------------------------------------
 dict_get:
     preamble_args(2, 0)
@@ -225,8 +226,8 @@ dict_get:
     cmp #0
     bne _dg_match
 
-    // Miss → return NONE.
-    jmp postamble_return_none
+    // Miss → MISSING (never NONE: a NONE-valued key is a hit).
+    jmp postamble_return_missing
 
 _dg_match:
     // RV holds the 16-bit matched index; save before we overwrite RV.
@@ -277,10 +278,11 @@ _dg_match:
 // Used by attribute access (`obj.attr`) and method dispatch on TYPE_DICT.
 // The convention: a dict storing `_` → other_dict makes that other_dict the
 // prototype. A miss in the local dict recursively looks up in the prototype.
-// Returns NONE if the key is absent in the entire chain.
+// Returns MISSING if the key is absent in the entire chain; a NONE value
+// stops the walk like any other hit.
 //
 //   in:  RS bottom→top: dict, key.
-//   out: RV = value handle, or NONE on absent. Args consumed (mirrors dict_get).
+//   out: RV = value handle, or MISSING on absent. Args consumed (mirrors dict_get).
 // V4'.
 // -----------------------------------------------------------------------------
 dict_get_proto:
@@ -292,27 +294,27 @@ dict_get_proto:
 _dgp_loop:
     rs_push(W0)
     rs_push(W1)
-    jsr dict_get                     // consumes 2; RV = value or NONE
+    jsr dict_get                     // consumes 2; RV = value or MISSING
 
     // Hit?
     lda RV+1
-    cmp #>NONE
+    cmp #>MISSING
     bne _dgp_done
     lda RV
-    cmp #<NONE
+    cmp #<MISSING
     bne _dgp_done
 
     // Miss — look up "_" in the same dict.
     rs_push(W0)
     rs_push_const(STR_UNDERSCORE)
-    jsr dict_get                     // RV = parent dict or NONE
+    jsr dict_get                     // RV = parent dict or MISSING
 
     lda RV+1
-    cmp #>NONE
+    cmp #>MISSING
     bne _dgp_have_parent
     lda RV
-    cmp #<NONE
-    beq _dgp_done                    // no parent → RV is already NONE
+    cmp #<MISSING
+    beq _dgp_done                    // no parent → RV is already MISSING
 
 _dgp_have_parent:
     // Parent must be TYPE_DICT to be walkable. If not, give up and return NONE.
@@ -326,13 +328,31 @@ _dgp_have_parent:
     bne !skip+
     jmp _dgp_loop
 !skip:
+    jmp postamble_return_missing
+
+_dgp_done:
+    jmp postamble
+
+// -----------------------------------------------------------------------------
+// dict_get_none — dict_get with NONE for a miss: the plugin ABI (SYS_DICT_GET)
+// and every path that hands a lookup result to user code (`D[K]`, `O.A`).
+// rv_missing_to_none — leaf: RV = NONE if RV is MISSING. Clobbers A.
+// -----------------------------------------------------------------------------
+dict_get_none:
+    jsr dict_get
+rv_missing_to_none:
+    lda RV
+    cmp #<MISSING
+    bne !+
+    lda RV+1
+    cmp #>MISSING
+    bne !+
     lda #<NONE
     sta RV
     lda #>NONE
     sta RV+1
-
-_dgp_done:
-    jmp postamble
+!:
+    rts
 
 // -----------------------------------------------------------------------------
 // dict_set — insert or update (key → value).

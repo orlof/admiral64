@@ -180,6 +180,7 @@
 .const ERR_BREAK    = $08  // User pressed Run/Stop — interpreter aborted at a parser_stmt boundary
 .const ERR_TASK     = $09  // SPAWN: no free task slot
 .const ERR_STACK    = $0A  // Frame stack overflow — FP ran below the task block's FS floor (preamble guard)
+.const ERR_NAME     = $0B  // Name not bound — scope_get miss, or DEL of an unbound name
 // error_handler entry modes (eh_mode, admiral.asm). EH_KILL is also KILL's
 // extra bit in t_brk ($80 | EH_KILL): the break ends the task, shell or not.
 .const EH_EXIT      = $01  // EXIT(): leave silently, no shell restart
@@ -268,6 +269,9 @@
                            // dispatches to a JSR-into-payload instead of the
                            // string-lambda re-lex path. Created by CODE(str)
                            // and by asm.admiral's A.GO(); leaf type for GC.
+.const TYPE_MISSING = $2E  // internal: dict_get's "key absent" sentinel (the
+                           // MISSING static, statics.asm). Never a value: no
+                           // dispatch knows it, nothing stores it.
 
 // --- Token kinds (lexer output) ---------------------------------------------
 // Dense numbering 0..N-1 so dispatch tables can be array-indexed. **Stays

@@ -96,11 +96,11 @@ def test_dict_alloc_is_empty(h):
 # --- dict_get on empty dict returns NONE -----------------------------------
 
 
-def test_get_missing_returns_none(h):
+def test_get_missing_returns_missing(h):
+    # The MISSING sentinel, not NONE: a NONE-valued key must be a hit.
     d = h.alloc_dict()
-    none_addr = h.sym["NONE"]
     key = place_int(h, h.scratch, [0x42])
-    assert call_dict_get(h, d, key) == none_addr
+    assert call_dict_get(h, d, key) == h.sym["MISSING"]
 
 
 # --- single-entry insert + lookup -------------------------------------------
@@ -301,8 +301,7 @@ def test_del_removes_key(h):
 
     call_dict_del(h, d, k2)
     assert call_dict_len(h, d) == 2
-    none_addr = h.sym["NONE"]
-    assert call_dict_get(h, d, k2) == none_addr
+    assert call_dict_get(h, d, k2) == h.sym["MISSING"]
     assert call_dict_get(h, d, k1) == v1
     assert call_dict_get(h, d, k3) == v3
     assert dict_keys_in_order(h, d) == [k1, k3]

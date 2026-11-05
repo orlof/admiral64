@@ -106,9 +106,11 @@ TYPE_DICT = 0x26
 TYPE_FLOAT = 0x27
 TYPE_REF = 0x2A
 TYPE_SUB = 0x2B
+TYPE_MISSING = 0x2E
 
 ERR_TYPE = 0x05
 ERR_ARITY = 0x06
+ERR_NAME = 0x0B
 
 # Handle-table ceiling in the text config (src/defs.asm HEAP_HANDLE_START).
 # There is no fixed data floor: on hardware HEAP_BASE is the first page above

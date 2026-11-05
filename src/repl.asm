@@ -146,7 +146,7 @@ shell_run:
 !:
     rs_push(ROOT_SCOPE)
     rs_push_const(STR_SH_NAME)
-    jsr dict_get                     // RV = value or NONE
+    jsr dict_get                     // RV = value or MISSING
     jsr _sr_rv_is_none
     bne _sr_have
     ldx ts_cur
@@ -204,6 +204,7 @@ _sr_fallback:
 
 // Z = 1 iff RV is NONE. Clobbers A.
 _sr_rv_is_none:
+    jsr rv_missing_to_none           // absent and NONE both mean "no SH here"
     lda RV
     cmp #<NONE
     bne !+

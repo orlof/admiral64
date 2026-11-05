@@ -65,13 +65,13 @@ def test_shell_binds_underscore_via_globals(h):
 def test_last_result_dict_is_not_a_scope(h):
     # `_` (the last result) is not the scope parent link ("^" is): a dict
     # result must not make its keys readable as variables.
-    ERR_LEX = 0x04                     # also "name not found" (defs.asm)
+    ERR_NAME = 0x0B                    # name not found (defs.asm)
     payload = list('GLOBALS()["_"] = EXEC("<\\"QQ\\": 42>")\nQQ'.encode("ascii"))
     handle = place_str(h, h.scratch, payload)
     h.rs_push(handle)
     with pytest.raises(Exception):
         h.call("parser_eval", max_steps=2_000_000)
-    assert h.mpu.memory[ERROR_CODE_ZP] == ERR_LEX
+    assert h.mpu.memory[ERROR_CODE_ZP] == ERR_NAME
 
 
 def test_underscore_in_function_is_last_result(h):

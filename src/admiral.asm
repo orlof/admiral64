@@ -206,6 +206,9 @@ panic_div_zero:
 panic_oom:
     lda #ERR_OOM
     .byte $2C
+panic_name:
+    lda #ERR_NAME
+    .byte $2C
 panic_lex:
     lda #ERR_LEX
     .byte $2C

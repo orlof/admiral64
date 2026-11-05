@@ -491,7 +491,7 @@ def test_crashed_task_without_a_shell_does_not_open_one(hd):
     bound in its OWN scope or dies (-code on its channel), it never opens a
     shell on its parent's console."""
     run_through_panics(hd, 'T = SPAWN("FOO")\nYIELD()\nRECV(T)')
-    assert rv_int(hd) == -4                             # -ERR_LEX (name not found)
+    assert rv_int(hd) == -0x0B                          # -ERR_NAME (name not found)
     assert mem(hd, "t_state", 1) == 0 and con_buf(hd, 1) is None
     assert mem(hd, "CON_VIS") == 0
 
@@ -652,3 +652,34 @@ def test_wtest_counts_on_its_own_console_and_kill_ends_it(hx):
     assert rv_int(h) == -ERR_BREAK
     assert mem(h, "t_state", 1) == 0 and con_buf(h, 1) is None
     assert mem(h, "CON_ON") == 0
+
+
+# --- TASKS() -----------------------------------------------------------------
+
+def _tasks_list(h):
+    from test_list import read_list
+    return read_list(h, h.read_word(RV))
+
+
+def test_tasks_lists_none_per_free_slot_and_for_task_0(hd):
+    run(hd, 'TASKS()')
+    assert _tasks_list(hd) == [hd.sym["NONE"]] * 4
+
+
+def test_tasks_lists_the_result_channel_of_a_spawned_task(hd):
+    run(hd, 'T = SPAWN("RECV([])")\nYIELD()\nTASKS()')
+    chan = mem(hd, "t_res_lo", 1) | (mem(hd, "t_res_hi", 1) << 8)
+    none = hd.sym["NONE"]
+    assert _tasks_list(hd) == [none, chan, none, none]
+
+
+def test_tasks_drops_a_task_that_ended(hd):
+    # t_res goes stale on exit (task_exit clears t_state only): the slot reads NONE.
+    run(hd, 'T = SPAWN("1")\nYIELD()\nTASKS()')
+    assert mem(hd, "t_state", 1) == 0
+    assert _tasks_list(hd) == [hd.sym["NONE"]] * 4
+
+
+def test_kill_via_tasks_entry(hd):
+    run_through_panics(hd, 'T = SPAWN("RECV([])")\nYIELD()\nKILL(TASKS()[1])\nRECV(T)')
+    assert rv_int(hd) == -ERR_BREAK

@@ -141,9 +141,11 @@ _ev_ref:
     lda (W2),y
     sta W1+1
 
+_ev_proto_get:
     rs_push(W0)
     rs_push(W1)
-    jsr dict_get_proto               // consumes 2; RV = value or NONE
+    jsr dict_get_proto               // consumes 2; RV = value or MISSING
+    jsr rv_missing_to_none           // an absent attribute/key reads as NONE
     jmp postamble
 
 _ev_sub:
@@ -176,10 +178,7 @@ _ev_sub:
     jmp panic_type
 
 _ev_sub_dict:
-    rs_push(W0)
-    rs_push(W1)
-    jsr dict_get_proto
-    jmp postamble
+    jmp _ev_proto_get
 
 _ev_sub_arr:
     // Inline int index (W1) → signed 16-bit B5:B6; negative → add length.

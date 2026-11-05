@@ -2032,7 +2032,7 @@ def test_property_read_doesnt_set_me_for_later_call(h):
     handle = place_str(h, h.scratch, payload)
     h.rs_push(handle)
     h.call("parser_eval", expect_panic=True, max_steps=2_000_000)
-    assert h.mpu.memory[0x27] == 0x04  # ERR_LEX (name not found)
+    assert h.mpu.memory[0x27] == 0x0B  # ERR_NAME (name not found)
 
 
 def test_method_inside_method(h):
@@ -2120,7 +2120,7 @@ def test_lexical_scoping_not_dynamic(h):
     """Python lexical scoping: a callee does NOT see the caller's locals.
 
     `helper` references `y`, which is set as a local of `caller` but is not
-    a global. Python would raise NameError; we panic with ERR_LEX. Verifies
+    a global. Python would raise NameError; we panic with ERR_NAME. Verifies
     we use lexical scoping (parent = ROOT_SCOPE), not dynamic (parent =
     caller's scope)."""
     src = (
@@ -2132,7 +2132,7 @@ def test_lexical_scoping_not_dynamic(h):
     handle = place_str(h, h.scratch, payload)
     h.rs_push(handle)
     h.call("parser_eval", expect_panic=True, max_steps=2_000_000)
-    assert h.mpu.memory[0x27] == 0x04   # ERR_LEX
+    assert h.mpu.memory[0x27] == 0x0B   # ERR_NAME
 
 
 def test_return_yields_ctrl_handle(h):
@@ -4597,7 +4597,7 @@ def test_error_handler_recovers_to_shell_run(hd):
     hd.write_word(repl_rec_fsp, hd.read_word(0x02))
     hd.write_word(repl_rec_fp,  hd.read_word(0x06))
 
-    # `mem` is a builtin, but bare-name lookup raises ERR_LEX because the
+    # `mem` is a builtin, but bare-name lookup raises ERR_NAME because the
     # scope chain doesn't contain builtins. Drives the panic-and-recover
     # path the user hits when they type any unbound name.
     src = place_str(hd, hd.scratch, list(b"MEM"))
@@ -4770,3 +4770,72 @@ def test_input_supports_cursor_editing(h):
     h.call("parser_eval", max_steps=10_000_000)
     from test_str import read_str
     assert bytes(read_str(h, h.read_word(RV))) == b"ABC"
+
+
+# --- NONE is a value; MISSING is dict_get's miss sentinel --------------------
+
+def test_missing_overlaps_none_tail(h):
+    from conftest import TYPE_MISSING
+    missing = h.sym["MISSING"]
+    assert missing == h.sym["NONE"] + 4
+    assert h.mpu.memory[missing + 6] == TYPE_MISSING      # H_TYPE is a real byte
+    assert h.mpu.memory[missing + 7] == 0                 # H_FLAGS is a real byte
+
+
+def test_name_bound_to_none_reads_as_none(h):
+    assert _eval_bool(h, "X = NONE\nX IS NONE") is True
+
+
+def test_none_local_shadows_global(h):
+    # A NONE-valued local must stop the "^" walk: Python scoping, no leak.
+    assert _eval_bool(h, 'X = 1\nF = "X = NONE\\nRETURN X IS NONE"\nF()') is True
+
+
+def test_none_attribute_stops_prototype_walk(h):
+    src = 'P = <"A": 1>\nO = <"_": P, "A": NONE>\nO.A IS NONE'
+    assert _eval_bool(h, src) is True
+    src = 'P = <"A": 1>\nO = <"_": P, "A": NONE>\nO["A"] IS NONE'
+    assert _eval_bool(h, src) is True
+
+
+def test_absent_key_still_reads_as_none(h):
+    assert _eval_bool(h, 'D = <>\nD["B"] IS NONE') is True
+    assert _eval_bool(h, 'D = <>\nD.B IS NONE') is True
+
+
+def test_unbound_name_is_err_name(h):
+    from conftest import ERR_NAME
+    handle = place_str(h, h.scratch, list(b"NOSUCH"))
+    h.rs_push(handle)
+    h.call("parser_eval", expect_panic=True, max_steps=2_000_000)
+    assert h.mpu.memory[0x27] == ERR_NAME
+
+
+def test_del_unbound_name_is_err_name(h):
+    from conftest import ERR_NAME
+    handle = place_str(h, h.scratch, list(b"DEL NOSUCH"))
+    h.rs_push(handle)
+    h.call("parser_eval", expect_panic=True, max_steps=2_000_000)
+    assert h.mpu.memory[0x27] == ERR_NAME
+
+
+def test_del_unbinds_a_none_valued_name(h):
+    from conftest import ERR_NAME
+    handle = place_str(h, h.scratch, list(b"X = NONE\nDEL X\nX"))
+    h.rs_push(handle)
+    h.call("parser_eval", expect_panic=True, max_steps=2_000_000)
+    assert h.mpu.memory[0x27] == ERR_NAME
+
+
+def test_dict_get_none_maps_missing_for_the_plugin_abi(h):
+    # SYS_DICT_GET keeps its documented contract: NONE if absent.
+    d = h.alloc_dict()
+    key = place_str(h, h.scratch + 0x200, list(b"K"))
+    h.rs_push(d)
+    h.rs_push(key)
+    h.call("dict_get_none")
+    assert h.read_word(RV) == h.sym["NONE"]
+    h.rs_push(d)
+    h.rs_push(key)
+    h.call("dict_get")
+    assert h.read_word(RV) == h.sym["MISSING"]

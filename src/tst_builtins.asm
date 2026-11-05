@@ -2,7 +2,7 @@
 // Builtin-name table for try_builtin_lookup: entries sorted by name
 // length; each is .byte len, chars, <impl, >impl; terminated by 0.
 
-// 49 names, 343 bytes
+// 50 names, 351 bytes
 
 builtin_names:
     .byte 2, $49, $44, <builtin_id, >builtin_id
@@ -47,6 +47,7 @@ builtin_names:
     .byte 5, $52, $41, $4E, $47, $45, <builtin_range, >builtin_range
     .byte 5, $53, $4C, $45, $45, $50, <builtin_sleep, >builtin_sleep
     .byte 5, $53, $50, $41, $57, $4E, <builtin_spawn, >builtin_spawn
+    .byte 5, $54, $41, $53, $4B, $53, <builtin_tasks, >builtin_tasks
     .byte 5, $59, $49, $45, $4C, $44, <builtin_yield, >builtin_yield
     .byte 6, $42, $49, $54, $4D, $41, $50, <builtin_bitmap, >builtin_bitmap
     .byte 6, $43, $55, $52, $53, $4F, $52, <builtin_cursor, >builtin_cursor

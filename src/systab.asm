@@ -57,7 +57,7 @@ jmp sys_ljmp                        // 33 SYS_LJMP
 jmp sys_ljmp_ax                     // 34 SYS_LJMP_AX
 jmp sys_gate                        // 35 SYS_GATE
 jmp heap_realloc                    // 36 SYS_HEAP_REALLOC
-jmp dict_get                        // 37 SYS_DICT_GET
+jmp dict_get_none                   // 37 SYS_DICT_GET (NONE if absent)
 jmp dict_set                        // 38 SYS_DICT_SET
 jmp dict_alloc                      // 39 SYS_DICT_ALLOC
 jmp list_alloc                      // 40 SYS_LIST_ALLOC

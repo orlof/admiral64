@@ -189,8 +189,7 @@ def test_key_returns_none_without_focus(hd):
     from test_parser import _stub_getin_queue
     from test_str import place_str
     _stub_getin_queue(hd, bytes([ord("A"), 0, 0]))
-    # (PRINT KEY() straight: a NONE-valued name reads as unbound in a body.)
-    src = ('SPAWN("CURSOR(0,15)\\nPRINT KEY()")\n'
+    src = ('SPAWN("K = KEY()\\nCURSOR(0,15)\\nPRINT K")\n'
            'YIELD()\n'                              # the task polls, exits
            'A = GETC()\nCURSOR(0,16)\nPRINT A')
     handle = place_str(hd, hd.scratch, list(src.encode("ascii")))

@@ -44,6 +44,7 @@ There is no kernel prompt: at boot the kernel does the equivalent of `IMPORT "SH
 
  - `INPUT(prompt [, hist])` — the line editor, as any program uses it. The optional `hist` is a list of strings that UP/DOWN recall (newest last); without it the keys do nothing. The shell appends each line to the global `HIST` itself, so the history is a plain list you can print, clear or save, and it survives an error.
  - `EXEC(src)` — runs `src` in the global scope and returns the last value (`NONE` for statements). The shell prints a non-`NONE` result and binds it to `_`.
+ - `NONE` is a value like any other: `X = NONE` binds `X` (and shadows an outer `X` inside a function); `DEL X` unbinds it. Reading an unbound name is `?ERR 0B`. A missing dict key or attribute still reads as `NONE`.
  - After an error (`?ERR XX`) the kernel runs the shell again: task 0 takes `SH` from its global scope first (so `SH = LOAD("MYSH")` switches shells for the session), then from `SYS`. A spawned task is restarted only if it bound `SH` in its own scope. A shell that crashes before it reads a key is not retried; task 0 then prints `?SH`, waits for a key and reboots — which is also what happens when the disk in the drive has no `sh` (`BITMAP()` re-imports from whatever disk is in).
  - `EXIT()` in task 0 ends the running shell and starts it afresh, silently; globals are kept.
  - Don't use `SH` as a variable name in the global scope: the restart would try to call it.
@@ -63,6 +64,7 @@ Scopes are isolated, so values are passed explicitly — except for the system d
  - `SLEEP(N)` — blocks for `N` jiffies (1/60 s) without consuming time slices.
  - `YIELD()` — gives the rest of the current slice away.
  - `KILL(T)` — asks the task whose result channel is `T` to stop: it breaks (error 8, `BREAK`) at its next statement, even out of a `RECV`, a `SLEEP` or a key wait on a hidden console, and `RECV(T)` then returns `-8`. The task ends even if it runs a shell (see the `SH` restart above). A `T` of a task that already ended is ignored.
+ - `TASKS()` — a list with one entry per task slot: the result channel of each active spawned task, `NONE` for a free slot and for task 0 (which has no channel). `KILL(TASKS()[2])` ends task 2.
  - `EXIT(V)` — ends the running task at once, from any depth: `V` (default `NONE`) is sent to its result channel as if the body had returned it, and its console closes. In task 0, `EXIT()` ends the running shell and starts it afresh, silently. Unlike an error, `EXIT` in a spawned task never restarts `SH`.
 
 ```

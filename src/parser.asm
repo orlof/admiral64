@@ -372,7 +372,7 @@ _sd_have_name:
     cmp #0
     bne _sd_name_remove
     // Miss → name not bound in current scope.
-    jmp panic_lex
+    jmp panic_name
 _sd_name_remove:
     lda RV
     sta W2
@@ -1190,12 +1190,12 @@ import_rs:
     jsr rs_push_rv                  // RS: [SYS, name]
     rs_push(W0)
     jsr rs_push_rv                  // RS: [SYS, name, SYS, name]
-    jsr dict_get                    // consumes 2; RV = value or NONE
+    jsr dict_get                    // consumes 2; RV = value or MISSING
     lda RV
-    cmp #<NONE
+    cmp #<MISSING
     bne _ir_done
     lda RV+1
-    cmp #>NONE
+    cmp #>MISSING
     bne _ir_done                    // already imported
     rs_peek(W0)                     // W0 = name
     jsr load_w0                     // RV = the library (may GC; all rooted)
@@ -3350,13 +3350,13 @@ _ldot_dict_method:
     // consumes 2; we save name in W1 first so we can re-stage for the
     // method-table fallback (W1 is preserved across the V4' subcall).
     rs_peek(W1)
-    jsr dict_get_proto              // RV = value or NONE
+    jsr dict_get_proto              // RV = value or MISSING
 
     lda RV+1
-    cmp #>NONE
+    cmp #>MISSING
     bne _ldot_dict_user_hit
     lda RV
-    cmp #<NONE
+    cmp #<MISSING
     bne _ldot_dict_user_hit
 
     // Chain miss: fall back to the dict_methods built-in table. We hold W1=

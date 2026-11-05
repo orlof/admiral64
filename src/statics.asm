@@ -118,6 +118,14 @@ NONE:
     .byte 0
 NONE_OBJ:
     .word 0                  // O_LEN = 0
+    // MISSING — dict_get's "no such key" sentinel, distinct from NONE so a
+    // binding whose value is NONE is a hit. Compared by address only, never
+    // stored or dereferenced (no dispatch knows TYPE_MISSING: a leak panics
+    // with ERR_TYPE), so the handle overlaps NONE's tail and only its H_TYPE
+    // and H_FLAGS (gc_mark sets flags on every RS root in place) are real.
+    .byte TYPE_MISSING, 0
+
+.label MISSING = NONE + 4
 
 // FLOAT_ZERO — pre-allocated 0.0 for cheap "is x zero?" pivots and as a
 // default initialiser. Packed MS-Basic zero is 5 bytes of $00 (exp=0 means

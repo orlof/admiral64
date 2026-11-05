@@ -1136,3 +1136,38 @@ _bk_next:
     dex
     bpl _bk_loop
     jmp postamble_return_none
+
+// --- TASKS() → LIST — one entry per task slot: the result channel (what
+// SPAWN returned) of an active spawned task, NONE for a free slot and for
+// task 0 (it has no channel). KILL(TASKS()[N]) ends task N. t_res goes stale
+// when a task exits (task_exit clears t_state only), so t_state decides.
+builtin_tasks:
+    preamble_call(0, 0)
+    lda #MAX_TASKS
+    jsr list_alloc                   // RV = list of MAX_TASKS null slots
+    jsr deref_RV_to_W2               // W2 = payload (nothing allocates below)
+    ldx #0
+    ldy #0
+_bt_loop:
+    lda t_state,x
+    beq _bt_none
+    lda t_res_lo,x
+    ora t_res_hi,x
+    beq _bt_none                     // task 0
+    lda t_res_lo,x
+    sta (W2),y
+    iny
+    lda t_res_hi,x
+    bne _bt_store                    // always: handles live above HEAP_BASE
+_bt_none:
+    lda #<NONE
+    sta (W2),y
+    iny
+    lda #>NONE
+_bt_store:
+    sta (W2),y
+    iny
+    inx
+    cpx #MAX_TASKS
+    bne _bt_loop
+    jmp postamble                    // RV = the list

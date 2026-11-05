@@ -120,25 +120,25 @@ scope_get:
 _sg_loop:
     rs_push(W1)
     rs_push(W0)
-    jsr dict_get                     // RV = value or NONE; consumes 2
+    jsr dict_get                     // RV = value or MISSING; consumes 2
 
     lda RV
-    cmp #<NONE
-    bne _sg_done
+    cmp #<MISSING
+    bne _sg_done                     // hit (a NONE value included)
     lda RV+1
-    cmp #>NONE
+    cmp #>MISSING
     bne _sg_done
 
     // Miss — try parent via the "^" key (STR_PARENT).
     rs_push(W1)
     rs_push_const(STR_PARENT)
-    jsr dict_get                     // RV = parent dict or NONE
+    jsr dict_get                     // RV = parent dict or MISSING
 
     lda RV
-    cmp #<NONE
+    cmp #<MISSING
     bne _sg_have_parent
     lda RV+1
-    cmp #>NONE
+    cmp #>MISSING
     bne _sg_have_parent
 
     // End of the chain → the implicit last scope SYS, searched once (a flag,
@@ -154,7 +154,7 @@ _sg_sys:
     sta W1
     jmp _sg_loop
 _sg_miss:
-    jmp panic_lex
+    jmp panic_name
 
 _sg_have_parent:
     lda RV

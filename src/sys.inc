@@ -90,7 +90,7 @@
                                                   // bytes; A = 1 grown / 0 no room (no panic)
 // Heap/collection services. Contracts are the target routines' own
 // (dict.asm, list.asm, alloc.asm, stacks.asm).
-.const SYS_DICT_GET             = SYS_TAB + 3*37  // RS [dict, key] → RV (NONE if absent)
+.const SYS_DICT_GET             = SYS_TAB + 3*37  // RS [dict, key] → RV (NONE if absent; the kernel's own dict_get returns MISSING)
 .const SYS_DICT_SET             = SYS_TAB + 3*38  // GATE: RS [dict, key, value]
 .const SYS_DICT_ALLOC           = SYS_TAB + 3*39  // GATE: → RV = empty dict
 .const SYS_LIST_ALLOC           = SYS_TAB + 3*40  // GATE: A = N → RV = list of N nulls
