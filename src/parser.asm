@@ -48,6 +48,8 @@
 .const LBP_UNARY   = $30     // unary -, +, ~, not (NUD recursion floor)
 .const LBP_POWER   = $40     // ** (right-assoc)
 .const LBP_INDEX   = $50     // a[i] (binds even tighter than unary)
+.const LBP_DICT    = $80     // lbp_table flag: `<` `>` `<<` `>>` — no binding
+                             // power directly inside a dict literal (_lbp_cur)
 
 // -----------------------------------------------------------------------------
 // parser_eval — top-level entry: lex + parse + evaluate a TYPE_STR source.
@@ -170,10 +172,7 @@ _pex_done:
 // so a task's RETURN reaches its result channel). Clobbers A,Y,W0,W2.
 // -----------------------------------------------------------------------------
 ctrl_unwrap_rv:
-    lda RV
-    sta W0
-    lda RV+1
-    sta W0+1
+    jsr rv_to_w0
     ldy #H_TYPE
     lda (W0),y
     cmp #TYPE_CTRL
@@ -181,14 +180,7 @@ ctrl_unwrap_rv:
     clc
     rts
 !:
-    ldy #H_PTR
-    lda (W0),y
-    sta W2
-    iny
-    lda (W0),y
-    sta W2+1
-    ldy #O_LEN
-    lda (W2),y
+    jsr block_w0_to_w2           // W2 = block; A = O_LEN low, Y = 0
     cmp #2
     beq !+
     jmp panic_lex                   // stray break/continue
@@ -205,8 +197,8 @@ ctrl_unwrap_rv:
 // -----------------------------------------------------------------------------
 // parser_stmt — parse one statement. Pure trampoline: indexes the std_lo /
 // std_hi tables by the current token kind and tail-jumps via the rts trick
-// to the matching `stmt_*` routine. Mirrors the lexer's char dispatch
-// (`_lex_dispatch_char`) and Admiral's STD-table pattern (parser.dasm16:1).
+// to the matching `stmt_*` routine. Mirrors the lexer's handler dispatch
+// (`lexer_next`) and Admiral's STD-table pattern (parser.dasm16:1).
 //
 // **Not V4'-wrapped.** Each `stmt_*` handler is itself V4' and does its
 // own preamble/postamble; its rts returns directly to parser_stmt's caller.
@@ -232,6 +224,10 @@ parser_stmt:
     jsr task_switch
 !nopre:
     ldx LEX_TOKEN_KIND
+    cpx #TK_IF
+    bcs !+
+    ldx #TK_ELIF                   // below the keywords: an expression statement
+!:
     lda std_hi,x
     pha
     lda std_lo,x
@@ -243,11 +239,7 @@ parser_stmt:
 // -----------------------------------------------------------------------------
 stmt_expression:
     preamble_args(0, 0)
-    lda #0
-    sta B7
-    jsr expression
-    rs_push(RV)
-    jsr eval                        // force lazy NAME/REF/SUB/TUPLE → value
+    jsr expr_value_0  // force lazy NAME/REF/SUB/TUPLE → value
     jmp postamble
 
 // -----------------------------------------------------------------------------
@@ -299,11 +291,7 @@ stmt_return:
     cmp #TK_EOF
     beq _sret_no_value
 
-    lda #0
-    sta B7
-    jsr expression                  // RV = lazy return value
-    rs_push(RV)
-    jsr eval                        // force to a concrete value
+    jsr expr_value_0  // force to a concrete value
     jmp _sret_have_value
 
 _sret_no_value:
@@ -370,17 +358,9 @@ _sd_have_name:
     rs_peek(W0)                     // W0 = scope_dict
     jsr _dict_bin_search            // A = hit/miss; RV = index on hit
     cmp #0
-    bne _sd_name_remove
+    bne _sd_remove
     // Miss → name not bound in current scope.
     jmp panic_name
-_sd_name_remove:
-    lda RV
-    sta W2
-    lda RV+1
-    sta W2+1
-    fs_push(W2)
-    jsr array_del                   // consumes scope_dict + index
-    jmp _sd_done
 
 _sd_subscript:
     jsr scope_get                   // consumes name; RV = container
@@ -389,19 +369,13 @@ _sd_subscript:
     jsr lexer_advance               // consume `[`
 
     rs_push(RV)                     // RS: [container]
-    lda #LBP_COMMA
-    sta B7
-    jsr expression                  // RV = lazy index/key
-    rs_push(RV)
-    jsr eval                        // force index/key
+    jsr expr_value_comma  // force index/key
 
     lda #TK_RBRACK
     jsr lexer_advance               // consume `]`
 
     // Dispatch on container type.
-    rs_peek(W0)
-    ldy #H_TYPE
-    lda (W0),y
+    jsr rs_peek_w0_type
     cmp #TYPE_LIST
     beq _sd_list_del
     cmp #TYPE_DICT
@@ -409,29 +383,14 @@ _sd_subscript:
     jmp panic_type
 
 _sd_list_del:
-    // Inline int index (RV) → signed 16-bit B5:B6; negative → add O_LEN.
+    // W0 = container (peeked above), RV = index: an INT, counted from the
+    // end when negative, checked against the length (ERR_INDEX).
     lda RV
     sta W1
     lda RV+1
     sta W1+1
-    jsr int_index_w1_b5b6
-_sld_idx_check:
-    lda B6
-    bpl _sld_idx_pos
-    rs_peek(W0)                      // container
-    jsr deref_W0_to_W2               // A:X = container O_LEN word
-    clc
-    adc B5
-    sta B5
-    txa
-    adc B6
-    sta B6
-_sld_idx_pos:
-    lda B5
-    sta W2
-    lda B6
-    sta W2+1
-    fs_push(W2)
+    jsr array_index                  // B5:B6 = index
+    fs_push(B5)
     jsr array_del                   // consumes container + index
     jmp _sd_done
 
@@ -444,15 +403,11 @@ _sd_dict_del:
     sta W1+1                        // W1 = key
     jsr _dict_bin_search            // A = 1 hit / 0 miss; RV = index on hit
     cmp #0
-    bne _sd_dict_remove
-    // Miss → KeyError.
-    jmp panic_lex
-_sd_dict_remove:
-    lda RV
-    sta W2
-    lda RV+1
-    sta W2+1
-    fs_push(W2)
+    bne _sd_remove
+    jmp panic_index                 // no such key
+_sd_remove:
+    // RS top = the dict (a scope is one too), RV = the entry's index.
+    fs_push(RV)
     jsr array_del                   // consumes dict + index
     // fall through
 
@@ -553,58 +508,30 @@ _psu_done_no_dedent:
     jmp postamble
 
 // -----------------------------------------------------------------------------
-// skip_suite — advance the lexer past a block without evaluating it. Used
-// for the false branches of `if`/`elif`/`else`.
+// skip_suite — advance the lexer past a suite without evaluating it: the
+// untaken arms of `if`/`elif`/`else`, a loop's body when it ends.
 //
-// Counts INDENT/DEDENT to find the matching DEDENT. Starts at depth 0.
-// First INDENT increments to 1. When a DEDENT brings the count back to 0,
-// we've consumed the entire suite (including its closing DEDENT).
+// A block (the current token is its INDENT) is skipped as text by the lexer,
+// up to and including its closing DEDENT. An inline body is skipped token by
+// token up to (not including) the statement-ending NEWLINE / EOF — where a
+// normal parser_stmt run on it would leave the lexer.
+// Leaf: W0-W3 and B0-B7 are not touched. Clobbers A, X, Y.
 // -----------------------------------------------------------------------------
 skip_suite:
-    preamble_args(0, 0)
-    // Inline body: no INDENT yet → eat tokens up to (but not including) the
-    // statement-ending NEWLINE / EOF, leaving the lexer where it would be
-    // after a normal parser_stmt run on the inline body.
     lda LEX_TOKEN_KIND
     cmp #TK_INDENT
-    beq _ssu_block
-
-_ssu_inline_loop:
+    bne _ssu_inline
+    jmp lexer_skip_block
+_ssu_next:
+    jsr lexer_next
     lda LEX_TOKEN_KIND
+_ssu_inline:
     cmp #TK_NEWLINE
     beq _ssu_done
     cmp #TK_EOF
-    beq _ssu_done
-    jsr lexer_next
-    jmp _ssu_inline_loop
-
-_ssu_block:
-    lda #0
-    sta B0                          // B0 = nesting depth
-
-_ssu_loop:
-    lda LEX_TOKEN_KIND
-    cmp #TK_EOF
-    beq _ssu_done
-    cmp #TK_INDENT
-    beq _ssu_indent
-    cmp #TK_DEDENT
-    beq _ssu_dedent
-    jsr lexer_next
-    jmp _ssu_loop
-
-_ssu_indent:
-    inc B0
-    jsr lexer_next
-    jmp _ssu_loop
-
-_ssu_dedent:
-    dec B0
-    jsr lexer_next
-    lda B0
-    bne _ssu_loop
+    bne _ssu_next
 _ssu_done:
-    jmp postamble
+    rts
 
 // -----------------------------------------------------------------------------
 // stmt_if — `if cond: body [elif cond: body]* [else: body]`.
@@ -618,17 +545,20 @@ stmt_if:
                                     //  val_truthy clobbers B0/B1 as scratch
 
 _sif_main_clause:
-    // Just consumed `if` or `elif`. PARSE the condition always (the lexer
-    // must move past it), but EVALUATE it only while no branch has been
-    // taken yet (B6 == 0): a later arm's condition must neither run its
-    // side effects nor clobber RV — in particular a control sentinel
-    // (RETURN/BREAK/CONTINUE) from the taken body, which is parked on RS
-    // (B6 == 2) until the chain ends.
+    // Just consumed `if` or `elif`. Once a branch has been taken (B6 != 0)
+    // a later arm's condition is only SKIPPED: `expression` evaluates as it
+    // parses (calls, operators), so running it would execute side effects
+    // and raise errors of an arm that is not selected. The skip paths
+    // (skip_expression, skip_suite) leave RV alone, so the taken body's
+    // result — possibly a control sentinel — survives to the end of the chain.
     lda #0
     sta B7
-    jsr expression                  // RV = lazy condition
     lda B6
-    bne _sif_cond_parsed            // branch taken → parse-only
+    beq !+
+    jsr skip_expression
+    jmp _sif_cond_parsed
+!:
+    jsr expression                  // RV = lazy condition
     rs_push(RV)
     jsr eval                        // RV = condition value
 _sif_cond_parsed:
@@ -648,31 +578,14 @@ _sif_no_nl1:
     bne _sif_skip
 
     // Test truthy(cond).
-    lda RV
-    sta W0
-    lda RV+1
-    sta W0+1
+    jsr rv_to_w0
     jsr val_truthy
     beq _sif_skip
 
     // Truthy: run the suite, mark branch taken.
     jsr parser_suite
-    lda #1
-    sta B6
-    // If the body ended in a control sentinel, park it on RS: the remaining
-    // arms are still parsed (lexer discipline) and parsing must not lose it.
-    lda RV
-    sta W0
-    lda RV+1
-    sta W0+1
-    ldy #H_TYPE
-    lda (W0),y
-    cmp #TYPE_CTRL
-    bne _sif_check_more
-    rs_push(RV)
-    lda #2
-    sta B6
-    jmp _sif_check_more
+    inc B6
+    bne _sif_check_more             // always
 
 _sif_skip:
     jsr skip_suite
@@ -710,21 +623,10 @@ _sif_skip_else:
     jsr skip_suite
 
 _sif_done:
-    // Un-park a control sentinel that later arms' parses would otherwise
-    // have clobbered (B6 == 2 → it sits on RS).
-    lda B6
-    cmp #2
-    bne _sif_no_parked
-    rs_pop(RV)
-    jmp postamble
-_sif_no_parked:
     // Propagate body's RV if it's a control sentinel (break/continue need
     // to bubble up through if-statements). Otherwise return NONE — `if` is
     // a statement, not an expression.
-    lda RV
-    sta W0
-    lda RV+1
-    sta W0+1
+    jsr rv_to_w0
     ldy #H_TYPE
     lda (W0),y
     cmp #TYPE_CTRL
@@ -745,15 +647,11 @@ stmt_while:
     preamble_args(0, 0)
     jsr lexer_next                  // consume `while`
 
+    jsr lexer_save                  // the cond position: a snapshot on FS,
+                                    // kept until the loop ends
 _swh_loop:
-    jsr lexer_save                  // save cond position on FS (28 bytes)
-
     // Eval cond.
-    lda #0
-    sta B7
-    jsr expression                  // RV = lazy cond
-    rs_push(RV)
-    jsr eval                        // RV = cond value
+    jsr expr_value_0  // RV = cond value
 
     lda #TK_COLON
     jsr lexer_advance               // consume `:`
@@ -764,10 +662,7 @@ _swh_loop:
 _swh_no_nl:
 
     // Test truthy.
-    lda RV
-    sta W0
-    lda RV+1
-    sta W0+1
+    jsr rv_to_w0
     jsr val_truthy
     beq _swh_exit
 
@@ -775,10 +670,7 @@ _swh_no_nl:
     jsr parser_suite                // RV = result or CTRL sentinel
 
     // Check for break / continue.
-    lda RV
-    sta W0
-    lda RV+1
-    sta W0+1
+    jsr rv_to_w0
     ldy #H_TYPE
     lda (W0),y
     cmp #TYPE_CTRL
@@ -804,9 +696,8 @@ _swh_check_continue:
     bne _swh_propagate
     lda RV+1
     cmp #>CTRL_CONTINUE
-    bne _swh_propagate
+    beq _swh_iterate
     // CTRL_CONTINUE: rewind to cond, re-iterate.
-    jmp _swh_iterate
 
 _swh_propagate:
     // RETURN (or any other unrecognised CTRL): drop the lexer save and exit
@@ -816,7 +707,7 @@ _swh_propagate:
 
 _swh_iterate:
     // Normal completion: rewind to cond, re-iterate.
-    jsr lexer_restore
+    jsr lexer_reload
     jmp _swh_loop
 
 _swh_exit:
@@ -854,11 +745,7 @@ _sfor_target_ready:
     jsr lexer_advance               // consume `in`
 
     // Container expression.
-    lda #0
-    sta B7
-    jsr expression                  // RV = lazy container
-    rs_push(RV)
-    jsr eval                        // RV = forced container value
+    jsr expr_value_0  // RV = forced container value
     rs_push(RV)                     // RS top = container
 
     // Detect container kind for the loop body. B4 selects iter mode:
@@ -876,9 +763,16 @@ _sfor_target_ready:
     jmp _sfor_kind_done
 _sfor_check_str:
     cmp #TYPE_STR
-    bne _sfor_kind_done
+    bne !+
     lda #2
     sta B4
+    bne _sfor_kind_done             // always
+!:
+    cmp #TYPE_LIST
+    beq _sfor_kind_done
+    cmp #TYPE_TUPLE
+    beq _sfor_kind_done
+    jmp panic_type                  // nothing else can be iterated
 _sfor_kind_done:
 
     lda #TK_COLON
@@ -904,19 +798,10 @@ _sfor_loop:
     // directly from the container (array_len would only return the low byte
     // and stop us at iteration 244 for range(500)).
     rs_peek_at(W0, 0)               // W0 = container handle
-    ldy #H_PTR
-    lda (W0),y
-    sta W2
-    iny
-    lda (W0),y
-    sta W2+1                        // W2 = payload ptr
-    ldy #O_LEN+1
-    lda (W2),y                      // A = O_LEN hi
-    cmp B7
+    jsr deref_W0_to_W2              // A:X = O_LEN
+    cpx B7
     bcc !exit+                      // hi(len) < hi(idx) → exit
     bne _sfor_in_bounds             // hi(len) > hi(idx) → continue
-    ldy #O_LEN
-    lda (W2),y                      // A = O_LEN lo
     cmp B5
     bcc !exit+                      // lo(len) < lo(idx) → exit
     bne _sfor_in_bounds             // lo(len) > lo(idx) → continue
@@ -964,9 +849,7 @@ _sfor_str_iter:
     sta ALLOC_SIZE
     lda #0
     sta ALLOC_SIZE+1
-    lda #TYPE_STR
-    sta ALLOC_TYPE
-    jsr alloc                       // RV = new 1-byte TYPE_STR; O_LEN = 1.
+    jsr alloc_str                       // RV = new 1-byte TYPE_STR; O_LEN = 1.
 
     ldy #H_PTR
     lda (RV),y
@@ -983,14 +866,12 @@ _sfor_bind:
     // assign(target, RV) — handles single-name (TYPE_NAME → scope_set) and
     // tuple-LHS (TYPE_TUPLE → recursive arity-checked unpack) uniformly.
     // Target is at RS slot 1 (container is at slot 0).
-    rs_peek_at(W0, 1)               // W0 = target (TYPE_NAME or TYPE_TUPLE)
-    rs_push(W0)
+    jsr rs_over  // W0 = target (TYPE_NAME or TYPE_TUPLE)
     rs_push(RV)
     jsr assign                      // consumes 2
 
-    // Restore lexer to body position, re-save for next iter.
-    jsr lexer_restore
-    jsr lexer_save
+    // Back to the body position; the snapshot stays for the next iteration.
+    jsr lexer_reload
 
     // Run body.
     lda #1
@@ -998,10 +879,7 @@ _sfor_bind:
     jsr parser_suite                // RV = result or CTRL sentinel
 
     // Check for break/continue.
-    lda RV
-    sta W0
-    lda RV+1
-    sta W0+1
+    jsr rv_to_w0
     ldy #H_TYPE
     lda (W0),y
     cmp #TYPE_CTRL
@@ -1015,9 +893,8 @@ _sfor_bind:
     bne _sfor_check_continue
     lda RV+1
     cmp #>CTRL_BREAK
-    bne _sfor_check_continue
+    beq _sfor_done
     // CTRL_BREAK: exit loop normally.
-    jmp _sfor_done
 
 _sfor_check_continue:
     lda RV
@@ -1025,9 +902,8 @@ _sfor_check_continue:
     bne _sfor_propagate
     lda RV+1
     cmp #>CTRL_CONTINUE
-    bne _sfor_propagate
+    beq _sfor_step
     // CTRL_CONTINUE: step to next iter.
-    jmp _sfor_step
 
 _sfor_propagate:
     // RETURN (or any other unrecognised CTRL): drop the lexer save and exit
@@ -1092,10 +968,7 @@ _pft_build_tuple:
     ldx #TYPE_TUPLE
     jsr _array_alloc_init           // RV = tuple, payload zeroed
     rs_push(RV)                     // root for the fill loop
-    lda RV
-    sta W0
-    lda RV+1
-    sta W0+1
+    jsr rv_to_w0
 
     lda #0
     sta B1
@@ -1130,7 +1003,7 @@ parse_for_atom:
     beq _pfa_name
     cmp #TK_LPAREN
     beq _pfa_paren
-    jmp _lh_recover
+    jmp panic_lex
 
 _pfa_name:
     jsr lexer_get_token_as_string   // RV = TYPE_STR (mutate to TYPE_NAME below)
@@ -1167,11 +1040,7 @@ stmt_cls:
 stmt_import:
     preamble_args(0, 0)
     jsr lexer_next                  // consume `import`
-    lda #0
-    sta B7
-    jsr expression                  // RV = lazy name
-    rs_push(RV)
-    jsr eval                        // RV = name
+    jsr expr_value_0  // RV = name
     jsr rs_push_rv                  // RS: [name]
     jsr import_rs
     jmp postamble_return_none
@@ -1229,11 +1098,7 @@ _sp_loop:
     beq _sp_done
 
     // Parse + print one argument.
-    lda #LBP_COMMA
-    sta B7
-    jsr expression                  // RV = lazy value
-    rs_push(RV)
-    jsr eval                        // RV = forced value
+    jsr expr_value_comma  // RV = forced value
     rs_push(RV)
     jsr print_value                 // consumes 1 arg
 
@@ -1266,6 +1131,44 @@ _sp_no_nl:
 //   out:  RV = value handle of the parsed expression.
 // V4' wrapper. Recursive (via LED).
 // -----------------------------------------------------------------------------
+// expr_value — parse one expression and force it to a value.
+//   in:  A = rbp (expr_value); the two fixed entries use LBP_COMMA / 0.
+//   out: RV = the value (a lazy NAME / REF / SUB is evaluated).
+// Sets B7 — the caller's frame cell that `expression` takes its rbp from —
+// so, like an inline `sta B7 / jsr expression`, it belongs in a V4' body.
+expr_value_comma:
+    lda #LBP_COMMA
+    .byte $2C
+expr_value_0:
+    lda #0
+expr_value:
+    sta B7
+    jsr expression               // RV = lazy result
+    jsr rs_push_rv
+    jmp eval                     // consumes it; RV = value
+
+// _lbp_cur — left binding power of the current token.
+//   out: X = LEX_TOKEN_KIND, A = lbp (flags are NOT set from A).
+//   clobbers: Y.
+// `<` `>` `<<` `>>` are marked LBP_DICT in lbp_table: directly inside a dict
+// literal (bracket depth lex_pdepth == the literal's own, lex_dict_lvl - 1)
+// they bind nothing, so `>` ends a value instead of comparing. Anywhere
+// deeper — `(1<2)`, `F(A>B)`, `[X>>1]`, a function body — they are the usual
+// operators. Both bytes are lexer state: saved by lexer_save, reset by
+// lexer_init, so neither a call nor an error can leave them stale.
+_lbp_cur:
+    ldx LEX_TOKEN_KIND
+    lda lbp_table,x
+    bpl !+
+    and #$FF - LBP_DICT
+    ldy lex_dict_lvl
+    dey
+    cpy lex_pdepth
+    bne !+
+    lda #LBP_TERM
+!:
+    rts
+
 expression:
     preamble_args(0, 0)
 
@@ -1282,8 +1185,7 @@ _expr_nud_jsr:
 
 _expr_loop:
     // --- LED loop: while lbp[current] > rbp, dispatch LED. ---
-    ldx LEX_TOKEN_KIND
-    lda lbp_table,x
+    jsr _lbp_cur                  // X = token kind, A = its lbp
     cmp B7
     bcc _expr_done                // lbp < rbp → done
     beq _expr_done                // lbp == rbp → done (left-assoc; LED uses rbp=lbp)
@@ -1311,7 +1213,7 @@ _expr_done:
 //
 // Algorithm: state machine with paren/bracket/curly depth tracking.
 //   - NUD phase: consume any prefix unaries (+ - not ~), then consume the
-//     base value (atom, or open-group → balanced skip).
+//     base value (atom, open-group → balanced skip, or `<` → dict literal).
 //   - LED phase: while lbp[current] > rbp at depth 0, consume the LED
 //     trigger and re-enter NUD phase. `(` and `[` as LEDs (call / subscript)
 //     descend into balanced-skip; `.` consumes the following NAME.
@@ -1351,6 +1253,8 @@ _skipe_eat_prefix:
 
     // ----- NUD phase: base value -----
 _skipe_atom:
+    cpx #TK_LT
+    beq _skipe_dict                   // `<` where a value starts: dict literal
     cpx #TK_LPAREN
     beq _skipe_open
     cpx #TK_LBRACK
@@ -1399,8 +1303,7 @@ _skipe_inside_close:
 
     // ----- LED phase: terminator check + dispatch -----
 _skipe_after:
-    ldx LEX_TOKEN_KIND
-    lda lbp_table,x
+    jsr _lbp_cur                  // X = token kind, A = its lbp
     cmp B6
     bcc _skipe_done
     beq _skipe_done
@@ -1424,6 +1327,43 @@ _skipe_dot:
 
 _skipe_done:
     jmp postamble
+
+    // ----- dict literal: `<` [key `:` value {`,` key `:` value}] `>` -----
+    // Mirrors nud_dict_lt: keys and values are skipped as expressions (rbp
+    // LBP_COMMA) with the literal's level set, so its own `>` ends a value
+    // while a comparison inside brackets does not.
+_skipe_dict:
+    lda lex_dict_lvl
+    sta B4                            // outer literal's level
+    ldx lex_pdepth
+    inx
+    stx lex_dict_lvl
+    jsr lexer_next                    // consume `<`
+_skipe_dict_loop:
+    jsr _skip_layout
+    jsr _dict_split_rshift
+    lda LEX_TOKEN_KIND
+    cmp #TK_EOF
+    beq _skipe_dict_end               // malformed — bail
+    cmp #TK_GT
+    beq _skipe_dict_close
+    cmp #TK_COLON
+    beq _skipe_dict_sep
+    cmp #TK_COMMA
+    beq _skipe_dict_sep
+    lda #LBP_COMMA
+    sta B7
+    jsr skip_expression               // a key or a value (eats >= 1 token)
+    jmp _skipe_dict_loop
+_skipe_dict_sep:
+    jsr lexer_next
+    jmp _skipe_dict_loop
+_skipe_dict_close:
+    jsr lexer_next                    // consume `>`
+_skipe_dict_end:
+    lda B4
+    sta lex_dict_lvl
+    jmp _skipe_after
 
 // -----------------------------------------------------------------------------
 // _skip_layout — consume any TK_NEWLINE / TK_INDENT / TK_DEDENT tokens at the
@@ -1463,8 +1403,7 @@ _skl_eat:
 // expected to survive across.
 // -----------------------------------------------------------------------------
 cast_common_number_type:
-    rs_peek_at(W0, 1)            // a
-    rs_peek_at(W1, 0)            // b
+    jsr rs_peek2_w0_w1            // a
 
     // Validate `a`. INT/BOOL → int-side. FLOAT → float-side. Else panic.
     ldy #H_TYPE
@@ -1485,16 +1424,14 @@ _ccnt_a_int:
     cmp #TYPE_BOOL
     beq _ccnt_done
     cmp #TYPE_FLOAT
-    beq _ccnt_promote_a
-    jmp _ccnt_type_error
+    bne _ccnt_type_error
 
 _ccnt_promote_a:
     // a int-ish, b FLOAT → promote a.
     rs_pop(W1)                    // pop b → W1; RS: [a]
     jsr int_to_float              // consumes top (a); RV = a_float; RS: []
     rs_push(RV)                   // RS: [a_float]
-    rs_push(W1)                   // RS: [a_float, b]
-    rts
+    jmp rs_push_w1                // RS: [a_float, b]
 
 _ccnt_a_float:
     // a is FLOAT. Validate b.
@@ -1504,8 +1441,7 @@ _ccnt_a_float:
     cmp #TYPE_INT
     beq _ccnt_promote_b
     cmp #TYPE_BOOL
-    beq _ccnt_promote_b
-    jmp _ccnt_type_error
+    bne _ccnt_type_error
 
 _ccnt_promote_b:
     // a FLOAT, b int-ish → promote b. b is on top; int_to_float consumes it.
@@ -1526,8 +1462,7 @@ _ccnt_type_error:
 // int↔float coercion when both sides are actually numeric.
 // -----------------------------------------------------------------------------
 cast_common_number_type_optional:
-    rs_peek_at(W0, 1)
-    rs_peek_at(W1, 0)
+    jsr rs_peek2_w0_w1
     ldy #H_TYPE
     lda (W0),y
     cmp #TYPE_INT
@@ -1570,16 +1505,14 @@ infix_eval:
     jsr eval                          // consumes RS top (lazy LHS), RV = value
     rs_push(RV)                       // RS: [..., LHS_v]
 
-    ldx LEX_TOKEN_KIND
-    lda lbp_table,x
+    jsr _lbp_cur                  // X = token kind, A = its lbp
     sta B7                            // rbp for left-associative recursion
     jsr lexer_next                    // consume the operator token
     jsr expression                    // RV = RHS lazy handle (W/B preserved by V4')
 
     rs_push(RV)
     jsr eval                          // RV = RHS value
-    rs_push(RV)                       // RS: [..., LHS_v, RHS_v]
-    rts
+    jmp rs_push_rv                    // RS: [..., LHS_v, RHS_v]
 
 // -----------------------------------------------------------------------------
 // infixr_eval — right-associative variant. Parses the RHS at LBP - 1.
@@ -1589,8 +1522,7 @@ infixr_eval:
     jsr eval
     rs_push(RV)
 
-    ldx LEX_TOKEN_KIND
-    lda lbp_table,x
+    jsr _lbp_cur                  // X = token kind, A = its lbp
     sec
     sbc #1
     sta B7
@@ -1599,8 +1531,7 @@ infixr_eval:
 
     rs_push(RV)
     jsr eval
-    rs_push(RV)
-    rts
+    jmp rs_push_rv
 
 // -----------------------------------------------------------------------------
 // led_binop / led_cmp macros — the per-operator LED collapses to one line
@@ -1628,9 +1559,7 @@ infixr_eval:
     preamble_args(1, 0)
     jsr infix_eval
     jsr cast_common_number_type
-    rs_peek(W0)
-    ldy #H_TYPE
-    lda (W0),y
+    jsr rs_peek_w0_type
     cmp #TYPE_FLOAT
     beq !float+
     jsr int_op
@@ -1645,9 +1574,7 @@ infixr_eval:
     preamble_args(1, 0)
     jsr infixr_eval
     jsr cast_common_number_type
-    rs_peek(W0)
-    ldy #H_TYPE
-    lda (W0),y
+    jsr rs_peek_w0_type
     cmp #TYPE_FLOAT
     beq !float+
     jsr int_op
@@ -1738,9 +1665,7 @@ led_plus:
     ldy #H_TYPE
     lda (W0),y
     sta B0                            // B0 = LHS type tag
-    rs_peek(W0)
-    ldy #H_TYPE                       // rs_peek clobbered Y — restore.
-    lda (W0),y
+    jsr rs_peek_w0_type
     sta B1                            // B1 = RHS type tag
 
     // STR involved on either side?
@@ -1760,9 +1685,7 @@ led_plus:
 
     // Numeric.
     jsr cast_common_number_type
-    rs_peek(W0)
-    ldy #H_TYPE
-    lda (W0),y
+    jsr rs_peek_w0_type
     cmp #TYPE_FLOAT
     beq _lp_float
     jsr int_add
@@ -1782,7 +1705,7 @@ _lp_lhs_str:
 _lp_rhs_str_only:
     // RHS is STR but LHS isn't (we'd have taken _lp_lhs_str otherwise).
     jsr _lp_coerce_lhs
-    jmp _lp_merge
+    // falls through into _lp_merge
 
 _lp_merge:
     jsr array_merge
@@ -1802,16 +1725,14 @@ _lp_coerce_rhs:
     rs_peek(W0)                       // W0 = RHS
     jsr _str_w0                       // RV = str(RHS); RS unchanged net
     rs_pop(W1)                        // discard old RHS handle
-    rs_push(RV)                       // push coerced; RS: [LHS, str(RHS)]
-    rts
+    jmp rs_push_rv                    // push coerced; RS: [LHS, str(RHS)]
 _lp_coerce_lhs:
     rs_peek_at(W0, 1)                 // W0 = LHS
     jsr _str_w0                       // RV = str(LHS); RS unchanged net
     rs_pop(W1)                        // RHS off the top, hold in W1
     rs_pop(W0)                        // discard old LHS
     rs_push(RV)                       // push coerced LHS
-    rs_push(W1)                       // restore RHS on top
-    rts
+    jmp rs_push_w1                    // restore RHS on top
 
 led_minus:
     led_arith(int_sub, float_sub)
@@ -1823,8 +1744,7 @@ led_minus:
 led_star:
     preamble_args(1, 0)
     jsr infix_eval                    // RS: [LHS, RHS]
-    rs_peek_at(W0, 1)
-    rs_peek_at(W1, 0)
+    jsr rs_peek2_w0_w1
     ldy #H_TYPE
     lda (W0),y
     sta B0                            // B0 = LHS type
@@ -1858,9 +1778,7 @@ _ls_numeric:
 
     // Numeric path.
     jsr cast_common_number_type
-    rs_peek(W0)
-    ldy #H_TYPE
-    lda (W0),y
+    jsr rs_peek_w0_type
     cmp #TYPE_FLOAT
     beq _ls_float
     jsr int_mul
@@ -1905,16 +1823,11 @@ nud_minus:
     preamble_args(0, 0)
     jsr lexer_next
     lda #LBP_UNARY
-    sta B7
-    jsr expression
-    rs_push(RV)
-    jsr eval                      // force lazy operand
+    jsr expr_value  // force lazy operand
     rs_push(RV)
     // Dispatch on operand type. INT/BOOL → int_negate; FLOAT → float_neg;
     // anything else panics ERR_TYPE.
-    rs_peek(W0)
-    ldy #H_TYPE
-    lda (W0),y
+    jsr rs_peek_w0_type
     cmp #TYPE_FLOAT
     beq _nm_float
     cmp #TYPE_INT
@@ -1933,10 +1846,7 @@ nud_plus:
     preamble_args(0, 0)
     jsr lexer_next
     lda #LBP_UNARY
-    sta B7
-    jsr expression
-    rs_push(RV)
-    jsr eval                      // force lazy operand → value
+    jsr expr_value  // force lazy operand → value
     jmp postamble
 
 // -----------------------------------------------------------------------------
@@ -2010,8 +1920,7 @@ _nlp_tloop:
     sta B7
     jsr expression                // RV = next element (lazy ok — see _nlp_first)
     jsr _skip_layout              // newlines OK before `,` / `)`
-    rs_peek(W0)
-    rs_push(W0)                   // RS: [list, list]
+    jsr rs_dup  // RS: [list, list]
     rs_push(RV)                   // RS: [list, list, element]
     jsr list_append               // → RS: [list]
     jmp _nlp_tloop
@@ -2039,21 +1948,20 @@ _nlp_tclose:
 // led position `<` is the less-than comparison.
 //
 // To prevent `>` from being parsed as comparison while we're reading dict
-// keys/values, we PATCH the lbp-table entries for TK_LT and TK_GT to
-// LBP_TERM (=0) on entry, restore on exit. The original lbps are pushed on
-// the HW stack so nested literals stack correctly — each level saves the
-// value it overwrites and restores it when done. Comparisons inside a value
-// (`<a: 1<2>`) need parens: `<a: (1<2)>`.
+// keys/values, `expression` gives `<` `>` `<<` `>>` no binding power while
+// the bracket depth is the literal's own (_lbp_cur). A comparison or shift
+// inside a value therefore needs brackets of some kind: `<a: (1<2)>`,
+// `<a: f(1<2)>`, `<a: [x>>1]>`.
 //
 // Nested dicts: the lexer would otherwise greedily coalesce `>>` into
 // TK_RSHIFT and `<<` into TK_LSHIFT. At each point in nud_dict_lt where we
-// expect a `<` or `>`, we call _dict_split_lshift / _dict_split_rshift to
-// split a paired token in place: replace TK_LSHIFT with TK_LT (or TK_RSHIFT
-// with TK_GT) and back LEX_PTR up by 1 so the leftover char re-lexes on the
-// next advance.
+// expect a `>`, we call _dict_split_rshift to split the paired token in
+// place: replace TK_RSHIFT with TK_GT and back LEX_PTR up by 1 so the
+// leftover char re-lexes on the next advance.
 // -----------------------------------------------------------------------------
 // _dict_split_rshift — if current token is TK_RSHIFT (`>>`), shrink it to a
-// single TK_GT. LEX_PTR is reset to point at the second `>` so the next
+// single TK_GT. (`>=` is left alone: `<k: a>=b>` is a comparison, so a
+// literal directly followed by `==` needs a space: `<1:2> == d`.) LEX_PTR is reset to point at the second `>` so the next
 // lexer_next picks it up. Preserves all registers; never panics.
 _dict_split_rshift:
     lda LEX_TOKEN_KIND
@@ -2073,47 +1981,17 @@ _dict_split_rshift:
 !done:
     rts
 
-// _dict_split_lshift — same idea, TK_LSHIFT → TK_LT.
-_dict_split_lshift:
-    lda LEX_TOKEN_KIND
-    cmp #TK_LSHIFT
-    bne !done+
-    lda #TK_LT
-    sta LEX_TOKEN_KIND
-    clc
-    lda LEX_TOKEN_START
-    adc #1
-    sta LEX_TOKEN_END
-    sta LEX_PTR
-    lda LEX_TOKEN_START+1
-    adc #0
-    sta LEX_TOKEN_END+1
-    sta LEX_PTR+1
-!done:
-    rts
-
 nud_dict_lt:
     preamble_args(0, 0)
 
-    // Save current lbp[TK_LT] / lbp[TK_GT] / lbp[TK_LSHIFT] / lbp[TK_RSHIFT]
-    // on the HW stack so nested dict literals stack correctly. Patch all to
-    // 0 so `<` / `>` don't bind as comparisons and `<<` / `>>` don't bind as
-    // shift operators while reading dict keys/values. (Shift binding would
-    // cause the expression parser to consume a closing `>>` as a shift
-    // before nud_dict_lt's split logic gets a chance.)
-    lda lbp_table + TK_LT
+    // From here on `<` `>` `<<` `>>` at this bracket depth are ours (see
+    // _lbp_cur). The outer literal's level waits on the HW stack. The current
+    // token is the opening `<`, so lex_pdepth is exact (no bracket lookahead).
+    lda lex_dict_lvl
     pha
-    lda lbp_table + TK_GT
-    pha
-    lda lbp_table + TK_LSHIFT
-    pha
-    lda lbp_table + TK_RSHIFT
-    pha
-    lda #LBP_TERM
-    sta lbp_table + TK_LT
-    sta lbp_table + TK_GT
-    sta lbp_table + TK_LSHIFT
-    sta lbp_table + TK_RSHIFT
+    ldx lex_pdepth
+    inx
+    stx lex_dict_lvl
 
     jsr lexer_next                // consume '<'
     jsr _skip_layout              // newlines OK after open
@@ -2131,15 +2009,10 @@ nud_dict_lt:
 _ndc_loop:
     // Push a dict copy so dict_set's 3-arg consume leaves the persistent
     // reference (RS slot 1) intact for the next iteration.
-    rs_peek(W0)
-    rs_push(W0)                   // RS: [dict, dict_copy]
+    jsr rs_dup  // RS: [dict, dict_copy]
 
     // Parse key — rbp=LBP_COMMA so `,` doesn't bind here.
-    lda #LBP_COMMA
-    sta B7
-    jsr expression                // RV = lazy key
-    rs_push(RV)
-    jsr eval                      // force key to value
+    jsr expr_value_comma  // force key to value
     jsr _skip_layout              // newlines OK before `:`
     rs_push(RV)                   // RS: [dict, dict_copy, key]
 
@@ -2148,11 +2021,7 @@ _ndc_loop:
     jsr _skip_layout              // newlines OK after `:`
 
     // Parse value.
-    lda #LBP_COMMA
-    sta B7
-    jsr expression                // RV = lazy value
-    rs_push(RV)
-    jsr eval                      // force value
+    jsr expr_value_comma  // force value
     jsr _skip_layout              // newlines OK before `,` / `>`
     rs_push(RV)                   // RS: [dict, dict_copy, key, value]
 
@@ -2168,8 +2037,7 @@ _ndc_loop:
     // Trailing comma `<a: 1,>` is allowed.
     lda LEX_TOKEN_KIND
     cmp #TK_GT
-    beq _ndc_close
-    jmp _ndc_loop
+    bne _ndc_loop
 
 _ndc_close:
     lda #TK_GT
@@ -2177,16 +2045,8 @@ _ndc_close:
     rs_pop(RV)
 
 _ndc_restore_and_return:
-    // Restore lbps in reverse-push order. Postamble's HW-stack work is
-    // balanced, so leaving the body with four extra HW-stack pops is correct.
     pla
-    sta lbp_table + TK_RSHIFT
-    pla
-    sta lbp_table + TK_LSHIFT
-    pla
-    sta lbp_table + TK_GT
-    pla
-    sta lbp_table + TK_LT
+    sta lex_dict_lvl
     jmp postamble
 
 // -----------------------------------------------------------------------------
@@ -2282,10 +2142,7 @@ nud_tilde:
     preamble_args(0, 0)
     jsr lexer_next                // consume '~'
     lda #LBP_UNARY
-    sta B7
-    jsr expression                // RV = lazy operand
-    rs_push(RV)
-    jsr eval                      // RV = forced operand
+    jsr expr_value  // RV = forced operand
     rs_push(RV)
     jsr int_bitwise_not           // RV = ~x
     jmp postamble
@@ -2299,14 +2156,8 @@ nud_not:
     preamble_args(0, 0)
     jsr lexer_next                // consume `not`
     lda #LBP_AND
-    sta B7
-    jsr expression                // RV = lazy operand
-    rs_push(RV)
-    jsr eval                      // RV = forced value
-    lda RV
-    sta W0
-    lda RV+1
-    sta W0+1
+    jsr expr_value  // RV = forced value
+    jsr rv_to_w0
     jsr val_truthy                // A = 1 / 0
     bne _nn_to_false
     // operand was falsy → result True
@@ -2338,10 +2189,7 @@ led_and:
 
     // LHS truthy → eval RHS, return RHS.
     lda #LBP_AND
-    sta B7
-    jsr expression
-    rs_push(RV)
-    jsr eval                          // force RHS
+    jsr expr_value  // force RHS
     jmp postamble
 
 _land_short:
@@ -2365,10 +2213,7 @@ led_or:
 
     // LHS falsy → eval RHS, return RHS.
     lda #LBP_OR
-    sta B7
-    jsr expression
-    rs_push(RV)
-    jsr eval                          // force RHS
+    jsr expr_value  // force RHS
     jmp postamble
 
 _lor_short:
@@ -2401,10 +2246,7 @@ led_is:
     jsr lexer_next                    // consume `not`
 !skip_not:
     lda #LBP_CMP
-    sta B7
-    jsr expression                    // RV = lazy RHS
-    rs_push(RV)
-    jsr eval                          // RV = forced RHS handle
+    jsr expr_value  // RV = forced RHS handle
 
     // Handle-pointer compare: LHS (still on RS top) vs RV.
     rs_peek(W0)
@@ -2439,9 +2281,7 @@ led_in:
     preamble_args(1, 0)               // RS: [LHS]
     jsr infix_eval                    // RS: [LHS, RHS]
 
-    rs_peek(W0)                       // W0 = RHS = container
-    ldy #H_TYPE
-    lda (W0),y
+    jsr rs_peek_w0_type                       // W0 = RHS = container
     cmp #TYPE_STR
     beq _lin_str
     cmp #TYPE_LIST
@@ -2520,17 +2360,12 @@ nud_lbrack:
 
 _nlb_loop:
     // Parse element expression at LBP_COMMA so `,` doesn't bind to led_comma.
-    lda #LBP_COMMA
-    sta B7
-    jsr expression                    // RV = lazy element
-    rs_push(RV)
-    jsr eval                          // RV = element value
+    jsr expr_value_comma  // RV = element value
     jsr _skip_layout                  // newlines OK before `,` / `]`
 
     // Append: list_append wants RS [list, child]. We have [list]; push a
     // duplicate, then the child.
-    rs_peek(W0)
-    rs_push(W0)
+    jsr rs_dup
     rs_push(RV)
     jsr list_append                   // consumes 2 args; original list (RS slot) untouched
 
@@ -2573,9 +2408,7 @@ led_lparen:
     //   TYPE_STR  → lambda body re-lex'd in a fresh scope (kwargs)
     //   TYPE_CODE → JSR into the byte payload (5 positional args max)
     //   anything else → ERR_TYPE
-    rs_peek(W0)
-    ldy #H_TYPE
-    lda (W0),y
+    jsr rs_peek_w0_type
     cmp #TYPE_NAME
     beq _llp_name_call
     cmp #TYPE_STR
@@ -2598,9 +2431,7 @@ _llp_name_miss:
     // by its actual type.
     jsr eval                        // consumes 1; RV = bound value
     rs_push(RV)                     // RS: [..., value]
-    rs_peek(W0)
-    ldy #H_TYPE
-    lda (W0),y
+    jsr rs_peek_w0_type
     cmp #TYPE_STR
     beq _llp_str_prefix
     cmp #TYPE_CODE
@@ -2661,11 +2492,7 @@ _llcc_arg_loop:
     lda B6
     cmp #6
     bcs _llcc_arity_err
-    lda #LBP_COMMA
-    sta B7
-    jsr expression
-    rs_push(RV)
-    jsr eval
+    jsr expr_value_comma
     rs_push(RV)
     inc B6
     lda LEX_TOKEN_KIND
@@ -2840,11 +2667,7 @@ _call_dispatch:
     beq _cd_args_done
 
 _cd_arg_loop:
-    lda #LBP_COMMA                  // rbp=LBP_COMMA so `,` doesn't bind here
-    sta B7
-    jsr expression                  // RV = lazy arg
-    rs_push(RV)
-    jsr eval                        // RV = forced value
+    jsr expr_value_comma  // RV = forced value
     rs_push(RV)
     inc B0
 
@@ -2889,10 +2712,7 @@ _cd_have_size:
     jsr tuple_alloc                 // RV = tuple
     rs_push(RV)                     // RS: [..., me, args, tuple]
 
-    lda RV
-    sta W0
-    lda RV+1
-    sta W0+1
+    jsr rv_to_w0
 
     // For method calls, copy me into slot 0.
     lda B2
@@ -2951,8 +2771,7 @@ _cd_args_copied:
     lda W3+1
     sta _cd_jsr+2
 _cd_jsr:
-    jsr $0000                       // → impl (consumes tuple via its preamble)
-    rts                              // RV = result; RS balanced
+    jmp $0000                       // → impl (consumes tuple via its preamble); RV = result
 
 // --- TYPE_STR: kwargs, body re-lex in fresh scope ---------------------------
 //
@@ -2992,11 +2811,7 @@ _llp_s_have_name:
     jsr lexer_next                  // consume name
     lda #TK_ASSIGN
     jsr lexer_advance               // consume `=`
-    lda #LBP_COMMA                  // rbp=LBP_COMMA — `,` separates kwargs
-    sta B7
-    jsr expression                  // RV = lazy value (resolved in caller scope)
-    rs_push(RV)
-    jsr eval                        // force kwarg value
+    jsr expr_value_comma  // force kwarg value
     rs_push(RV)                     // RS: [..., new, ..., name, value]
     inc B0
 
@@ -3045,7 +2860,7 @@ _llp_s_bind_done:
     jsr scope_set
 _llp_s_no_me:
 
-    // Save outer lexer state onto FS (28 bytes).
+    // Save outer lexer state onto FS (a LEX_SNAP_N byte snapshot).
     jsr lexer_save
 
     // Re-init lexer on the body string. RS state at this point is
@@ -3084,7 +2899,7 @@ _llp_s_advance:
 _llp_s_done:
     // Pop body source handle, restore outer lexer.
     rs_drop(1)                       // pop body_src (was rooting source)
-    jsr lexer_restore                // pops 28 bytes from FS
+    jsr lexer_restore                // pops the snapshot from FS
 
     // Pop new_scope, then old_scope into CURRENT_SCOPE.
     rs_drop(1)                       // discard new_scope
@@ -3113,17 +2928,12 @@ led_lbrack:
     rs_push(RV)                       // RS: [..., container]
 
     jsr lexer_next                    // consume '['
-    lda #LBP_COMMA                    // rbp = LBP_COMMA — disallow tuple here
-    sta B7
-    jsr expression                    // RV = lazy index/start
-    rs_push(RV)
-    jsr eval                          // RV = forced index
+    jsr expr_value_comma  // RV = forced index
 
     // Slice form: `a[start:stop]`?
     lda LEX_TOKEN_KIND
     cmp #TK_COLON
-    bne _llb_no_slice
-    jmp _llb_slice
+    beq _llb_slice
 _llb_no_slice:
 
     lda #TK_RBRACK
@@ -3143,134 +2953,19 @@ _llb_no_slice:
 // RS layout entering the body: [container (deeper), start, stop (top)].
 // W/B regs are led_lbrack's scratch — free to clobber.
 //
-// Indices read the low byte of each int handle's payload. List/tuple slices
-// with start ≥ 128 may overflow the 2*index byte offset; strings up to 255
-// chars work because the index *is* the byte offset.
 _llb_slice:
     rs_push(RV)                       // RS: [container, start]
     jsr lexer_next                    // consume ':'
-    lda #0
-    sta B7
-    jsr expression                    // RV = lazy stop
-    rs_push(RV)
-    jsr eval                          // force stop (e.g. a variable/expression)
+    jsr expr_value_0  // force stop (e.g. a variable/expression)
     rs_push(RV)                       // RS: [container, start, stop]
     lda #TK_RBRACK
     jsr lexer_advance                 // consume ']'
-
-    // Read container length first — we need it for negative-index
-    // normalization AND for stop clamping. Stash in B6 (overwritten by
-    // new_len further down).
-    rs_peek_at(W0, 2)
-    jsr deref_W0_to_W2                // A = O_LEN low byte
-    sta B6                            // B6 = container len (temporary)
-
-    // B4 = start (inline int low byte; if negative, add len).
-    rs_peek_at(W0, 1)
-    ldy #0
-    lda (W0),y
-    bpl _slh_start_pos
-    clc
-    adc B6
-_slh_start_pos:
-    sta B4
-
-    // B5 = stop (inline int low byte; normalize negative).
-    rs_peek_at(W0, 0)
-    ldy #0
-    lda (W0),y
-    bpl _slh_stop_pos
-    clc
-    adc B6
-_slh_stop_pos:
-    sta B5
-
-    // Clamp stop to len (B6).
-    lda B5
-    cmp B6
-    bcc _slh_stop_ok
-    lda B6
-    sta B5
-_slh_stop_ok:
-    // Clamp start to stop.
-    lda B4
-    cmp B5
-    bcc _slh_start_ok
-    lda B5
-    sta B4
-_slh_start_ok:
-
-    // B6 = new_len = stop - start
-    sec
-    lda B5
-    sbc B4
-    sta B6
-
-    // B7 = original type tag
-    rs_peek_at(W0, 2)
-    ldy #H_TYPE
-    lda (W0),y
-    sta B7
-    cmp #TYPE_STR
-    bne _slh_lt_alloc
-
-    // STR: allocate B6 raw bytes.
-    lda B6
-    sta ALLOC_SIZE
-    lda #0
-    sta ALLOC_SIZE+1
-    lda #TYPE_STR
-    sta ALLOC_TYPE
-    jsr alloc                          // RV = new str; O_LEN already = B6
-    jmp _slh_copy_bytes
-
-_slh_lt_alloc:
-    // LIST/TUPLE: allocate B6 zeroed handle slots.
-    lda B6
-    ldx #TYPE_LIST
-    jsr _array_alloc_init              // RV = new list, O_LEN = B6, payload zeroed.
-
-    // If original was TUPLE, mutate H_TYPE on the new handle so the result
-    // is also a tuple.
-    lda B7
-    cmp #TYPE_TUPLE
-    bne _slh_lt_after_type
-    ldy #H_TYPE
-    sta (RV),y
-_slh_lt_after_type:
-    // Convert element-counted offsets to byte-counted.
-    asl B4                              // B4 = src byte offset = 2*start
-    asl B6                              // B6 = byte count       = 2*new_len
-
-_slh_copy_bytes:
-    // src = container.payload + B4 (in W3).
-    rs_peek_at(W0, 2)
-    jsr deref_W0_to_W3
-    clc
-    lda W3
-    adc B4
-    sta W3
-    bcc !+
-    inc W3+1
-!:
-    // dst = RV.payload (in W2).
-    jsr deref_RV_to_W2
-
-    // Copy B6 bytes from (W3) to (W2). Backward loop ends when Y wraps below 0.
-    ldy B6
-    beq _slh_done
-_slh_cb_loop:
-    dey
-    lda (W3),y
-    sta (W2),y
-    cpy #0
-    bne _slh_cb_loop
-_slh_done:
+    jsr array_slice                   // consumes 3; RV = the new STR/LIST/TUPLE
     jmp postamble
 
-// Local trampoline so far-branches from nud_lbrack can reach _lh_recover.
+// Local trampoline so far-branches from nud_lbrack can reach panic_lex.
 _lh_recover_parser:
-    jmp _lh_recover
+    jmp panic_lex
 
 // -----------------------------------------------------------------------------
 // led_dot — `obj.attr` (read), `obj.attr = value` (assign), and the prefix
@@ -3307,8 +3002,7 @@ _ldot_have_name:
     // led_lparen do the lookup) would require a separate REF-aware call path.
     lda LEX_TOKEN_KIND
     cmp #TK_LPAREN
-    bne !next+
-    jmp _ldot_method_prefix
+    beq _ldot_method_prefix
 !next:
 
     // Otherwise build TYPE_REF(receiver, name) and let consumers eval (read)
@@ -3329,88 +3023,70 @@ _ldot_method_prefix:
     sta METHOD_RECEIVER+1
 
     // Dispatch by receiver type:
-    //   TYPE_DICT  → user-defined attributes win (prototype chain). On miss,
-    //                fall back to dict_methods built-in table.
-    //   TYPE_STR   → str_methods.
-    //   TYPE_LIST/TUPLE → list_methods.
+    //   TYPE_DICT → user-defined attributes win (prototype chain); on a
+    //               miss, the dict_methods table.
+    //   TYPE_STR / TYPE_LIST → str_methods / list_methods.
+    //   A tuple has no methods (the list ones would all mutate it); nothing
+    //   else has either: ERR_TYPE.
     ldy #H_TYPE
     lda (W0),y
     cmp #TYPE_DICT
     beq _ldot_dict_method
+    pha
+    rs_pop(W1)                      // name
+    rs_drop(1)                      // obj — METHOD_RECEIVER holds it
+    pla
+    ldx #<str_methods
+    ldy #>str_methods
     cmp #TYPE_STR
-    beq _ldot_str_method
+    beq _ldot_builtin_method
+    ldx #<list_methods
+    ldy #>list_methods
     cmp #TYPE_LIST
-    beq _ldot_list_method
-    cmp #TYPE_TUPLE
-    beq _ldot_list_method
+    beq _ldot_builtin_method
+_ldot_no_method:
     jmp panic_type
 
 _ldot_dict_method:
     // Try user attribute chain first. RS: [..., dict, name]. dict_get_proto
-    // consumes 2; we save name in W1 first so we can re-stage for the
-    // method-table fallback (W1 is preserved across the V4' subcall).
+    // consumes 2; the name stays in W1 (preserved across the V4' subcall)
+    // for the method-table fallback.
     rs_peek(W1)
     jsr dict_get_proto              // RV = value or MISSING
-
     lda RV+1
     cmp #>MISSING
     bne _ldot_dict_user_hit
     lda RV
     cmp #<MISSING
     bne _ldot_dict_user_hit
+    ldx #<dict_methods
+    ldy #>dict_methods
 
-    // Chain miss: fall back to the dict_methods built-in table. We hold W1=
-    // name; RS = [...] (obj/name already consumed).
-    lda #<dict_methods
+_ldot_builtin_method:
+    // W1 = name handle, X:Y = the receiver type's method table (the name
+    // tables of tst_builtins.asm). RS: [...] — obj and name are consumed.
+    stx W3
+    sty W3+1
+    lda W1
     sta W0
-    lda #>dict_methods
+    lda W1+1
     sta W0+1
-    jsr _method_lookup              // RV = impl_addr on hit (A=1)
-    cmp #0
-    beq _ldot_dict_no_method
-    lda RV
-    sta W3
-    lda RV+1
-    sta W3+1
+    jsr deref_W0_to_W2              // W2 = name bytes, A = length
+    tax
+    lda W3
+    sta W0
+    lda W3+1
+    sta W0+1
+    jsr name_lookup                 // W3 = impl address
+    beq _ldot_no_method
     jsr _call_dispatch              // METHOD_RECEIVER already set above
-    jmp postamble
+    // fall into the common exit
 
 _ldot_dict_user_hit:
     // RV = user attribute value. Return as a value via postamble; the parser
     // will push RV, see TK_LPAREN, and call led_lparen → _llp_str_call (if
     // the value is a TYPE_STR lambda) or panic ERR_TYPE (anything else).
     jmp postamble
-
-_ldot_dict_no_method:
-    jmp panic_lex
-
-_ldot_str_method:
-    lda #<str_methods
-    sta W0
-    lda #>str_methods
-    sta W0+1
-    jmp _ldot_table_method
-
-_ldot_list_method:
-    lda #<list_methods
-    sta W0
-    lda #>list_methods
-    sta W0+1
-_ldot_table_method:
-    // RS: [..., obj, name]. Pop name; _method_lookup uses W0=table, W1=name.
-    rs_pop(W1)                      // pop name; RS: [..., obj]
-    jsr _method_lookup              // RV = impl_addr on hit (A=1)
-    cmp #0
-    beq _ldot_method_miss
-    rs_pop(W0)                      // pop obj; RS: [...]. METHOD_RECEIVER set above.
-    lda RV
-    sta W3
-    lda RV+1
-    sta W3+1
-    jsr _call_dispatch
-    jmp postamble
-_ldot_method_miss:
-    jmp panic_type
 
 // -----------------------------------------------------------------------------
 // nud_float — parse a TK_FLOAT_LIT span into a TYPE_FLOAT handle.
@@ -3429,16 +3105,17 @@ nud_float:
 // nud_name — TK_NAME prefix. Admiral-style: returns a lazy TYPE_NAME handle.
 // All dispatch (`=`, `(`, `+=`, etc.) happens via LEDs in the expression loop.
 // `eval(TYPE_NAME)` deferreds to `scope_get`.
+// No frame: both callees are frameless and leave the W/B file alone, and
+// lexer_next does not allocate, so RV stays valid without rooting.
 // -----------------------------------------------------------------------------
 nud_name:
-    preamble_args(0, 0)
     jsr lexer_get_token_as_string  // RV = TYPE_STR for the identifier span
     // Mutate H_TYPE → TYPE_NAME so `eval` routes to scope_get instead of
     // returning the bytes.
     ldy #H_TYPE
     lda #TYPE_NAME
     sta (RV),y
-    jmp _lex_next_post
+    jmp lexer_next
 
 // -----------------------------------------------------------------------------
 // led_assign — TK_ASSIGN binary LED. Right-associative.
@@ -3482,13 +3159,12 @@ led_augass:
 
     // SMC the trampoline before lexer_next consumes the augass token.
     ldx LEX_TOKEN_KIND
-    lda augass_lo - TK_AUGASS_BASE,x
+    lda augass_lo,x
     sta _laa_jsr+1
-    lda augass_hi - TK_AUGASS_BASE,x
+    lda augass_hi,x
     sta _laa_jsr+2
 
-    rs_peek(W0)
-    rs_push(W0)                     // RS: [..., LHS_lazy, LHS_lazy]
+    jsr rs_dup  // RS: [..., LHS_lazy, LHS_lazy]
 _laa_jsr:
     jsr $0000                       // → led_plus / led_minus / etc.
                                     // Consumes 1, parses RHS, RV = result.
@@ -3553,10 +3229,7 @@ _lc_break:
 
     // Push tuple as root before touching its payload.
     rs_push(RV)                     // RS: [..., item0, .., itemN-1, tuple]
-    lda RV
-    sta W0
-    lda RV+1
-    sta W0+1
+    jsr rv_to_w0
 
     // Fill tuple[i] = item[i]. item[i] sits at RS depth (B0 - i); top is tuple
     // at depth 0, RS[depth*2] = byte offset.
@@ -3586,16 +3259,12 @@ _lc_filled:
     jmp postamble
 
 // -----------------------------------------------------------------------------
-// nud_str — parse a TK_STR span into a TYPE_STR handle via
-// lexer_get_token_as_string. Note: escape sequences are NOT yet decoded
-// (the materialized string contains literal `\n` / `\t` etc.). When we
-// teach lexer_get_token_as_string to decode, this NUD inherits the upgrade.
+// nud_str — a TK_STR span as a TYPE_STR handle, escapes decoded
+// (lexer_get_token_as_string). No frame, like nud_name.
 // -----------------------------------------------------------------------------
 nud_str:
-    preamble_args(0, 0)
     jsr lexer_get_token_as_string  // RV = TYPE_STR handle
-    jsr lexer_next                  // advance past the string token
-    jmp postamble
+    jmp lexer_next                  // advance past the string token
 
 // -----------------------------------------------------------------------------
 // nud_recover / led_recover — fallback handler for token kinds with no
@@ -3698,8 +3367,12 @@ nud_hi:
 // Active LEDs: binary + - * / // %, comparisons < <= > >= == !=.
 // Token IDs: TK_PLUS=21, TK_MINUS=22, TK_STAR=23, TK_SLASH=24, TK_DSLASH=25,
 // TK_PERCENT=26; TK_LT=34, TK_LE=35, TK_GT=36, TK_GE=37, TK_EQ=38, TK_NEQ=39.
-led_lo:
-    .fill TK_LPAREN, <led_recover                  // 0..9
+// Entries exist only for TK_LPAREN..TK_IS: every token outside that range has
+// LBP_TERM (0) in lbp_table, so `expression` never indexes the LED tables
+// with it. `led_lo` / `led_hi` are the virtual token-0 bases.
+.label led_lo = _led_lo_data - TK_LPAREN
+.label led_hi = _led_hi_data - TK_LPAREN
+_led_lo_data:
     .byte <led_lparen                              // 10 TK_LPAREN (call)
     .byte <led_recover                             // 11 TK_RPAREN
     .byte <led_lbrack                              // 12 TK_LBRACK (subscription)
@@ -3739,10 +3412,8 @@ led_lo:
     .byte <led_or                                  // 69 TK_OR
     .byte <led_recover                             // 70 TK_NOT (NUD only)
     .byte <led_is                                  // 71 TK_IS
-    .fill TK_TABLE_SIZE - TK_IS - 1, <led_recover
 
-led_hi:
-    .fill TK_LPAREN, >led_recover
+_led_hi_data:
     .byte >led_lparen                              // 10 TK_LPAREN
     .byte >led_recover                             // 11 TK_RPAREN
     .byte >led_lbrack                              // 12 TK_LBRACK
@@ -3782,7 +3453,6 @@ led_hi:
     .byte >led_or
     .byte >led_recover
     .byte >led_is
-    .fill TK_TABLE_SIZE - TK_IS - 1, >led_recover
 
 // --- lbp_table ---------------------------------------------------------------
 lbp_table:
@@ -3805,15 +3475,15 @@ lbp_table:
     .byte LBP_TIMES                                // TK_DSLASH
     .byte LBP_TIMES                                // TK_PERCENT
     .byte LBP_POWER                                // TK_POWER
-    .byte LBP_SHIFT                                // 28 TK_LSHIFT
-    .byte LBP_SHIFT                                // 29 TK_RSHIFT
+    .byte LBP_SHIFT | LBP_DICT                     // 28 TK_LSHIFT
+    .byte LBP_SHIFT | LBP_DICT                     // 29 TK_RSHIFT
     .byte LBP_BITAND                               // 30 TK_AMP
     .byte LBP_BITOR                                // 31 TK_PIPE
     .byte LBP_BITXOR                               // 32 TK_CARET
     .byte LBP_TERM                                 // 33 TK_TILDE
-    .byte LBP_CMP                                  // TK_LT
+    .byte LBP_CMP | LBP_DICT                       // TK_LT
     .byte LBP_CMP                                  // TK_LE
-    .byte LBP_CMP                                  // TK_GT
+    .byte LBP_CMP | LBP_DICT                       // TK_GT
     .byte LBP_CMP                                  // TK_GE
     .byte LBP_CMP                                  // TK_EQ
     .byte LBP_CMP                                  // TK_NEQ
@@ -3837,39 +3507,19 @@ lbp_table:
 //   TK_IF=$35  TK_ELIF=$36  TK_ELSE=$37  TK_WHILE=$38  TK_FOR=$39  TK_IN=$3A
 //   TK_BREAK=$3B  TK_CONTINUE=$3C  TK_PASS=$3D  ...  TK_PRINT=$4B
 
-// --- augass_lo / augass_hi --------------------------------------------------
-// Maps a TK_AUGASS_BASE..TK_AUGASS_LAST token to the matching `led_*`
-// handler. Indexed by `tk - TK_AUGASS_BASE`; nud_name uses these to dispatch
-// `x op= rhs` through the same code path as the binary `op`.
-augass_lo:
-    .byte <led_plus     // $29 TK_PLUSEQ
-    .byte <led_minus    // $2A TK_MINUSEQ
-    .byte <led_star     // $2B TK_STAREQ
-    .byte <led_slash    // $2C TK_SLASHEQ
-    .byte <led_dslash   // $2D TK_DSLASHEQ
-    .byte <led_percent  // $2E TK_PERCENTEQ
-    .byte <led_power    // $2F TK_POWEREQ
-    .byte <led_lshift   // $30 TK_LSHIFTEQ
-    .byte <led_rshift   // $31 TK_RSHIFTEQ
-    .byte <led_amp      // $32 TK_AMPEQ
-    .byte <led_pipe     // $33 TK_PIPEEQ
-    .byte <led_caret    // $34 TK_CARETEQ
-augass_hi:
-    .byte >led_plus
-    .byte >led_minus
-    .byte >led_star
-    .byte >led_slash
-    .byte >led_dslash
-    .byte >led_percent
-    .byte >led_power
-    .byte >led_lshift
-    .byte >led_rshift
-    .byte >led_amp
-    .byte >led_pipe
-    .byte >led_caret
+// --- augass → led ----------------------------------------------------------
+// `x op= rhs` dispatches through the binary op's own LED. The augmented
+// tokens run in the same order as the binary ones, so led_augass indexes
+// led_lo/led_hi with a constant offset — no table of its own.
+.if (TK_CARETEQ - TK_PLUSEQ != TK_CARET - TK_PLUS) .error "augass tokens must mirror TK_PLUS..TK_CARET"
+.label augass_lo = led_lo - (TK_AUGASS_BASE - TK_PLUS)
+.label augass_hi = led_hi - (TK_AUGASS_BASE - TK_PLUS)
 
-std_lo:
-    .fill TK_IF, <(stmt_expression - 1)            // 0..$34
+// Only TK_IF..TK_IMPORT are stored: parser_stmt sends every lower token to
+// the TK_ELIF entry (stmt_expression).
+.label std_lo = _std_lo_data - TK_IF
+.label std_hi = _std_hi_data - TK_IF
+_std_lo_data:
     .byte <(stmt_if - 1)                            // $35 TK_IF
     .byte <(stmt_expression - 1)                    // $36 TK_ELIF
     .byte <(stmt_expression - 1)                    // $37 TK_ELSE
@@ -3887,8 +3537,7 @@ std_lo:
     .byte <(stmt_cls - 1)                           // $4C TK_CLS
     .byte <(stmt_import - 1)                        // $4D TK_IMPORT
 
-std_hi:
-    .fill TK_IF, >(stmt_expression - 1)
+_std_hi_data:
     .byte >(stmt_if - 1)
     .byte >(stmt_expression - 1)
     .byte >(stmt_expression - 1)

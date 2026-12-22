@@ -33,12 +33,14 @@ str_to_float:
     preamble_args(1, 0)
 
     // Step 1: copy span into local buffer, append `$3A` sentinel.
-    rs_peek(W0)
-    jsr deref_W0_to_W2          // W2 = payload, A = O_LEN low byte
+    jsr rs0_deref_w2            // W2 = payload, A:X = length
     sta B0                      // B0 = length
+    cpx #0
+    bne _s2f_too_long
     cmp #STR2FLOAT_BUF_LEN
     bcc _s2f_size_ok
-    // Token longer than buffer → panic. Real floats won't hit this.
+_s2f_too_long:
+    // Longer than the buffer → panic. Real floats won't hit this.
     jmp panic_lex
 _s2f_size_ok:
     ldy #0
@@ -85,19 +87,22 @@ _s2f_done_copy:
     dec $01
     jsr _basic_zp_restore
 
+    // FIN stops at the first character that cannot be part of a number and
+    // leaves TXTPTR there. Anything but our sentinel means the text was not
+    // (only) a number: FLOAT("AB"), FLOAT("1.5X"), FLOAT("") are ERR_TYPE,
+    // like INT("12X"). (A lexed literal always passes.)
+    lda B0
+    beq _s2f_bad                // empty
+    clc
+    adc #<str2float_buf
+    cmp $7A
+    beq _s2f_ok
+_s2f_bad:
+    jmp panic_type
+_s2f_ok:
+
     // Step 4: allocate a TYPE_FLOAT (5-byte payload) and pack FAC1.
-    lda #5
-    sta ALLOC_SIZE
-    lda #0
-    sta ALLOC_SIZE+1
-    lda #TYPE_FLOAT
-    sta ALLOC_TYPE
-    jsr alloc                   // RV = handle
-
-    jsr deref_RV_to_W2          // W2 = payload base of new float
-    jsr _fp_pack_from_fac1      // packs FAC1 into 5 bytes at (W2)
-
-    jmp postamble
+    jmp _fp_alloc_pack_post     // RV = the FAC1 value as a new TYPE_FLOAT
 
 // Static parse buffer. 24 bytes (any reasonable float literal). Not
 // reentrant — but neither is the lexer's source pointer in ZP, and Stage 8

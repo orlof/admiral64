@@ -248,7 +248,3 @@ sys_ljmp_ax:
     sta PIC_TGT+1
     jmp (PIC_TGT)
 
-// Reserved-slot target: a plugin built against a newer sys.inc jumped into
-// a slot this kernel doesn't implement (or the retired v2 SYS_RELOC slot).
-sys_unimpl:
-    jmp panic_type

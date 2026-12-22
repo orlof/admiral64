@@ -899,6 +899,9 @@ def _boot(harness: Harness, heap_base: int | None = -1) -> None:
     harness.call("task_boot0")
     harness.call("rnd_init")
     harness.call("task_init")
+    # admiral.asm's boot points BASIC's error vector at the kernel (ROM FP
+    # errors); mirror it, the harness does not run that code.
+    harness.write_word(0x0300, harness.sym["fp_rom_error"])
     harness.heap_base = harness.read_word(harness.sym["HEAP_BASE"])
     harness.handle_top = harness.read_word(NEXT_HANDLE_ZP)
     harness.fs_end = harness.read_word(FSP_ZP)
@@ -1147,7 +1150,7 @@ SCREEN = 0x0400
 KERNAL_GETIN = 0xFFE4
 CON = "CON"
 CON_VIS_ZP = 0x4B                # defs.asm (.const: not in the symbol file)
-CON_ON_ZP = 0x50
+CON_ON_ZP = 0x4C
 _ZP_NAMES = {"CON_VIS": CON_VIS_ZP, "CON_ON": CON_ON_ZP}
 
 

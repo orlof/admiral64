@@ -11,11 +11,7 @@
 #import "int_util.asm"
 
 int_add:
-    preamble_args(2, 0)
-    rs_peek_at(W0, 1)
-    jsr int_load_a               // B0..B3 = a
-    rs_peek_at(W1, 0)
-    jsr int_load_b               // B4..B7 = b
+    jsr int_enter2               // V4\' frame; a → B0..B3, b → B4..B7
     clc
     lda B0
     adc B4
@@ -29,5 +25,4 @@ int_add:
     lda B3
     adc B7
     sta B3
-    jsr alloc_int_b0
-    jmp postamble
+    jmp int_post_b0              // RV = the INT in B0..B3; return

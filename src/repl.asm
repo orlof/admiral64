@@ -2,9 +2,8 @@
 // repl.asm — the line editor and the shell runner.
 //
 // Layout:
-//   shell_main      — one-time init: persistent root scope + SYS + error-
-//                     recovery snapshot, IMPORT "SH" from disk, then
-//                     shell_run. Never returns.
+//   shell_main      — one-time init: persistent root scope + SYS, IMPORT
+//                     "SH" from disk, then shell_run. Never returns.
 //   shell_run       — run the task's shell (SH in its root scope, or SYS for
 //                     task 0) as a body in a child scope; the panic / EXIT
 //                     re-entry point. Task 0 without a shell: "?SH", key,
@@ -48,7 +47,8 @@
 // repl_line_buf lives in the unused datasette buffer region ($033C-$03FD,
 // 194 bytes). We don't drive tape, so this RAM is otherwise idle. Reads are
 // always preceded by a write, so no init needed. The per-task tables follow
-// it at $037C (T_TABLES, task.asm); $03C8-$03FD is free.
+// it at $037C (T_TABLES, task.asm), the lexer's indent state at $03C8
+// (lexer.asm); $03DB-$03FD is free.
 .label repl_line_buf   = $033C       // 64 bytes  — ends at $037B
 
 // --- per-task line-editor state -------------------------------------------
@@ -78,20 +78,11 @@ repl_scroll_tmp:  .byte 0           // h-scroll math scratch (transient)
 // and the shell appends to it itself. Only the per-task `repl_hist_view`
 // above (recall depth into that list) lives here.
 
-// Recovery snapshot — captured ONCE at shell_main entry, after the root scope
-// is allocated and rs_push'd. error_handler restores from these to undo any
-// stack growth a panicking parser_exec did, then runs the shell again.
-// The scope handle stays rooted because RSP recovers to just-past-scope.
-repl_rec_s:       .byte 0
-repl_rec_rsp:     .word 0
-repl_rec_fsp:     .word 0
-repl_rec_fp:      .word 0
-
 
 // -----------------------------------------------------------------------------
 // shell_main — boot entry. Allocates the persistent root scope and SYS,
-// snapshots the stack pointers for error recovery, imports the shell ("SH"
-// from disk into SYS through IMPORT's own routine, import_rs) and runs it.
+// imports the shell ("SH" from disk into SYS through IMPORT's own routine,
+// import_rs) and runs it.
 // Never returns under normal operation.
 // -----------------------------------------------------------------------------
 shell_main:
@@ -102,23 +93,9 @@ shell_main:
     sta PAUSE_BLOCKED                // ensure NMI banner enabled at boot
     sta NMI_PAUSED                   // 0 = no banner showing
 
-    tsx
-    stx repl_rec_s
-    lda RSP
-    sta repl_rec_rsp
-    lda RSP+1
-    sta repl_rec_rsp+1
-    lda FSP
-    sta repl_rec_fsp
-    lda FSP+1
-    sta repl_rec_fsp+1
-    lda FP
-    sta repl_rec_fp
-    lda FP+1
-    sta repl_rec_fp+1
-
-    // The import can panic (no disk, no "sh" on it): the snapshot above is
-    // what error_handler unwinds to, and shell_run's fallback takes over.
+    // The import can panic (no disk, no "sh" on it): error_handler unwinds
+    // to the stack bases — RS back to [root scope], as it is here — and
+    // shell_run's fallback takes over.
     rs_push_const(STR_SH_NAME)
     jsr import_rs
     // fall through
@@ -275,8 +252,7 @@ _rrl_key_loop:
     jmp _rrl_right
 !nrr:
     cmp #$9D                         // SHIFT-CRSR-RIGHT = LEFT
-    bne !nlr+
-    jmp _rrl_left
+    beq _rrl_left
 !nlr:
     cmp #$13                         // HOME
     bne !nh+

@@ -138,7 +138,7 @@ preamble_1_0:
 preamble_0_0:
     ldx #0
     ldy #0
-    jmp preamble
+    // falls through into preamble
 
 // -----------------------------------------------------------------------------
 // preamble — carve a new frame on FS and save caller state.
@@ -246,6 +246,9 @@ _pre_overflow:
 //   clobbers: A, X, Y, W0..W3, B7. (Only the body's view of registers matters
 //             — preamble.s frame already saved the caller's W/B.)
 // -----------------------------------------------------------------------------
+preamble_call_0_0:               // a builtin that takes no arguments
+    ldx #0
+    ldy #0
 _preamble_call:
     // SMC the immediate operands of the two cmp instructions below with MIN/MAX.
     stx _pcs_min_imm + 1
@@ -294,6 +297,8 @@ _pcs_panic:
 //     preamble_call(1, 1); arg_get(0, W0)
 // Tail-jumps into arg_get_w0 so its rts returns to the builtin's body.
 //
+// preamble_call_1_1_w0 also returns A = the argument's type tag (Y = H_TYPE).
+//
 // preamble_call_2_2_w0_w1 — common opener for 2-arg builtins:
 //     preamble_call(2, 2); arg_get(0, W0); arg_get(1, W1)
 // -----------------------------------------------------------------------------
@@ -302,7 +307,10 @@ preamble_call_1_1_w0:
     ldy #1
     jsr _preamble_call
     ldy #0
-    jmp arg_get_w0
+    jsr arg_get_w0
+    ldy #H_TYPE                  // most callers dispatch on the type next
+    lda (W0),y
+    rts
 
 preamble_call_2_2_w0_w1:
     ldx #2

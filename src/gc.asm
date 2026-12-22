@@ -1,8 +1,9 @@
 // -----------------------------------------------------------------------------
 // gc.asm — mark-sweep-compact garbage collector.
 //
-// Root set: every word on RS, exclusively. RS is the only GC-visible stack,
-// so marking is a single linear walk from RSP to RS_END.
+// Root set (task.asm task_gc_mark_all): the RS of every active task, each
+// task's wait channel, result channel and console buffer, and the KROOTS
+// slots. RS is the only GC-visible stack.
 //
 // Live handles live on the RESERVED list (appended at tail by alloc, in
 // H_PTR-ascending order). Both sweep and compact walk this list in O(N).
@@ -14,7 +15,7 @@
 //   gray  =  MARKED |  GRAY    (reachable, children not yet traced)
 //   black =  MARKED & !GRAY    (reachable, children traced)
 //
-// Phase 1 walks RS and turns roots gray. Phase 2 scans the RESERVED list,
+// Phase 1 turns the roots gray. Phase 2 scans the RESERVED list,
 // turning gray container handles black and pushing children gray. Phase 2
 // repeats until a full scan finds no gray — fixed-point on the GRAY bit.
 // O(N²) worst case, fine for our handle counts.
@@ -160,17 +161,7 @@ gc_mark_p2_pass_done:
 //   clobbers: A, X, Y, W2, W3 (W0 / W1 preserved).
 // -----------------------------------------------------------------------------
 _gc_trace_array:
-    ldy #H_PTR
-    lda (W0),y
-    sta W2
-    iny
-    lda (W0),y
-    sta W2+1
-
-    // 16-bit element count in B6:B7. (B0..B5 belong to gc_mark_phase2 /
-    // its callers — `inc B0` is its saw_gray flag and must not be touched.)
-    ldy #O_LEN
-    lda (W2),y
+    jsr block_w0_to_w2           // W2 = block; A = O_LEN low, Y = 0
     sta B6
     iny
     lda (W2),y
@@ -400,20 +391,7 @@ gc_compact_loop:
 
 
     // W2 = source = W0.H_PTR
-    ldy #H_PTR
-    lda (W0),y
-    sta W2
-    iny
-    lda (W0),y
-    sta W2+1
-
-    // W3 = size = W0.H_SIZE
-    ldy #H_SIZE
-    lda (W0),y
-    sta W3
-    iny
-    lda (W0),y
-    sta W3+1
+    jsr hptr_size_w0_to_w2w3     // … and W3 = size = W0.H_SIZE
 
     // W0.H_PTR = GC_DEST (new position)
     ldy #H_PTR
@@ -533,19 +511,6 @@ gc_collect:
     jsr gc_mark
     jsr gc_sweep
 
-    lda LEX_SRC_HANDLE
-    ora LEX_SRC_HANDLE+1
-    beq _gcc_no_lex_pre
-    jsr _lex_load_base
-    jsr _lex_to_offsets
-_gcc_no_lex_pre:
-
+    jsr _lex_to_offsets          // no-op without a source
     jsr gc_compact
-
-    lda LEX_SRC_HANDLE
-    ora LEX_SRC_HANDLE+1
-    beq _gcc_no_lex_post
-    jsr _lex_load_base
-    jsr _lex_from_offsets
-_gcc_no_lex_post:
-    rts
+    jmp _lex_from_offsets

@@ -23,9 +23,11 @@
 // (gc_collect retry once, then ERR_OOM); task_exit returns it to the list
 // once the dying task's stacks are no longer in use. Block layout (images
 // first so the offsets are the same for every block):
-//   +$000  HW-stack image (256)      +$100  ZP file (53 of 64)
-//   +$140  lexer indent state (17/20) +$154  line editor (72)
+//   +$000  HW-stack image (256)      +$100  ZP file (53)
+//   +$135  lexer state (19)          +$148  line editor (71)
 //   +$19C  FS, then RS (sizes per block type)
+// $100-$18E is the context image: one contiguous area whose content is
+// defined by _ts_ctx_tab below.
 // -----------------------------------------------------------------------------
 
 #importonce
@@ -97,14 +99,15 @@ _tex_dying:  .byte 0
 // guard compares FP against it. Set by task_boot0 and ts_load_target_zp.
 .label fs_floor    = T_TABLES + 17*MAX_TASKS + 2
 .const T_TABLES_END = T_TABLES + 17*MAX_TASKS + 4   // $03C8
+.errorif indent_stack < T_TABLES_END || indent_stack + LEX_AUX_N > $03FC, "the lexer's indent state (lexer.asm) must follow the task tables inside the datasette buffer"
 
 // Line-editor image: repl_line_buf (64 B, at $033C) followed by the 7-byte
-// scalar block (repl_ledit_scalars). 72 B at TB_LEDIT.
+// scalar block (repl_ledit_scalars). 71 B at TB_LEDIT.
 .const T_LEDIT_BUF_N = 64
 .const T_LEDIT_SCAL_N = 7        // = REPL_LEDIT_N (repl.asm); kept in sync
 
 // -----------------------------------------------------------------------------
-// _tb_ptr — TB_PTR ($4C/$4D, transient scratch outside the saved ZP ranges)
+// _tb_ptr — TB_PTR ($4D/$4E, transient scratch outside the saved ZP ranges)
 // = t_blk[X] + A:Y (lo:hi offset). Leaf; preserves X.
 // -----------------------------------------------------------------------------
 _tb_ptr:
@@ -224,33 +227,23 @@ task_init:
     bpl !-
     lda #TASK_SLICE_TICKS
     sta TASK_TICKS
-    ldx #MAX_TASKS-1
+    // Every per-task table and the free-block list in one sweep — they are
+    // one contiguous area. t_blk[0] is kept: task_boot0 set it already.
+    lda t_blk_lo
+    pha
+    lda t_blk_hi
+    pha
     lda #0
-    sta tb_free
-    sta tb_free+1
+    ldx #tb_free + 2 - T_TABLES - 1
+    .errorif tb_free + 2 - T_TABLES > 128, "task_init: the clear loop ends on bpl"
 _ti_clear:
-    sta t_state,x
-    sta t_hwsp,x
-    sta t_func_lo,x
-    sta t_func_hi,x
-    sta t_scr_lo,x
-    sta t_scr_hi,x
-    sta t_out,x
-    sta t_brk,x
-    sta t_shell_retry,x
-    sta t_wait_lo,x
-    sta t_wait_hi,x
-    sta t_wake_lo,x
-    sta t_wake_hi,x
-    sta t_res_lo,x
-    sta t_res_hi,x
-    cpx #0
-    beq !+                           // t_blk[0]: task_boot0 set it already
-    sta t_blk_lo,x
-    sta t_blk_hi,x
-!:
+    sta T_TABLES,x
     dex
     bpl _ti_clear
+    pla
+    sta t_blk_hi
+    pla
+    sta t_blk_lo
     lda #1
     sta t_state+0
     rts
@@ -277,10 +270,11 @@ task_brk_check:
 
 // -----------------------------------------------------------------------------
 // ts_pick_next — X = next RUNNABLE task after ts_cur (round-robin), or ts_cur
-// if there is none. Runnable = active, not sleeping (t_wake = 0) and not
+// if there is none (task_exit, whose ts_cur is dead, asks again until there
+// is). Runnable = active, not sleeping (t_wake = 0) and not
 // blocked in RECV on an empty list (t_wait = 0 or its O_LEN != 0). The
 // running task is visited last, so a blocked caller keeps spinning in its
-// RECV/SLEEP loop only when nobody else can run. Clobbers A,X,Y,$4C-$4F.
+// RECV/SLEEP loop only when nobody else can run. Clobbers A,X,Y,TB_PTR,TB_PTR2.
 // -----------------------------------------------------------------------------
 ts_pick_next:
     ldx ts_cur
@@ -312,9 +306,9 @@ _tpn_done:
 _ts_runnable:
     lda t_brk,x
     bne _tsr_rts                     // break pending → runnable (Z clear)
-    lda t_wake_lo,x
-    ora t_wake_hi,x
-    bne _tsr_no                      // sleeping
+    lda t_wake_hi,x                  // high byte first: the IRQ counts the
+    ora t_wake_lo,x                  // word down, and lo-then-hi could read
+    bne _tsr_no                      // $0100 → $00FF as 0. Sleeping.
     lda t_wait_lo,x
     sta TB_PTR2
     ora t_wait_hi,x
@@ -343,82 +337,96 @@ _tsr_rts:
     rts
 
 // -----------------------------------------------------------------------------
-// ts_save_cur_zp / ts_load_target_zp — copy the 53-byte ZP register file to/
-// from a task's save block. Run before the critical section (jsr-clean). Both
-// use $4C/$4D (TB_PTR, transient scratch) as the block pointer — it is
-// outside the saved ranges, so saving/restoring never clobbers a live cell
-// ($08/$09 is SB, a per-task plugin register, and must round-trip intact).
+// The task context: everything outside the stacks that belongs to one task
+// and lives at a fixed address, so it is copied out to the task's block when
+// the task is switched away from and back in when it resumes. `_ts_ctx_tab`
+// IS the definition — add a segment here and it is carried along. The image
+// is contiguous in the block from TB_ZPSAVE on, in table order.
+//
+// ($08/$09 is SB, a per-task plugin register, and must round-trip intact.
+// TB_PTR is outside every segment, so the copy never clobbers a live cell.)
 // -----------------------------------------------------------------------------
+_ts_ctx_tab:
+    .word ZPS_R1_LO
+    .byte ZPS_R1_HI - ZPS_R1_LO      // ZP $02-$1F: stack pointers, W/B file, …
+    .word ZPS_R2_LO
+    .byte ZPS_R2_HI - ZPS_R2_LO      // ZP $31-$47: RV2, lexer, scopes, …
+    .word indent_stack
+    .byte LEX_AUX_N                  // the lexer's non-ZP state      (TB_INDENT)
+    .word repl_line_buf
+    .byte T_LEDIT_BUF_N              // line editor: the line …       (TB_LEDIT)
+    .word repl_ledit_scalars
+    .byte T_LEDIT_SCAL_N             // … and its 7 scalars
+_ts_ctx_tab_end:
+.label TB_CTX_N = TB_LEDIT + T_LEDIT_BUF_N + T_LEDIT_SCAL_N - TB_ZPSAVE   // 143
+.errorif TB_INDENT != TB_ZPSAVE + ZPS_N, "TB_INDENT must follow the ZP image"
+.errorif TB_LEDIT != TB_INDENT + LEX_AUX_N, "TB_LEDIT must follow the lexer image"
+.errorif TB_LEDIT + T_LEDIT_BUF_N + T_LEDIT_SCAL_N > TB_STACKS, "context image overruns the stacks"
+.errorif TB_LEDIT + T_LEDIT_BUF_N + T_LEDIT_SCAL_N - TB_ZPSAVE > 255, "context image: Y indexes it"
+
+// _ts_ctx — copy the context of task X out to its block (A = 0) or in from
+// it (A = $80). Run before the critical section (jsr-clean).
+//   clobbers: A, X, Y, TB_PTR.
+_ts_ctx:
+    sta _tsc_dir
+    lda #<TB_ZPSAVE
+    ldy #>TB_ZPSAVE
+    jsr _tb_ptr                      // TB_PTR = the image
+    ldy #0                           // offset into the image
+    ldx #0                           // offset into the table
+_tsc_seg:
+    lda _ts_ctx_tab,x
+    sta _tsc_out + 1
+    sta _tsc_in + 1
+    lda _ts_ctx_tab + 1,x
+    sta _tsc_out + 2
+    sta _tsc_in + 2
+    lda _ts_ctx_tab + 2,x
+    sta _tsc_n
+    stx _tsc_x
+    ldx #0
+    bit _tsc_dir
+    bmi _tsc_load
+_tsc_out:
+    lda $FFFF,x                      // (operand patched: the segment)
+    sta (TB_PTR),y
+    iny
+    inx
+    cpx _tsc_n
+    bne _tsc_out
+    beq _tsc_next
+_tsc_load:
+    lda (TB_PTR),y
+_tsc_in:
+    sta $FFFF,x                      // (operand patched)
+    iny
+    inx
+    cpx _tsc_n
+    bne _tsc_load
+_tsc_next:
+    ldx _tsc_x
+    inx
+    inx
+    inx
+    cpx #_ts_ctx_tab_end - _ts_ctx_tab
+    bne _tsc_seg
+    rts
+_tsc_dir: .byte 0
+_tsc_n:   .byte 0
+_tsc_x:   .byte 0
+
+// ts_save_cur_zp — context of the running task → its block.
 ts_save_cur_zp:
     // The four LEX_* payload pointers are absolute addresses into the source
     // string. Another task's compaction may move that string while this one
     // sleeps, so they are saved as OFFSETS (same trick gc_collect uses for
     // the running task) and rebased from the handle on restore.
-    lda LEX_SRC_HANDLE
-    ora LEX_SRC_HANDLE+1
-    beq !+
-    jsr _lex_load_base
-    jsr _lex_to_offsets
-!:
+    jsr _lex_to_offsets              // no-op without a source
     ldx ts_cur
-    lda #<TB_ZPSAVE
-    ldy #>TB_ZPSAVE
-    jsr _tb_ptr
-    ldy #0
-    ldx #ZPS_R1_LO
-_tscz_r1:
-    lda $00,x
-    sta (TB_PTR),y
-    inx
-    iny
-    cpx #ZPS_R1_HI
-    bne _tscz_r1
-    ldx #ZPS_R2_LO
-_tscz_r2:
-    lda $00,x
-    sta (TB_PTR),y
-    inx
-    iny
-    cpx #ZPS_R2_HI
-    bne _tscz_r2
-    // indent_stack(16)+indent_depth(1) -> block TB_INDENT
-    ldx ts_cur
-    lda #<TB_INDENT
-    ldy #>TB_INDENT
-    jsr _tb_ptr
-    ldy #16
-_tscz_ind:
-    lda indent_stack,y               // indent_depth = indent_stack+16
-    sta (TB_PTR),y
-    dey
-    bpl _tscz_ind
-    // line editor: repl_line_buf(64) + repl_ledit_scalars(7) -> block TB_LEDIT
-    ldx ts_cur
-    lda #<TB_LEDIT
-    ldy #>TB_LEDIT
-    jsr _tb_ptr
-    ldy #T_LEDIT_BUF_N - 1
-_tscz_lbuf:
-    lda repl_line_buf,y
-    sta (TB_PTR),y
-    dey
-    bpl _tscz_lbuf
-    // advance pointer past the 64-byte line buffer, then copy the 7 scalars
-    lda TB_PTR
-    clc
-    adc #T_LEDIT_BUF_N
-    sta TB_PTR
-    bcc !+
-    inc TB_PTR+1
-!:
-    ldy #T_LEDIT_SCAL_N - 1
-_tscz_lsc:
-    lda repl_ledit_scalars,y
-    sta (TB_PTR),y
-    dey
-    bpl _tscz_lsc
-    rts
+    lda #0
+    beq _ts_ctx                      // (always)
 
+// ts_load_target_zp — context of task ts_target ← its block.
 ts_load_target_zp:
     // The incoming task starts a full slice: a yield (GETIN poll, RECV,
     // SLEEP) hands over the rest of the outgoing one, not its leftovers.
@@ -428,69 +436,11 @@ ts_load_target_zp:
     lda #0
     sta TASK_SWITCH_PENDING
     ldx ts_target
-    lda #<TB_ZPSAVE
-    ldy #>TB_ZPSAVE
-    jsr _tb_ptr
-    ldy #0
-    ldx #ZPS_R1_LO
-_tltz_r1:
-    lda (TB_PTR),y
-    sta $00,x
-    inx
-    iny
-    cpx #ZPS_R1_HI
-    bne _tltz_r1
-    ldx #ZPS_R2_LO
-_tltz_r2:
-    lda (TB_PTR),y
-    sta $00,x
-    inx
-    iny
-    cpx #ZPS_R2_HI
-    bne _tltz_r2
+    lda #$80
+    jsr _ts_ctx
     // LEX_* were saved as offsets: rebase against the source's CURRENT
     // payload address (it may have been compacted while we slept).
-    lda LEX_SRC_HANDLE
-    ora LEX_SRC_HANDLE+1
-    beq !+
-    jsr _lex_load_base
-    jsr _lex_from_offsets
-!:
-    // block TB_INDENT -> indent_stack(16)+indent_depth(1)
-    ldx ts_target
-    lda #<TB_INDENT
-    ldy #>TB_INDENT
-    jsr _tb_ptr
-    ldy #16
-_tltz_ind:
-    lda (TB_PTR),y
-    sta indent_stack,y
-    dey
-    bpl _tltz_ind
-    // block TB_LEDIT -> repl_line_buf(64) + repl_ledit_scalars(7)
-    ldx ts_target
-    lda #<TB_LEDIT
-    ldy #>TB_LEDIT
-    jsr _tb_ptr
-    ldy #T_LEDIT_BUF_N - 1
-_tltz_lbuf:
-    lda (TB_PTR),y
-    sta repl_line_buf,y
-    dey
-    bpl _tltz_lbuf
-    lda TB_PTR
-    clc
-    adc #T_LEDIT_BUF_N
-    sta TB_PTR
-    bcc !+
-    inc TB_PTR+1
-!:
-    ldy #T_LEDIT_SCAL_N - 1
-_tltz_lsc:
-    lda (TB_PTR),y
-    sta repl_ledit_scalars,y
-    dey
-    bpl _tltz_lsc
+    jsr _lex_from_offsets            // no-op without a source
     ldx ts_target
     jmp _tb_set_floor                // preamble guard follows the target
 
@@ -520,11 +470,7 @@ task_switch:
     sta TB_PTR
     lda t_blk_hi,x
     sta TB_PTR+1
-    ldx ts_target
-    lda t_blk_lo,x
-    sta TB_PTR2
-    lda t_blk_hi,x
-    sta TB_PTR2+1
+    jsr _tsw_ptr2
 
     // --- critical section: no jsr / push / pull until the rts ---
     // IRQ-off: a timer IRQ mid-swap would push onto the stack we are copying.
@@ -542,6 +488,7 @@ _tsw_sv:
     sta (TB_PTR),y                      // hwbuf[cur][y]
     jmp _tsw_sv
 _tsw_sv_done:
+_tsw_resume:                         // task_exit enters here (IRQs off, TB_PTR2 set)
 
     ldx ts_target
     lda t_hwsp,x
@@ -563,6 +510,15 @@ _tsw_ld_done:
     lda ts_target
     sta ts_cur
     cli
+    rts
+
+// _tsw_ptr2 — TB_PTR2 = the block (= HW-stack image) of task ts_target.
+_tsw_ptr2:
+    ldx ts_target
+    lda t_blk_lo,x
+    sta TB_PTR2
+    lda t_blk_hi,x
+    sta TB_PTR2+1
     rts
 
 // -----------------------------------------------------------------------------
@@ -606,49 +562,10 @@ task_exit:
     stx _tex_dying
     lda #0
     sta t_state,x
-    sta t_scr_lo,x
-    sta t_scr_hi,x
-    ldy #MAX_TASKS-1
-_tex_out:
-    txa
-    cmp t_out,y
-    bne !+
-    lda #0
-    sta t_out,y                      // printed on the dying console → 0
-!:
-    dey
-    bpl _tex_out
-    cpx CON_VIS
-    bne !+
-    jsr con_next                     // X = dying: skipped (t_state = 0)
-!:
-    jsr con_service
-    jsr ts_pick_next                 // X = another active task (task 0 at worst)
-    stx ts_target
-    jsr ts_load_target_zp
-    ldx ts_target
-    lda t_blk_lo,x
-    sta TB_PTR2
-    lda t_blk_hi,x
-    sta TB_PTR2+1
-    sei
-    lda t_hwsp,x
-    tax
-    txs                              // S = target SP first (see task_switch)
-    tay
-_tex_loop:
-    iny
-    beq _tex_done
-_tex_ld:
-    lda (TB_PTR2),y                      // hwbuf[target][y]
-    sta $0100,y
-    jmp _tex_loop
-_tex_done:
-    lda ts_target
-    sta ts_cur
-    cli
-    // Now running on the target's stacks: recycle the dying task's block
-    // (link = its first word; the HW image never uses $0100/$0101).
+    jsr con_close_x                  // console.asm: its console goes with it
+    // Recycle the block (link = its first word; the HW image never uses
+    // $0100/$0101). We are still running on the stacks inside it, which is
+    // fine: nothing can SPAWN into it before the switch below.
     ldx _tex_dying
     lda t_blk_lo,x
     sta TB_PTR
@@ -664,7 +581,20 @@ _tex_done:
     sta tb_free
     lda TB_PTR+1
     sta tb_free+1
-    rts
+    // Hand over to another task. ts_pick_next answers ts_cur when nobody
+    // else can run right now (they all sleep or wait in RECV) — but this
+    // task is gone, and "switching" to it would restart it from its stale
+    // stack image. Idle here until one wakes: the IRQ counts the sleepers
+    // down and latches breaks; task 0 always exists.
+_tex_pick:
+    jsr ts_pick_next
+    cpx _tex_dying
+    beq _tex_pick
+    stx ts_target
+    jsr ts_load_target_zp
+    jsr _tsw_ptr2                    // TB_PTR2 = the target's HW image
+    sei
+    jmp _tsw_resume                  // the loading half of task_switch
 
 // -----------------------------------------------------------------------------
 // task_gc_mark_all — mark the roots of every active task (RS, channels,
@@ -755,7 +685,7 @@ _tgg_rts:
 
 // --- YIELD() → NONE — cooperative switch to the next active task ------------
 builtin_yield:
-    preamble_call(0, 0)
+    jsr preamble_call_0_0
     jsr task_switch
     jmp postamble_return_none
 
@@ -810,25 +740,15 @@ _bsp_got:
     lda W0+1
     sta t_func_hi,x
 
-    // Task block: free list first, else carve from the handle end (one
-    // gc_collect retry, then ERR_OOM). gc_collect clobbers W0-W3; the body
-    // is rooted via the args tuple on the caller RS and saved in t_func.
-    lda tb_free
-    ora tb_free+1
-    beq _bsp_carve
-    lda tb_free
-    sta t_blk_lo,x
-    sta W2
-    lda tb_free+1
-    sta t_blk_hi,x
-    sta W2+1
-    ldy #0
-    lda (W2),y
-    sta tb_free
-    iny
-    lda (W2),y
-    sta tb_free+1
-    jmp _bsp_have_blk
+    // Task block: the head of the free list; when the list is empty, carve
+    // one from the handle end first (one gc_collect retry, then ERR_OOM) and
+    // put it on the list. The block STAYS on the list until the task is
+    // complete (unlinked just before t_state = 1 below): the allocations in
+    // between can panic with ERR_OOM, and a block taken off the list by then
+    // would be lost for good. gc_collect clobbers W0-W3; the body is rooted
+    // via the args tuple on the caller RS and saved in t_func.
+    lda tb_free+1                    // (no block lives in page 0)
+    bne _bsp_have_blk
 _bsp_carve:
     lda #0
     sta ALLOC_GC_TRIED
@@ -859,8 +779,24 @@ _bsp_carve_ok:
     lda #>TASK_BLOCK_SIZE
     sta W1+1
     ldx _bsp_slot
-    jsr _tb_carve
+    jsr _tb_carve                    // t_blk[X] = the new block
+    lda t_blk_lo,x
+    sta tb_free
+    sta W2
+    lda t_blk_hi,x
+    sta tb_free+1
+    sta W2+1
+    ldy #0                           // its link: the list was empty
+    tya
+    sta (W2),y
+    iny
+    sta (W2),y
 _bsp_have_blk:
+    ldx _bsp_slot
+    lda tb_free
+    sta t_blk_lo,x
+    lda tb_free+1
+    sta t_blk_hi,x
 
     // Result channel: an empty list, rooted on the caller RS until the
     // slot goes active (t_res is only a root for active tasks).
@@ -920,7 +856,9 @@ _bsp_have_scope:
     lda RV+1
     sta (W2),y
 
-    // Zero the task's ZP-save block.
+    // Zero the task's context image (a recycled block holds the previous
+    // owner's): the ZP fields are seeded below; a clean lexer indent state
+    // and an empty line editor are all zero.
     lda #<TB_ZPSAVE
     ldy #>TB_ZPSAVE
     jsr _tb_ptr
@@ -928,8 +866,8 @@ _bsp_have_scope:
     sta W3
     lda TB_PTR+1
     sta W3+1                         // W3 = zpsave base
-    ldy #ZPS_N-1
-    lda #0
+    ldy #TB_CTX_N-1                  // the whole context image: ZP file,
+    lda #0                           // lexer state, line editor
 _bsp_zero:
     sta (W3),y
     dey
@@ -981,6 +919,14 @@ _bsp_zero:
     sta W2
     lda t_blk_hi,x
     sta W2+1                         // W2 = hwbuf (TB_HWBUF = 0)
+    // Nothing below can fail: take the block off the free list (the link is
+    // its first word; the HW image never uses $0100/$0101).
+    ldy #0
+    lda (W2),y
+    sta tb_free
+    iny
+    lda (W2),y
+    sta tb_free+1
     ldy #$FE
     lda #<(task_bootstrap-1)
     sta (W2),y
@@ -989,18 +935,6 @@ _bsp_zero:
     sta (W2),y
     lda #$FD
     sta t_hwsp,x
-
-    // Clean lexer indent state for the fresh task: all zero (depth 0,
-    // stack[0]=0). parser_exec/lexer_init will set it up on entry.
-    lda #<TB_INDENT
-    ldy #>TB_INDENT
-    jsr _tb_ptr
-    ldy #16
-    lda #0
-_bsp_ind:
-    sta (TB_PTR),y
-    dey
-    bpl _bsp_ind
 
     lda #1
     sta t_state,x
@@ -1041,14 +975,7 @@ _brecv_loop:
     lda #0
     sta t_wait_lo,x
     sta t_wait_hi,x
-    ldy #H_PTR
-    lda (W0),y
-    sta W2
-    iny
-    lda (W0),y
-    sta W2+1
-    ldy #O_LEN
-    lda (W2),y
+    jsr block_w0_to_w2           // W2 = block; A = O_LEN low, Y = 0
     iny
     ora (W2),y
     bne _brecv_pop
@@ -1078,8 +1005,6 @@ _fs_push_zero:
 // N is taken as a 16-bit count (low word of the int). SLEEP(0) just yields.
 builtin_sleep:
     jsr preamble_call_1_1_w0
-    ldy #H_TYPE
-    lda (W0),y
     cmp #TYPE_INT
     beq !+
     jmp panic_type
@@ -1094,8 +1019,8 @@ builtin_sleep:
 _bsl_loop:
     jsr task_switch
     ldx ts_cur
-    lda t_wake_lo,x
-    ora t_wake_hi,x
+    lda t_wake_hi,x                  // high byte first (see _ts_runnable)
+    ora t_wake_lo,x
     beq _bsl_done
     jsr task_brk_check               // (panic_break cancels the sleep)
     jmp _bsl_loop
@@ -1142,7 +1067,7 @@ _bk_next:
 // task 0 (it has no channel). KILL(TASKS()[N]) ends task N. t_res goes stale
 // when a task exits (task_exit clears t_state only), so t_state decides.
 builtin_tasks:
-    preamble_call(0, 0)
+    jsr preamble_call_0_0
     lda #MAX_TASKS
     jsr list_alloc                   // RV = list of MAX_TASKS null slots
     jsr deref_RV_to_W2               // W2 = payload (nothing allocates below)

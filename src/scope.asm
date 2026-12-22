@@ -80,8 +80,7 @@ scope_push_child:
     rs_push(W0)                      // RS: [..., old_scope]
     jsr dict_alloc                   // RV = empty dict
     jsr rs_push_rv                   // RS: [..., old, new]
-    rs_peek(W0)
-    rs_push(W0)
+    jsr rs_dup
     rs_push_const(STR_PARENT)
     rs_push(ROOT_SCOPE)
     jmp dict_set                     // consumes 3 → RS: [..., old, new]

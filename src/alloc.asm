@@ -63,6 +63,14 @@ alloc_init:
     rts
 
 // -----------------------------------------------------------------------------
+// alloc_str — alloc with ALLOC_TYPE = TYPE_STR (ALLOC_SIZE preset).
+// -----------------------------------------------------------------------------
+alloc_str:
+    lda #TYPE_STR
+    sta ALLOC_TYPE
+    // fall through
+
+// -----------------------------------------------------------------------------
 // alloc — allocate a heap object + handle.
 //   in:  ALLOC_SIZE (word), ALLOC_TYPE (byte) — preset in ZP by caller
 //   out: RV = handle address. OOM is a fatal panic, not a return value.
@@ -536,18 +544,7 @@ heap_realloc:
 hr_try:
     rs_peek(W0)                   // W0 = handle (stable across GC)
     // W2 = H_PTR, W3 = old total (H_SIZE, header included)
-    ldy #H_PTR
-    lda (W0),y
-    sta W2
-    iny
-    lda (W0),y
-    sta W2+1
-    ldy #H_SIZE
-    lda (W0),y
-    sta W3
-    iny
-    lda (W0),y
-    sta W3+1
+    jsr hptr_size_w0_to_w2w3
 
     // B0:B1 = new total = ALLOC_SIZE + O_HEADER
     clc

@@ -26,7 +26,7 @@ What this is
 Admiral64 is a self-hosted environment that boots from a `.PRG` on disk and gives you:
 
  - an interactive shell that is itself an Admiral program on the disk (`sh`, imported at boot — edit it to change the prompt or add startup commands); the kernel supplies the line editor and history recall (`INPUT(prompt [, hist])`), the shell does the rest (auto-printing of expressions, `_`, `HIST`; BASIC-style `PRINT X,` suppresses the newline),
- - a Python-inspired language with dynamic typing, first-class strings-as-functions, exceptions, and `me`-bound methods inside dicts,
+ - a Python-inspired language with dynamic typing, first-class strings-as-functions, and `me`-bound methods inside dicts,
  - a gap-buffer text editor (`IMPORT "EDIT"`, then `EDIT(s)` from any task) for writing programs without leaving Admiral,
  - a 1541 floppy filesystem with object-graph `save()` / `load()`,
  - 32-bit signed integers (two's-complement, wraparound on overflow), 48-bit floats, lists, tuples, dicts, booleans, and `None`,
@@ -36,7 +36,7 @@ Admiral64 is a self-hosted environment that boots from a `.PRG` on disk and give
  - preemptive multitasking (up to four tasks) with `SPAWN()` and list-backed channels (`SEND` / `RECV` / `SLEEP`) — see below,
  - consoles: fullscreen text screens, one per task (like Linux virtual consoles), switched with CTRL+C= — see below.
 
-Everything is written in 6510 assembly and assembles into one ~30 KB `admiral.prg`. There is no operating system underneath — Admiral *is* the operating system once it loads.
+Everything is written in 6510 assembly and assembles into one ~26 KB `admiral.prg`. There is no operating system underneath — Admiral *is* the operating system once it loads.
 
 <h6>The shell</h6>
 
@@ -102,7 +102,7 @@ KILL(T)                    # from here, once you are back
  - This is, frankly, a toy. It exists for the intellectual fun of squeezing a modern-feeling language into 8-bit constraints and for the joy of wrestling with the 6510. It is **not** a performance-tuned production runtime — large stretches of the code could easily be made 2-5x faster or smaller with a profiler, an AST cache, and a few weekends.
  - Everything written in pure 6510 assembly (KickAssembler syntax).
  - Memory split, rounded:
-   - ~50% heap (data + handles, ~30 KB across the upper-RAM gaps)
+   - ~50% heap (data + handles, ~33 KB across the upper-RAM gaps)
    - 1 KB software root stack (RS) + 1 KB software frame stack (FS)
    - the rest is interpreter code under $8000
  - Direct one-pass Pratt-parser interpreter — no bytecode, no AST cache. Slow, but compact and obvious.
@@ -127,6 +127,8 @@ This is a personal-fun project, not a polished product:
 
  - The interpreter is one-pass and could be a lot faster.
  - Integers are fixed 32-bit and wrap on overflow (no arbitrary precision); only division by zero traps.
- - Error reporting is minimal. You get a one-byte error code and a recovery to the prompt.
+ - Error reporting is minimal. You get a one-byte error code (`?ERR XX`) and a recovery to the prompt; there are no exceptions to catch. The codes: `01` out of memory, `02` division by zero, `03` overflow (a float result out of range, `LOG`/`SQRT` of a negative number, `CHR` outside 0..255), `04` syntax, `05` type (an operand or argument of the wrong type, an unknown method, text that is not a number in `INT`/`FLOAT`), `06` wrong number of arguments, `07` disk, `08` break (RUN/STOP, `KILL`), `09` no free task, `0A` stack overflow, `0B` unbound name, `0C` index (a subscript outside the list/tuple/string, `POP` from an empty list, `DEL` of a key that is not there).
+ - Subscripts are checked: `L[I]`, `S[I]` and `L[I] = X` take an integer from `-LEN` to `LEN-1` (negative counts from the end), anything else is error `0C`; slices clip like Python's. `L.INSERT(I, X)` clips too. `TRUE` and `FALSE` count as 1 and 0 in arithmetic. Tuples are immutable and have no methods.
+ - A dict literal closes at the first `>` on its own level, so a comparison inside one goes in parentheses (`<"OK": (A > B)>`), and a literal directly followed by `==` needs a space (`<1: 2> == D`).
  - RESTORE pauses everything (red border) until pressed again; that is the only debugger.
  - Bitmap graphics exist (hi-res + multicolor) but switching into them is a `BITMAP()` into a smaller-heap memory config, not a live mode flip. No sprites, no sound, no virtual memory. Just enough to play with the language.

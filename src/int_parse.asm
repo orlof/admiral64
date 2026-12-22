@@ -43,8 +43,7 @@ _ipd_loop:
     jmp _ipd_loop
 
 _ip_done:
-    jsr alloc_int_b0
-    jmp postamble
+    jmp int_post_b0              // RV = the INT in B0..B3; return
 
 // -----------------------------------------------------------------------------
 // int_parse_hex — "0xNN" / "0XNN". Body chars 0-9, a-f, A-F.
@@ -62,25 +61,12 @@ int_parse_hex:
 _iph_loop:
     lda B4
     cmp B5
-    bne _iph_go
-    jmp _ip_done
+    beq _ip_done
 _iph_go:
-    asl B0                       // acc <<= 4
-    rol B1
-    rol B2
-    rol B3
-    asl B0
-    rol B1
-    rol B2
-    rol B3
-    asl B0
-    rol B1
-    rol B2
-    rol B3
-    asl B0
-    rol B1
-    rol B2
-    rol B3
+    jsr shl_b0                       // acc <<= 4
+    jsr shl_b0
+    jsr shl_b0
+    jsr shl_b0
     ldy B4
     lda (W0),y
     cmp #'9'+1
@@ -125,10 +111,7 @@ _ipb_loop:
     bne _ipb_go
     jmp _ip_done
 _ipb_go:
-    asl B0                       // acc <<= 1
-    rol B1
-    rol B2
-    rol B3
+    jsr shl_b0                       // acc <<= 1
     ldy B4
     lda (W0),y
     sec
@@ -150,18 +133,9 @@ _acc_mul10:
     sta W3
     lda B3
     sta W3+1
-    asl B0                       // acc <<= 3
-    rol B1
-    rol B2
-    rol B3
-    asl B0
-    rol B1
-    rol B2
-    rol B3
-    asl B0
-    rol B1
-    rol B2
-    rol B3
+    jsr shl_b0                       // acc <<= 3
+    jsr shl_b0
+    jsr shl_b0
     asl W2                       // temp <<= 1
     rol W2+1
     rol W3

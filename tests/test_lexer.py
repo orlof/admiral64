@@ -577,3 +577,206 @@ def test_get_token_as_string_preserves_lex_state(h):
     _next(h); assert _kind(h) == TK_INDENT
     _next(h); assert _kind(h) == TK_NAME
     assert _materialize(h) == b"y"
+
+
+# --- frameless lexer: registers, snapshots, block skip ------------------------
+
+FSP = 0x02
+WB_LO, WB_HI = 0x10, 0x20          # W0-W3, B0-B7
+
+
+def _fill_wb(h):
+    for i in range(WB_LO, WB_HI):
+        h.mpu.memory[i] = 0xA0 + (i - WB_LO)
+
+
+def _wb(h) -> list[int]:
+    return list(h.mpu.memory[WB_LO:WB_HI])
+
+
+def test_lexer_leaves_register_file_alone(h):
+    """lexer_init / lexer_next / lexer_get_token_as_string build no frame and
+    use none of W0-W3 / B0-B7: the parser's registers survive every token,
+    whatever its kind."""
+    src = ('IF abc_1 >= 0x1F:\n    x **= 1.5e3 # c\n\n    "a\\x41\\n" . y <<= 0b1\n'
+           'ELSE:\n    [1, 2](.5) != ~ @ { } ; z // 3\n')
+    _place_source(h, src)
+    _fill_wb(h)
+    want = _wb(h)
+    fsp = h.read_word(FSP)
+    h.call("lexer_init")
+    assert _wb(h) == want
+    n = 0
+    while _kind(h) != TK_EOF:
+        if _kind(h) in (TK_NAME, TK_STR, TK_INT, TK_HEX, TK_BIN, TK_FLOAT_LIT):
+            h.call("lexer_get_token_as_string")
+            assert _wb(h) == want
+        _next(h)
+        assert _wb(h) == want
+        n += 1
+    assert n > 40
+    assert h.read_word(FSP) == fsp            # and no frame is left behind
+
+
+def _state(h):
+    m = h.mpu.memory
+    aux = h.sym["indent_stack"]
+    return (_kind(h), _span(h), h.read_word(LEX_PTR), m[LEX_INDENT_TARGET],
+            m[LEX_INDENT_CURRENT], bytes(m[aux:aux + 19]))
+
+
+def test_lexer_reload_keeps_the_snapshot(h):
+    """lexer_reload goes back to the snapshot on FS top as often as asked and
+    leaves it there (a loop's head); lexer_restore pops it."""
+    _init_and_run(h, "WHILE a:\n    IF b:\n        (c)\n    d\ne\n")
+    _next(h)                                   # at `a`
+    fsp0 = h.read_word(FSP)
+    h.call("lexer_save")
+    fsp1 = h.read_word(FSP)
+    assert fsp0 - fsp1 == 32
+    want = _state(h)
+    for steps in (3, 9, 1):
+        for _ in range(steps):
+            _next(h)
+        assert _state(h) != want
+        h.call("lexer_reload")
+        assert _state(h) == want
+        assert h.read_word(FSP) == fsp1        # still there
+    for _ in range(6):
+        _next(h)
+    h.call("lexer_restore")
+    assert _state(h) == want
+    assert h.read_word(FSP) == fsp0
+
+
+def test_lexer_snapshot_follows_a_moved_source(h):
+    """A snapshot holds offsets: when the source's payload moves between save
+    and reload (a compaction), the reloaded pointers are in the new place."""
+    text = "a = [1, 2]\nb\n"
+    handle = _place_source(h, text)
+    h.call("lexer_init")
+    _next(h)                                   # at `=`
+    h.call("lexer_save")
+    _next(h); _next(h)
+    old = h.read_word(handle)                  # H_PTR
+    new = old + 0x180
+    n = len(text) + 2
+    h.write_bytes(new, h.read_bytes(old, n))
+    h.write_bytes(old, [0xEE] * n)
+    h.write_word(handle, new)
+    h.call("lexer_restore")
+    assert _kind(h) == TK_ASSIGN and _span(h) == b"="
+    assert h.read_word(LEX_PTR) == new + 2 + 3
+    assert h.read_word(LEX_END) == new + n
+    got = []
+    while _kind(h) != TK_EOF:
+        got.append(_span(h)); _next(h)
+    assert got == [b"=", b"[", b"1", b",", b"2", b"]", b"\n", b"b", b"\n"]
+
+
+def _skip_at_indent(h):
+    assert _kind(h) == TK_INDENT
+    h.call("lexer_skip_block")
+
+
+@pytest.mark.parametrize("nl", ["\n", "\r", "\r\n"])
+def test_skip_block_lands_after_the_dedent(h, nl):
+    """lexer_skip_block skips the block's lines as text — nested blocks, blank
+    lines and comment lines at any column included — and leaves the token
+    after the block's DEDENT current."""
+    src = nl.join(["IF a:",
+                   "    b = '#' + \"x:\"",
+                   "",
+                   "# c at column 0",
+                   "    IF d:",
+                   "        e",
+                   "      # deeper comment",
+                   "    f",
+                   "g = 1",
+                   ""])
+    _init_and_run(h, src)
+    while _kind(h) != TK_INDENT:
+        _next(h)
+    _skip_at_indent(h)
+    assert (_kind(h), _span(h)) == (TK_NAME, b"g")
+    m = h.mpu.memory
+    assert m[LEX_INDENT_TARGET] == 0 and m[LEX_INDENT_CURRENT] == 0
+    assert m[h.sym["indent_depth"]] == 0
+    _next(h); assert _kind(h) == TK_ASSIGN
+
+
+def test_skip_block_inner_block_leaves_the_outer_one(h):
+    """Skipping an inner block stops at the next line of the enclosing block;
+    leaving two levels at once leaves the second DEDENT as the current token."""
+    _init_and_run(h, "IF a:\n    IF b:\n        c\n    d\nIF e:\n    IF f:\n        g\nh\n")
+    seen = 0
+    while seen < 2:
+        _next(h)
+        seen += _kind(h) == TK_INDENT
+    _skip_at_indent(h)                         # the `c` block
+    assert (_kind(h), _span(h)) == (TK_NAME, b"d")
+    assert h.mpu.memory[LEX_INDENT_CURRENT] == 1
+    seen = 0
+    while seen < 2:
+        _next(h)
+        seen += _kind(h) == TK_INDENT
+    _skip_at_indent(h)                         # the `g` block: two levels end
+    assert _kind(h) == TK_DEDENT
+    _next(h); assert (_kind(h), _span(h)) == (TK_NAME, b"h")
+
+
+@pytest.mark.parametrize("tail", ["", "\n", "\n\n   ", "  # end"])
+def test_skip_block_to_the_end_of_the_source(h, tail):
+    _init_and_run(h, "IF a:\n    IF b:\n        c" + tail)
+    seen = 0
+    while seen < 2:
+        _next(h)
+        seen += _kind(h) == TK_INDENT
+    _skip_at_indent(h)
+    assert _kind(h) == TK_DEDENT               # the outer block's
+    _next(h); assert _kind(h) == TK_EOF
+    _next(h); assert _kind(h) == TK_EOF
+
+
+def test_nul_ends_the_source(h):
+    """A NUL byte is the end of the source wherever it stands: after a token,
+    in a comment — and inside a string literal, which is then unterminated."""
+    _init_and_run(h, "a # c\x00 b")
+    assert _kind(h) == TK_NAME
+    _next(h); assert _kind(h) == TK_NEWLINE
+    _next(h); assert _kind(h) == TK_EOF
+    _next(h); assert _kind(h) == TK_EOF
+
+
+def test_nul_in_string_is_unterminated(h):
+    _place_source(h, 'x = "a\x00b"')
+    h.call("lexer_init")
+    _next(h)
+    h.call("lexer_next", expect_panic=True)
+    assert h.mpu.memory[0x27] == ERR_LEX
+
+
+@pytest.mark.parametrize("src,spans", [
+    ("a++b", [b"a", b"+", b"+", b"b"]),
+    ("a--b", [b"a", b"-", b"-", b"b"]),
+    ("a&&b", [b"a", b"&", b"&", b"b"]),
+    ("a===b", [b"a", b"==", b"=", b"b"]),
+    ("a<<<b", [b"a", b"<<", b"<", b"b"]),
+    ("a***=b", [b"a", b"**", b"*=", b"b"]),
+    ("a>>>=b", [b"a", b">>", b">=", b"b"]),
+    ("a<=>b", [b"a", b"<=", b">", b"b"]),
+    ("a~=b", [b"a", b"~", b"=", b"b"]),
+])
+def test_operator_runs_split_greedily(h, src, spans):
+    toks = _drive(h, src)
+    assert [t[1] for t in toks[:-1]] == spans
+
+
+def test_long_name_token_as_string(h):
+    """A span of 256 bytes or more takes the general copy loop."""
+    name = "".join(chr(0x41 + i % 26) for i in range(700))
+    _init_and_run(h, name + " z")
+    assert _kind(h) == TK_NAME
+    assert _materialize(h) == name.encode()
+    _next(h)
+    assert _materialize(h) == b"z"

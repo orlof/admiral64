@@ -198,8 +198,7 @@ _br_loop:
     bne _br_done
 
     // list.append(list, current)
-    rs_peek(W0)                  // W0 = list (TOS)
-    rs_push(W0)
+    jsr rs_dup  // W0 = list (TOS)
     lda B0
     sta W0
     lda B1
@@ -255,8 +254,6 @@ _bbool_false:
 // =============================================================================
 builtin_abs:
     jsr preamble_call_1_1_w0
-    ldy #H_TYPE
-    lda (W0),y
     cmp #TYPE_INT
     beq _babs_int
     cmp #TYPE_BOOL
@@ -294,39 +291,14 @@ _babs_float:
 // =============================================================================
 builtin_chr:
     jsr preamble_call_1_1_w0
-    ldy #H_TYPE
-    lda (W0),y
-    cmp #TYPE_INT
-    beq _bchr_ok
-    cmp #TYPE_BOOL
-    beq _bchr_ok
-    jmp panic_type
-_bchr_ok:
-    ldy #H_TYPE
-    lda (W0),y
-    cmp #TYPE_INT
-    bne _bchr_boxed
-    ldy #0
-    lda (W0),y                   // inline int: low byte
-    sta B0
-    jmp _bchr_alloc
-_bchr_boxed:
-    jsr deref_W0_to_W2           // BOOL: boxed payload byte
-    ldy #0
-    lda (W2),y
-    sta B0
-_bchr_alloc:
-    lda #1
-    sta ALLOC_SIZE
-    lda #0
-    sta ALLOC_SIZE+1
-    lda #TYPE_STR
-    sta ALLOC_TYPE
-    jsr alloc                    // RV = new 1-byte STR
-
-    jsr deref_RV_to_W2           // Y = 0 at exit
-    lda B0
-    sta (W2),y
+    jsr int_load_a               // B0..B3 = code; ERR_TYPE unless a number
+    lda B1
+    ora B2
+    ora B3
+    beq !+
+    jmp panic_overflow           // not 0..255
+!:
+    jsr str_alloc_1_b0           // RV = the 1-char string
     jmp postamble
 
 // =============================================================================
@@ -336,8 +308,6 @@ _bchr_alloc:
 // =============================================================================
 builtin_ord:
     jsr preamble_call_1_1_w0
-    ldy #H_TYPE
-    lda (W0),y
     cmp #TYPE_STR
     beq _bord_ok
     jmp panic_type
@@ -362,8 +332,6 @@ _bord_have:
 // =============================================================================
 builtin_int:
     jsr preamble_call_1_1_w0
-    ldy #H_TYPE
-    lda (W0),y
     cmp #TYPE_INT
     beq _bint_passthrough
     cmp #TYPE_BOOL
@@ -409,6 +377,18 @@ _bint_from_str:
     dec B1
     beq _bint_value_error            // string was just "-"
 _bint_str_no_sign:
+    // Digits only: int_parse_dec trusts its input (the lexer hands it a
+    // checked span), and INT("12X") used to come back as a number.
+    ldy B1
+!:
+    dey
+    lda (W2),y
+    cmp #'0'
+    bcc _bint_value_error
+    cmp #'9' + 1
+    bcs _bint_value_error
+    cpy #0
+    bne !-
     lda W2
     sta W0
     lda W2+1
@@ -434,8 +414,6 @@ _bint_value_error:
 // =============================================================================
 builtin_float:
     jsr preamble_call_1_1_w0
-    ldy #H_TYPE
-    lda (W0),y
     cmp #TYPE_FLOAT
     beq _bflt_passthrough
     cmp #TYPE_INT
@@ -553,38 +531,29 @@ _c2f_float:
 // =============================================================================
 builtin_str:
     jsr preamble_call_1_1_w0
-    ldy #H_TYPE
-    lda (W0),y
 
     cmp #TYPE_STR
-    bne !next+
-    jmp _bstr_passthrough
+    beq _bstr_passthrough
 !next:
     cmp #TYPE_NAME
-    bne !next+
+    beq _bstr_passthrough
     // Names share TYPE_STR's payload layout; treat as a string.
     // print/repr of `globals()` keys land here.
-    jmp _bstr_passthrough
 !next:
     cmp #TYPE_INT
-    bne !next+
-    jmp _bstr_int
+    beq _bstr_int
 !next:
     cmp #TYPE_BOOL
-    bne !next+
-    jmp _bstr_bool
+    beq _bstr_bool
 !next:
     cmp #TYPE_NONE
-    bne !next+
-    jmp _bstr_none
+    beq _bstr_none
 !next:
     cmp #TYPE_FLOAT
-    bne !next+
-    jmp _bstr_float
+    beq _bstr_float
 !next:
     cmp #TYPE_LIST
-    bne !next+
-    jmp _bstr_list
+    beq _bstr_list
 !next:
     cmp #TYPE_TUPLE
     bne !next+
@@ -602,7 +571,6 @@ builtin_str:
     ldx #>STR_CODE
     jmp postamble_set_rv_ax
 !next:
-    jmp _bstr_type_err
 _bstr_type_err:
     jmp panic_type
 
@@ -644,6 +612,19 @@ _bstr_none:
 // shared finish that toggles the bit back, restoring state for the outer
 // call (or leaving it clean at the top level). Same trick as DCPU's
 // TYPE_EXTENSION-bit toggle in dict_repr.
+// _acc_cat — append to the string being accumulated on RS top.
+//   in:  RS top = accum; RV = the piece (_acc_cat) or A:X = the address of a
+//        static string (_acc_cat_ax).
+//   out: RS top = RV = accum ++ piece (a new string; array_merge consumes
+//        both operands, which stay rooted on RS while it runs).
+_acc_cat_ax:
+    sta RV
+    stx RV+1
+_acc_cat:
+    jsr rs_push_rv
+    jsr array_merge
+    jmp rs_push_rv
+
 // Common entry for the three container str()-paths. Loads W0 from arg 0,
 // XOR-toggles FLAG_RENDERING, and returns with A = post-AND result so the
 // caller's beq routes recursion (FLAG was set → A=0 → Z=1) vs render
@@ -756,30 +737,22 @@ _repr_w0:
     lda #1
     jsr tuple_alloc                    // RV = empty 1-tuple. Preserves W/B.
     rs_pop(W1)                          // W1 = original value (was W0)
-    lda RV
-    sta W0
-    lda RV+1
-    sta W0+1
+    jsr rv_to_w0
     lda #0
     jsr tuple_set_leaf                  // tuple[0] = W1
     rs_push(RV)                         // root tuple as the args arg
-    jsr builtin_repr                    // consumes tuple, RV = repr
-    rts
+    jmp builtin_repr                    // consumes tuple, RV = repr
 
 _str_w0:
     rs_push(W0)
     lda #1
     jsr tuple_alloc
     rs_pop(W1)
-    lda RV
-    sta W0
-    lda RV+1
-    sta W0+1
+    jsr rv_to_w0
     lda #0
     jsr tuple_set_leaf
     rs_push(RV)
-    jsr builtin_str
-    rts
+    jmp builtin_str
 
 // -----------------------------------------------------------------------------
 // _bstr_render_seq — render a LIST or TUPLE as "OPEN e0, e1, ... CLOSE".
@@ -801,9 +774,7 @@ _bstr_render_seq:
 
     // Container length word → B0:B1.
     rs_peek_at(W0, 1)
-    jsr deref_W0_to_W2                // A:X = O_LEN word
-    sta B0
-    stx B1
+    jsr deref_W0_len_b0
 
     // Index word B2:B3 = 0.
     lda #0
@@ -821,8 +792,7 @@ _brs_loop:
 !go:
 
     // Fetch container[B2:B3] handle → W3.
-    rs_peek_at(W0, 1)
-    jsr deref_W0_to_W2                // W2 = payload base
+    jsr rs1_deref_w2  // W2 = payload base
     // W2 += 2*(B2:B3)
     lda B2
     asl
@@ -854,12 +824,7 @@ _brs_loop:
 
     // accum ++= element_str. RS is [container, accum] (builtin_repr consumed
     // its arg). We need [a, b] for array_merge: dup accum, push element_str.
-    rs_peek(W3)
-    rs_push(W3)                       // RS: [container, accum, accum_dup]
-    rs_push(RV)                       // RS: [container, accum, accum_dup, elem]
-    jsr array_merge                   // consumes top 2; RV = merged
-    rs_pop(W3)                        // discard old accum
-    rs_push(RV)                       // new accum
+    jsr _acc_cat                      // accum (RS top) ++= RV
 
     // If i+1 < N, append ", ".
     clc
@@ -874,12 +839,9 @@ _brs_loop:
     lda B5
     sbc B1
     bcs _brs_no_sep                   // i+1 >= N → no separator
-    rs_peek(W3)
-    rs_push(W3)
-    rs_push_const(STR_COMMA_SPACE)
-    jsr array_merge
-    rs_pop(W3)
-    rs_push(RV)
+    lda #<STR_COMMA_SPACE
+    ldx #>STR_COMMA_SPACE
+    jsr _acc_cat_ax                   // accum ++= that string
 _brs_no_sep:
     inc B2
     bne !+
@@ -896,8 +858,7 @@ _brs_close:
     lda B7
     sta W3+1
     rs_push(W3)
-    jsr array_merge                   // RV = final string
-    rts
+    jmp array_merge                   // RV = final string
 
 // -----------------------------------------------------------------------------
 // _bstr_render_dict — render a TYPE_DICT as "{k0: v0, k1: v1, ...}".
@@ -913,8 +874,7 @@ _bstr_render_dict:
     rs_push_const(STR_LCURLY)         // RS: [dict, accum=`{`]
 
     // Length word → B6:B7.
-    rs_peek_at(W0, 1)
-    jsr deref_W0_to_W2                // A:X = O_LEN word
+    jsr rs1_deref_w2  // A:X = O_LEN word
     sta B6
     stx B7
 
@@ -934,8 +894,7 @@ _brd_loop:
 !go:
 
     // Fetch dict.payload[B4:B5] = entry tuple handle → W3.
-    rs_peek_at(W0, 1)
-    jsr deref_W0_to_W2
+    jsr rs1_deref_w2
     // W2 += 2*(B4:B5)
     lda B4
     asl
@@ -986,20 +945,12 @@ _brd_loop:
     lda B1
     sta W0+1
     jsr _repr_w0                       // RV = key_str (quoted if str)
-    rs_peek(W3)
-    rs_push(W3)
-    rs_push(RV)
-    jsr array_merge                    // RV = accum ++ key_str
-    rs_pop(W3)
-    rs_push(RV)
+    jsr _acc_cat                      // accum (RS top) ++= RV
 
     // accum ++= ": ".
-    rs_peek(W3)
-    rs_push(W3)
-    rs_push_const(STR_COLON_SPACE)
-    jsr array_merge
-    rs_pop(W3)
-    rs_push(RV)
+    lda #<STR_COLON_SPACE
+    ldx #>STR_COLON_SPACE
+    jsr _acc_cat_ax                   // accum ++= that string
 
     // accum ++= repr(value).
     lda B2
@@ -1007,12 +958,7 @@ _brd_loop:
     lda B3
     sta W0+1
     jsr _repr_w0                       // RV = value_str (quoted if str)
-    rs_peek(W3)
-    rs_push(W3)
-    rs_push(RV)
-    jsr array_merge
-    rs_pop(W3)
-    rs_push(RV)
+    jsr _acc_cat                      // accum (RS top) ++= RV
 
     // If i+1 < N, append ", ".
     clc
@@ -1027,12 +973,9 @@ _brd_loop:
     lda B1
     sbc B7
     bcs _brd_no_sep                   // i+1 >= N → no separator
-    rs_peek(W3)
-    rs_push(W3)
-    rs_push_const(STR_COMMA_SPACE)
-    jsr array_merge
-    rs_pop(W3)
-    rs_push(RV)
+    lda #<STR_COMMA_SPACE
+    ldx #>STR_COMMA_SPACE
+    jsr _acc_cat_ax                   // accum ++= that string
 _brd_no_sep:
     inc B4
     bne !+
@@ -1044,8 +987,7 @@ _brd_close:
     rs_peek(W3)
     rs_push(W3)
     rs_push_const(STR_RCURLY)
-    jsr array_merge
-    rts
+    jmp array_merge
 
 // =============================================================================
 // builtin_rnd([start[, end]]) — random number, mirroring Admiral semantics.
@@ -1091,9 +1033,7 @@ _brnd_two:
     jsr _brnd_push_num
 _brnd_common:
     jsr cast_common_number_type       // both INT or both FLOAT
-    rs_peek(W0)
-    ldy #H_TYPE
-    lda (W0),y
+    jsr rs_peek_w0_type
     cmp #TYPE_FLOAT
     beq _brnd_float
 
@@ -1138,8 +1078,7 @@ _brnd_num_ok:
 
 // RS: [.., start, end] → push end, start (for sub: minuend deeper).
 _brnd_push_end_start:
-    rs_peek_at(W0, 1)
-    rs_peek_at(W1, 0)
+    jsr rs_peek2_w0_w1
     rs_push(W1)
     jmp rs_push_w0
 
@@ -1178,8 +1117,6 @@ _brnd_alloc_rand:
 // =============================================================================
 builtin_repr:
     jsr preamble_call_1_1_w0
-    ldy #H_TYPE
-    lda (W0),y
     cmp #TYPE_STR
     beq _brepr_quote
 
@@ -1203,8 +1140,6 @@ _brepr_quote:
 // =============================================================================
 builtin_type:
     jsr preamble_call_1_1_w0
-    ldy #H_TYPE
-    lda (W0),y
     sta B0
     jmp postamble_set_rv_int_b0
 
@@ -1253,7 +1188,7 @@ builtin_locals:
     sta RV
     lda ROOT_SCOPE+1,x
     sta RV+1
-    preamble_call(0, 0)
+    jsr preamble_call_0_0
     jmp postamble
 
 // =============================================================================
@@ -1265,7 +1200,7 @@ builtin_locals:
 // Mirrors Admiral's `built_in_mem` (builtin.dasm16:232).
 // =============================================================================
 builtin_mem:
-    preamble_call(0, 0)
+    jsr preamble_call_0_0
     jsr gc_collect
 
     sec
@@ -1303,9 +1238,6 @@ builtin_cmp:
 // =============================================================================
 builtin_hex:
     jsr preamble_call_1_1_w0
-
-    ldy #H_TYPE
-    lda (W0),y
     cmp #TYPE_INT
     beq _bhex_int
     cmp #TYPE_BOOL
@@ -1483,41 +1415,30 @@ builtin_poke:
     tay                                 // X = Y = arity for strict preamble_call
     jsr _preamble_call                  // B7 = argc (1 = peek, 2 = poke)
 
-    // Address from inline-int handle bytes: H_PTR (offsets 0,1) holds the
-    // low 16 bits of the value. Going through deref_W0_to_W2 would chase
-    // H_PTR as if it were a heap pointer and read garbage at that address,
-    // so we read the address bytes directly here.
     arg_get(0, W0)
-    ldy #0
-    lda (W0),y
-    sta W1
-    iny
-    lda (W0),y
-    sta W1+1
+    jsr int_load_a                      // B0:B1 = address; ERR_TYPE unless a number
 
     dec B7                              // 1 (peek) → 0; 2 (poke) → 1
     bne _bpkp_poke
 
-    // peek path — bank MEM_IO only across the user-addr read; heap can lie
-    // under BASIC ROM ($A000-$BFFF) so heap accesses must stay in MEM_NORMAL.
     ldx $01
     ldy #MEM_IO
     sty $01
     ldy #0
-    lda (W1),y
+    lda (B0),y
     sta B0
     stx $01
     jmp postamble_set_rv_uint8_b0
 
 _bpkp_poke:
-    arg_get(1, W0)
-    ldy #0
-    lda (W0),y                          // inline int: low byte = value
+    arg_get(1, W1)
+    jsr int_load_b                      // B4 = value (low byte)
     ldx $01
     ldy #MEM_IO
     sty $01
     ldy #0
-    sta (W1),y
+    lda B4
+    sta (B0),y
     stx $01
     jmp postamble_return_none
 
@@ -1531,11 +1452,8 @@ _bpkp_poke:
 // =============================================================================
 builtin_code:
     jsr preamble_call_1_1_w0
-    ldy #H_TYPE
-    lda (W0),y
     cmp #TYPE_STR
-    beq !+
-    jmp _bcode_panic
+    bne _bcode_panic
 !:
 
     // Unified TYPE_CODE framing: every payload is a PIC plugin image.
@@ -1553,10 +1471,7 @@ builtin_code:
     sta ALLOC_SIZE+1
     jsr str_alloc                       // RV = new object (rooted below)
     rs_push(RV)                         // RS: [args, code]
-    lda RV
-    sta W0
-    lda RV+1
-    sta W0+1
+    jsr rv_to_w0
     ldy #H_TYPE
     lda #TYPE_CODE
     sta (W0),y                          // retag in place
@@ -1626,8 +1541,6 @@ _bcode_panic:
 // =============================================================================
 builtin_exec:
     jsr preamble_call_1_1_w0
-    ldy #H_TYPE
-    lda (W0),y
     cmp #TYPE_STR
     beq !+
     jmp panic_type
@@ -1665,7 +1578,7 @@ builtin_exec:
 //   truthy → bitmap-capable: reserve $DC00-$FFFF for the screen RAM +
 //            hi-res / multicolor bitmap (handle ceiling $DC00).
 // Sets GFX_CONFIG, then JMPs to boot — NEVER returns (re-enters the REPL).
-// boot resets the HW stack + RS/FS and re-snapshots the recovery state. The
+// boot resets the HW stack + RS/FS. The
 // workspace is wiped (it's a restart) — programs/data persist on disk.
 // (Named for the VIC's bitmap mode the reservation enables; this function
 // only sets up the memory map — the actual VIC mode flip happens later via
@@ -1761,7 +1674,7 @@ _bcur_alloc_int_b0:
 //   Raises ERR_DISK if the 1541 reports a non-zero status code.
 // =============================================================================
 builtin_format:
-    preamble_call(0, 0)
+    jsr preamble_call_0_0
 
     lda #<DOS_CMD_FORMAT
     sta W0
@@ -1808,7 +1721,7 @@ load_w0:
     sta W0+1                          // W0 = name ptr
     jsr disk_open_seq_r               // CHKIN lfn 2
 
-    jsr disk_deserialize              // RV = root handle; bails on early EOF
+    jsr disk_deserialize              // RV = root handle; 0 = empty stream
 
     rs_push(RV)                       // root via RS so close+status are safe
 
@@ -1817,11 +1730,10 @@ load_w0:
     cmp #20
     bcs _bld_disk_err
 
-    rs_pop(W0)
-    lda W0
-    sta RV
-    lda W0+1
-    sta RV+1
+    jsr rs_pop_rv
+    lda RV
+    ora RV+1
+    beq _bld_disk_err                 // no DOS error, yet not one record
     dec PAUSE_BLOCKED                 // happy-path balance
     rts
 
@@ -1893,8 +1805,6 @@ _bsv_disk_err:
 // =============================================================================
 builtin_rm:
     jsr preamble_call_1_1_w0          // W0 = filename handle
-    ldy #H_TYPE
-    lda (W0),y
     cmp #TYPE_STR
     bne _brm_type_err
     jsr deref_W0_to_W2                // W2 = name bytes, A = length
@@ -1945,7 +1855,7 @@ _brm_disk_err:
 //   Raises ERR_DISK if the post-read status is non-zero.
 // =============================================================================
 builtin_dir:
-    preamble_call(0, 0)
+    jsr preamble_call_0_0
 
     jsr disk_dir                       // RV = dict
 
@@ -1974,7 +1884,7 @@ _bdir_disk_err:
 // reads, the others yield meanwhile.
 // =============================================================================
 builtin_getc:
-    preamble_call(0, 0)
+    jsr preamble_call_0_0
     jsr kbd_getchar
     sta B0
     jsr str_alloc_1_b0
@@ -1988,7 +1898,7 @@ builtin_getc:
 // None.
 // =============================================================================
 builtin_key:
-    preamble_call(0, 0)
+    jsr preamble_call_0_0
     // Interactive wait → this task's shell-restart guard is satisfied.
     ldx ts_cur
     lda #0
@@ -2122,17 +2032,13 @@ builtin_str_lower:
     sta _bs_case_hi+1
     jsr preamble_call_1_1_w0
     rs_push(W0)
-    jsr deref_W0_to_W2
-    sta B0
-    stx B1
+    jsr deref_W0_len_b0
 
     lda B0
     sta ALLOC_SIZE
     lda B1
     sta ALLOC_SIZE+1
-    lda #TYPE_STR
-    sta ALLOC_TYPE
-    jsr alloc
+    jsr alloc_str
 
     rs_peek(W0)
     jsr deref_W0_to_W3
@@ -2199,8 +2105,7 @@ builtin_str_find:
 
     // Read args count from preamble's cached B7 — but we just clobbered B7
     // setting end_excl. Re-fetch from the args tuple to know how many args.
-    rs_peek(W0)                       // args_tuple
-    jsr deref_W0_to_W2                // A = args tuple element count (low byte; max ≤ 4)
+    jsr rs0_deref_w2  // A = args tuple element count (low byte; max ≤ 4)
     pha                               // save count
     cmp #3
     bcc _bfind_args_done_pop
@@ -2258,6 +2163,7 @@ _bfind_args_done_pop:
     // Push needle, haystack on RS for str_find_pos.
     arg_get(0, W0)
     arg_get(1, W1)
+    jsr need_str_w1                   // the needle must be a string
     rs_push(W1)                       // sub deeper
     rs_push(W0)                       // me top
     jsr str_find_pos                  // RV = pos word or $FFFF
@@ -2297,21 +2203,42 @@ _bfind_alloc:
 //   out: A = low, X = high.
 //   clobbers: W2, Y, B2.
 _bfind_read_signed_int:
-    // Inline int: low 16 bits are handle bytes 0 (lo) and 1 (hi).
-    ldy #0
+    ldy #H_TYPE
     lda (W0),y
-    pha
-    iny
+    cmp #TYPE_INT
+    bne _need_str_bad                 // start / end must be INTs
+    ldy #1
     lda (W0),y
     tax
-    pla
+    dey
+    lda (W0),y
     rts
 
 // --- str.startswith(prefix) -------------------------------------------------
 //   in:  args = (me, prefix)
 // =============================================================================
+// need_str_w0 / need_str_w1 — ERR_TYPE unless the handle in W0 / W1 is a
+// TYPE_STR. The string methods check their string arguments with these: the
+// receiver is a string by dispatch, an argument is whatever the caller wrote.
+//   clobbers: A, Y.
+need_str_w0:
+    ldy #H_TYPE
+    lda (W0),y
+    bne _need_str                     // always (type tags are non-zero)
+need_str_w1:
+    ldy #H_TYPE
+    lda (W1),y
+_need_str:
+    cmp #TYPE_STR
+    beq !+
+_need_str_bad:
+    jmp panic_type
+!:
+    rts
+
 builtin_str_startswith:
     jsr preamble_call_2_2_w0_w1
+    jsr need_str_w1
     // Cache both args before clobbering W3 (which arg_get reads from).
     jsr deref_W1_to_W3                // W3 = prefix payload, A:X = prefix_len word
     sta B0
@@ -2365,6 +2292,7 @@ _bsw_false:
 // =============================================================================
 builtin_str_endswith:
     jsr preamble_call_2_2_w0_w1
+    jsr need_str_w1
     jsr deref_W1_to_W3
     sta B0
     stx B1
@@ -2417,6 +2345,7 @@ builtin_str_split:
     // Sep mode: push sep too. Rest of body reads me at depth 2, sep at
     // depth 1, list at depth 0 (after the alloc).
     arg_get(1, W0)
+    jsr need_str_w0                   // the separator must be a string
     rs_push(W0)                       // RS: [tuple, me, sep]
     jmp _bsp_sep_body
 
@@ -2425,17 +2354,13 @@ _bsp_ws_setup:
     // expects me at depth 3 of [tuple, me, sep, list, seg]. Push me a second
     // time as a "sep slot" decoy — its bytes are never inspected by the
     // helper, but it preserves layout and is GC-safe (it's a real handle).
-    rs_peek(W0)
-    rs_push(W0)                       // RS: [tuple, me, me_decoy]
+    jsr rs_dup  // RS: [tuple, me, me_decoy]
     jmp _bsp_ws_body
 
 _bsp_sep_body:
 
-    rs_peek_at(W0, 1)
-    rs_peek_at(W1, 0)
-    jsr deref_W0_to_W2                // W2=me payload, A:X = me_len word
-    sta B0
-    stx B1
+    jsr rs_peek2_w0_w1
+    jsr deref_W0_len_b0
     jsr deref_W1_to_W3                // W3=sep payload, A:X = sep_len word
     cpx #0
     beq _bsp_sep_ok                   // sep < 256 — required (sep is short)
@@ -2456,9 +2381,7 @@ _bsp_sep_ok:
 
     rs_peek_at(W0, 2)
     rs_peek_at(W1, 1)
-    jsr deref_W0_to_W2                // A:X = me_len word
-    sta B0
-    stx B1
+    jsr deref_W0_len_b0
     jsr deref_W1_to_W3                // A = sep_len low byte (already validated)
     sta B2
 
@@ -2474,8 +2397,7 @@ _bsp_loop:
     cmp B0
     lda B5
     sbc B1
-    bcc !go+
-    jmp _bsp_done
+    bcs _bsp_done
 !go:
     // remaining = me_len - pos. If remaining < sep_len → can't match here; advance.
     sec
@@ -2491,8 +2413,7 @@ _bsp_loop:
 _bsp_chk_room:
     jsr _bsr_match_at_pos
     cmp #0
-    bne !go+
-    jmp _bsp_adv
+    beq _bsp_adv
 !go:
     // Match — emit me[seg_start..pos] then bump past sep.
     jsr _bsp_emit_segment
@@ -2547,13 +2468,10 @@ _bsp_emit_segment:
     lda B5
     sbc B7
     sta ALLOC_SIZE+1
-    lda #TYPE_STR
-    sta ALLOC_TYPE
-    jsr alloc
+    jsr alloc_str
     rs_push(RV)
 
-    rs_peek(W0)
-    jsr deref_W0_to_W2
+    jsr rs0_deref_w2
     lda W2
     sta W3
     lda W2+1
@@ -2592,14 +2510,11 @@ _bsp_cp:
 _bsp_cpd:
 
     // Append seg to list: stage [list, seg] on top of RS.
-    rs_peek_at(W0, 1)                 // list (slot 1)
-    rs_push(W0)
-    rs_peek_at(W0, 1)                 // seg (now at slot 1 due to push)
-    rs_push(W0)
+    jsr rs_over  // list (slot 1)
+    jsr rs_over  // seg (now at slot 1 due to push)
     jsr list_append                   // consumes top 2; list grew
 
-    rs_pop(W0)                        // drop the seg root; RS: [args_tuple, me, sep, list]
-    rts
+    jmp rs_pop_w0                     // drop the seg root; RS: [args_tuple, me, sep, list]
 
 // --- whitespace-mode body for builtin_str_split ----------------------------
 // RS at entry: [tuple, me, me_decoy]. Allocates the result list, then
@@ -2615,9 +2530,7 @@ _bsp_ws_body:
     rs_push(RV)                       // RS: [tuple, me, me_decoy, list]
 
     rs_peek_at(W0, 2)                 // me
-    jsr deref_W0_to_W2                // W2 = me payload, A:X = me_len word
-    sta B0
-    stx B1
+    jsr deref_W0_len_b0
 
     lda #0
     sta B4
@@ -2708,8 +2621,10 @@ builtin_str_replace:
     // peek_at offsets without any args-tuple awareness.
     jsr arg0_w0_push
     arg_get(1, W0)
+    jsr need_str_w0                   // old
     rs_push(W0)
     arg_get(2, W0)
+    jsr need_str_w0                   // new
     rs_push(W0)
 
     // Slot allocation (16-bit lengths only for me/output; old/new must each
@@ -2721,9 +2636,7 @@ builtin_str_replace:
     //   B6:B7 = pass 1: match count (word); pass 2: dst pos (word)
     rs_peek_at(W0, 2)
     rs_peek_at(W1, 1)
-    jsr deref_W0_to_W2                // A:X = me_len, W2 = me payload
-    sta B0
-    stx B1
+    jsr deref_W0_len_b0
     jsr deref_W1_to_W3                // A:X = old_len, W3 = old payload
     cpx #0
     beq _bsr_old_len_ok
@@ -2734,8 +2647,7 @@ _bsr_old_len_ok:
     bne !ok+                          // empty old → ERR_TYPE
     jmp panic_type
 !ok:
-    rs_peek(W0)                       // new
-    jsr deref_W0_to_W2                // A:X = new_len, W2 = new payload
+    jsr rs0_deref_w2  // A:X = new_len, W2 = new payload
     cpx #0
     beq _bsr_new_len_ok
     jmp panic_oom
@@ -2800,8 +2712,7 @@ _bsr_p1d:
     // count == 0 → shortcut.
     lda B6
     ora B7
-    bne !go+
-    jmp _bsr_alloc
+    beq _bsr_alloc
 !go:
     // Each iteration adds (new - old) signed. Compute delta in W1.
     sec
@@ -2821,6 +2732,11 @@ _bsr_olax:
     lda W0+1
     adc W1+1
     sta W0+1
+    bcc !+
+    ldx W1+1
+    bne !+                            // negative delta: carry = no borrow
+    jmp panic_oom                     // the result does not fit 16 bits
+!:
     // count-- (16-bit)
     lda B6
     bne !+
@@ -2836,9 +2752,7 @@ _bsr_alloc:
     sta ALLOC_SIZE
     lda W0+1
     sta ALLOC_SIZE+1
-    lda #TYPE_STR
-    sta ALLOC_TYPE
-    jsr alloc                         // RV = new str
+    jsr alloc_str                         // RV = new str
     rs_push(RV)                       // RS: [me, old, new, out]
 
     // ----- Pass 2: build output. No allocations from here on, so we can
@@ -2997,9 +2911,7 @@ _bsr_matno:
 // =============================================================================
 builtin_str_isalpha:
     jsr preamble_call_1_1_w0
-    jsr deref_W0_to_W2
-    sta B0
-    stx B1
+    jsr deref_W0_len_b0
     ora B0
     beq _bia_false
 _bia_loop:
@@ -3030,9 +2942,7 @@ _bia_false:
 
 builtin_str_isdigit:
     jsr preamble_call_1_1_w0
-    jsr deref_W0_to_W2
-    sta B0
-    stx B1
+    jsr deref_W0_len_b0
     ora B0
     beq _bid_false
 _bid_loop:
@@ -3075,19 +2985,40 @@ builtin_list_append:
 // =============================================================================
 builtin_list_insert:
     preamble_call(3, 3)
+    arg_get(1, W1)                    // index
+    jsr int_load_b                    // B4..B7 = index; ERR_TYPE unless a number
     arg_get(0, W0)                    // me
-    arg_get(1, W2)                    // idx handle (use W2 to avoid clobbering W3 yet)
+    // As in Python: a negative index counts from the end, and one outside
+    // the list clips to its nearest end (array_insert clips the high side).
+    lda B6
+    ldx B7
+    bpl _bli_pos
+    and B7
+    eor #$FF                          // Z = index ≥ -65536
+    php
+    jsr deref_W0_to_W2                // A:X = length
+    plp
+    bne _bli_front
+    clc
+    adc B4
+    sta B4
+    txa
+    adc B5
+    sta B5
+    bcs _bli_go                       // length + index ≥ 0
+_bli_front:
+    lda #0
+    beq _bli_set                      // (always)
+_bli_pos:
+    ora B7
+    beq _bli_go                       // 0..65535
+    lda #$FF                          // ≥ 65536: past any end
+_bli_set:
+    sta B4
+    sta B5
+_bli_go:
     arg_get(2, W1)                    // item
-
-    // Inline int idx → 16-bit word on FS (low 16 bits of the value).
-    ldy #0
-    lda (W2),y
-    sta W3
-    iny
-    lda (W2),y
-    sta W3+1
-    fs_push(W3)
-
+    fs_push(B4)
     rs_push(W0)                       // RS: [args_tuple, me]
     rs_push(W1)                       // RS: [args_tuple, me, item]
     jsr array_insert                  // consumes 2 RS + 1 FS; mutates me
@@ -3101,14 +3032,7 @@ builtin_list_pop:
     jsr preamble_call_1_1_w0
 
     // W2 = object base (at O_LEN), B0:B1 = O_LEN word.
-    ldy #H_PTR
-    lda (W0),y
-    sta W2
-    iny
-    lda (W0),y
-    sta W2+1
-    ldy #O_LEN
-    lda (W2),y
+    jsr block_w0_to_w2           // W2 = block; A = O_LEN low, Y = 0
     sta B0
     iny
     lda (W2),y
@@ -3116,7 +3040,7 @@ builtin_list_pop:
     lda B0
     ora B1
     bne _bpop_have
-    jmp panic_type
+    jmp panic_index              // POP from an empty list
 _bpop_have:
     // 16-bit dec: B0:B1 = new O_LEN = idx of element to remove.
     lda B0
@@ -3127,18 +3051,8 @@ _bpop_have:
 
     // W3 = W2 + O_HEADER + 2*(B0:B1). Build 2*(B0:B1) in W3, then add base.
     lda B0
-    asl
-    sta W3
-    lda B1
-    rol
-    sta W3+1
-    clc
-    lda W3
-    adc W2
-    sta W3
-    lda W3+1
-    adc W2+1
-    sta W3+1
+    ldx B1
+    jsr slot_w2                  // W3 = W2 + 2*index
     clc
     lda W3
     adc #O_HEADER
@@ -3200,59 +3114,55 @@ _bd_build_list:
     sta B7                            // B7 = entry slot byte offset
 
     rs_peek(W0)                       // dict
-    jsr deref_W0_to_W2                // A = O_LEN, W2 = dict payload
-    sta B0                            // B0 = entry count
+    jsr deref_W0_len_b0                            // B0:B1 = entry count (word)
 
-    lda B0
-    jsr list_alloc                    // RV = new TYPE_LIST, O_LEN = B0
+    ldx #TYPE_LIST
+    jsr _array_alloc_init_w           // RV = list of B0:B1 null slots
     rs_push(RV)                       // root: RS [..., dict, list]
 
     lda #0
-    sta B1                            // B1 = current entry index
+    sta B2
+    sta B3                            // B2:B3 = current entry index
 _bdb_loop:
-    lda B1
+    lda B2
     cmp B0
+    lda B3
+    sbc B1
     bcs _bdb_done
 
-    // me.payload[B1] → entry tuple handle in W3.
+    // dict.payload[i] → entry tuple handle in W0.
     rs_peek_at(W0, 1)
-    jsr deref_W0_to_W2
-    lda B1
-    asl
-    tay
-    lda (W2),y
-    sta W3
-    iny
-    lda (W2),y
-    sta W3+1
-
-    // Deref entry; read field at offset B7 (key or value handle).
-    lda W3
+    lda B2
+    ldx B3
+    jsr array_slot_w                  // W3 = &dict.payload[i]
+    ldy #0
+    lda (W3),y
     sta W0
-    lda W3+1
+    iny
+    lda (W3),y
     sta W0+1
+
+    // Deref the entry; read the field at offset B7 (key or value handle).
     jsr deref_W0_to_W2
     ldy B7
     lda (W2),y
-    sta B2
+    sta W1
     iny
     lda (W2),y
-    sta B3
+    sta W1+1
 
-    // Write the field handle into list[B1].
+    // Write the field handle into list[i].
     rs_peek(W0)                       // list
     lda B2
-    sta W1
-    lda B3
-    sta W1+1
-    lda B1
-    jsr array_set_leaf
+    ldx B3
+    jsr array_set_leaf_w
 
-    inc B1
-    jmp _bdb_loop
+    inc B2
+    bne _bdb_loop
+    inc B3
+    bne _bdb_loop                     // always (count < 32768)
 _bdb_done:
-    rs_pop(RV)
-    rts
+    jmp rs_pop_rv
 
 // --- dict.create() — empty dict with me as prototype -----------------------
 //   in:  args = (me,)   me: TYPE_DICT
@@ -3301,13 +3211,28 @@ builtin_dict_create:
 // the table cursor once the name is dereferenced (X keeps the length).
 // =============================================================================
 try_builtin_lookup:
-    rs_peek(W0)                  // W0 = name handle
-    jsr deref_W0_to_W2           // W2 = name payload, A = name length
+    jsr rs0_deref_w2  // W2 = name payload, A = name length
     tax                          // X = name length
     lda #<builtin_names
     sta W0
     lda #>builtin_names
     sta W0+1
+    jsr name_lookup
+    beq !+
+    rs_pop(W0)                   // caller's contract: pop name on hit
+    lda #1
+!:
+    rts
+
+// -----------------------------------------------------------------------------
+// name_lookup — find a name in a flat name table (tools/build_tst.py: entries
+// sorted by length, each `len, chars, <impl, >impl`; 0 ends the table). The
+// builtin functions and each type's methods use the same format.
+//   in:  W0 = table, W2 = the name's bytes, X = its length
+//   out: A = 1 (Z clear), W3 = impl address; or A = 0 (Z set) on a miss.
+//   clobbers: A, Y, W0, W3. X kept.
+// -----------------------------------------------------------------------------
+name_lookup:
 _tbl_entry:
     ldy #0
     lda (W0),y                   // entry length (0 = end of table)
@@ -3346,7 +3271,6 @@ _tbl_cmp:
     sta W3+1
     pla
     sta W3
-    rs_pop(W0)                   // caller's contract: pop name on hit
     lda #1
     rts
 _tbl_next:
@@ -3358,89 +3282,3 @@ _tbl_miss:
 
 #import "tst_builtins.asm"
 
-// =============================================================================
-// _method_lookup — find a method's impl address by name in a per-type table.
-//
-// Tables are 0-terminated arrays of (name_handle, impl_addr) pairs:
-//   .word STR_NAME_FOO, builtin_foo_impl
-//   .word 0   ; sentinel
-// Comparison goes through `val_eq` so name-string identity isn't required.
-// Methods are not first-class values in admiral, so the table holds raw impl
-// addresses and the lookup returns one in RV (the caller copies it into W3
-// before invoking `_call_dispatch`).
-//
-//   in:  W0 = table base, W1 = name handle (TYPE_STR)
-//   out: A = 1 if found, 0 if not. RV = impl_addr when A = 1.
-//        Args remain on RS untouched.
-// V4'.
-// =============================================================================
-_method_lookup:
-    preamble_args(0, 0)
-_mlu_loop:
-    ldy #0
-    lda (W0),y
-    sta B0
-    iny
-    lda (W0),y
-    sta B1                            // B0:B1 = candidate name handle
-    lda B0
-    ora B1
-    bne _mlu_have_entry
-    lda #0                            // not found
-    jmp postamble
-
-_mlu_have_entry:
-    rs_push(W1)
-    lda B0
-    sta W2
-    lda B1
-    sta W2+1
-    rs_push(W2)
-    jsr val_eq                        // A = 1 if equal else 0
-    cmp #0
-    bne _mlu_match
-    clc
-    lda W0
-    adc #4
-    sta W0
-    bcc _mlu_loop
-    inc W0+1
-    jmp _mlu_loop
-
-_mlu_match:
-    ldy #2
-    lda (W0),y
-    sta RV
-    iny
-    lda (W0),y
-    sta RV+1
-    jmp postamble_a_one
-
-// --- Per-type method tables -------------------------------------------------
-// Each entry: 2-byte name_handle + 2-byte impl_addr. _method_lookup matches
-// by name and returns the impl_addr in RV (caller copies it into W3 for
-// _call_dispatch). No method-handle indirection — methods aren't first-class
-// values in admiral.
-str_methods:
-    .word STR_NAME_M_UPPER, builtin_str_upper
-    .word STR_NAME_M_LOWER, builtin_str_lower
-    .word STR_NAME_M_FIND, builtin_str_find
-    .word STR_NAME_M_STARTSWITH, builtin_str_startswith
-    .word STR_NAME_M_ENDSWITH, builtin_str_endswith
-    .word STR_NAME_M_ISALPHA, builtin_str_isalpha
-    .word STR_NAME_M_ISDIGIT, builtin_str_isdigit
-    .word STR_NAME_M_REPLACE, builtin_str_replace
-    .word STR_NAME_M_SPLIT, builtin_str_split
-    .word 0
-
-list_methods:
-    .word STR_NAME_M_APPEND, builtin_list_append
-    .word STR_NAME_M_INSERT, builtin_list_insert
-    .word STR_NAME_M_POP, builtin_list_pop
-    .word 0
-
-dict_methods:
-    .word STR_NAME_M_KEYS, builtin_dict_keys
-    .word STR_NAME_M_VALUES, builtin_dict_values
-    .word STR_NAME_M_CREATE, builtin_dict_create
-    .word 0

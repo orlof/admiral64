@@ -1,531 +1,556 @@
 # Architecture
 
-Structural reference for the C64 port of Admiral: register file, stacks, ABI, heap layout, calling convention, and leaf helpers.
+Structural reference for Admiral64: how the kernel is laid out in memory, how its routines call each other, how values, the heap and the garbage collector work, how source text becomes behaviour, and how tasks, consoles, the disk and plugins hang off that core.
 
-> **What lives in this document.** Static structural facts about the codebase as it is *right now*: ZP layout, calling convention, GC mechanics, file responsibilities, and known implementation-level deferred optimizations. Read this when you need to *understand the codebase*.
+> **What lives in this document.** Facts about the code as it is now: memory map, zero page, calling convention, value representation, allocator and GC mechanics, the interpreter pipeline, the task model, and which file owns what. Read it to *understand the codebase*.
 >
 > **What lives elsewhere:**
-> - **`ROADMAP.md`** — feature-stage progress and what's next on the spine to a working REPL. Read when you need to *know what to ship*.
-> - **`PLANS/stage*.md`** — detailed implementation plans for in-flight or recently-completed stages. Read when you're *implementing a stage*.
->
-> Anything that's a per-feature stage (lexer, parser, REPL, disk) belongs in ROADMAP. Anything that's a code-level polish item ("merge these two helpers", "swap algorithm X for Y") belongs in this document's *Deferred optimizations* section.
+> - **`README.md`** — the language and the environment as a user sees them.
+> - **`CLAUDE.md`** — working notes: build commands, gotchas, test fixtures.
+> - **`EXTENSIONS.md`** — the plugin ABI in full, with worked examples.
+> - **`ROADMAP.md`** — what is planned.
+> - **`PLANS/*.md`** — design notes for individual features (`multitasking.md`, `pic-libraries.md`, `fixed-32-integers.md`, `admiral-shell.md`, …). They record decisions and their reasons; where a plan and this document disagree, the code and this document win.
 
-## Zero-page pseudo-register file
-
-The 6502's zero page ($00-$FF) is treated as an extended register file. Names below are `.const` aliases defined in `src/defs.asm`.
-
-| Name | ZP addr | Size | Purpose |
-|---|---|---|---|
-| `FSP` | $02 | 2B | Frame stack pointer — top of FS (moves on `fs_push`/`fs_pop`) |
-| `RSP` | $04 | 2B | Root stack pointer — top of RS (moves on `rs_push`/`rs_pop`) |
-| `FP` | $06 | 2B | Frame base pointer — stable base of current routine's frame (set by preamble) |
-| `RV` | $0E | 2B | Return value — volatile; not saved/restored across calls |
-| `W0`..`W3` | $10..$17 | 2B × 4 | Word pseudo-registers — 16-bit scalars, pointers for `(zp),y` indirection |
-| `B0`..`B7` | $18..$1F | 1B × 8 | Byte pseudo-registers — lengths, counters, small scalars |
-| `NEXT_HANDLE` | $20 | 2B | Bump allocator: next free handle slot (grows DOWN) |
-| `NEXT_DATA` | $22 | 2B | Bump allocator: next free data byte (grows UP) |
-| `ALLOC_SIZE` | $24 | 2B | Alloc input: caller-preset payload size (0..$FFFF) |
-| `ALLOC_TYPE` | $26 | 1B | Alloc input: caller-preset type tag |
-| `ERROR_CODE` | $27 | 1B | Fatal-error code written before `jmp error_handler`. $00 = none; `ERR_OOM` = $01; `ERR_DIV_ZERO` = $02; `ERR_OVERFLOW` = $03; `ERR_LEX` = $04; `ERR_TYPE` = $05; `ERR_ARITY` = $06; `ERR_DISK` = $07 |
-| `FREE_HEAD` | $28 | 2B | Head of free-handle list ($0000 = empty); chained via H_NEXT, LIFO |
-| `ALLOC_GC_TRIED` | $2A | 1B | Internal: marks that alloc already ran gc_collect this call (once-only retry) |
-| `RESERVED_HEAD` | $2B | 2B | Head of the live-handle list ($0000 = empty). Chained via H_NEXT; appended at tail by alloc, kept in H_PTR-ascending order |
-| `RESERVED_TAIL` | $2D | 2B | Tail of the live-handle list ($0000 = empty) |
-| `GC_DEST` | $2F | 2B | `gc_compact` walker: current destination for live data. Also reused by `screen_scroll_up` as the dst pointer to `mem_copy_down` (GC re-inits it at the start of every compact, so sharing is safe). |
-| `RV2` | $31 | 2B | Secondary return value — volatile; used by dual-return routines (e.g. `int_divmod` returns quotient in RV, remainder in RV2). **Word — occupies $31-$32.** |
-| `SCREEN_ROW` | $33 | 1B | Current screen cursor row (0..24). |
-| `SCREEN_COL` | $34 | 1B | Current screen cursor column (0..39). |
-
-**Register discipline** (V4'):
-- `W0..W3` and `B0..B7` are **preserved across V4' calls** via `preamble`/`postamble` (saved to the frame, restored on return).
-- `RV` is **volatile**: callee writes the word return, caller reads it before making further calls that might clobber it.
-- `RV2` is **volatile** and used only by dual-return routines. Same discipline as `RV` — read it before the next call that could clobber it.
-- `A` is volatile byte return / byte arg slot.
-- **Never split a `Wn` into byte halves** — if you need bytes, use `Bn`. Preamble saves all 16 bytes at `$10..$1F` contiguously.
-
-## Stacks
-
-| Stack | Location | Top pointer | Base pointer | GC-visible? | Purpose |
-|---|---|---|---|---|---|
-| **HW stack** | $0100-$01FF | 6502 S register | — | no | JSR/RTS return addresses + preamble's scratch PHA/PLA |
-| **FS** (frame stack) | $2000-$23FF | `FSP` | `FP` (per-routine base) | no | Preamble frames, caller-pushed non-handle args, body-level scratch |
-| **RS** (root stack) | $2400-$24FF | `RSP` | — | **yes** | Live handle pointers — caller-pushed handle args, intermediate roots. GC linearly scans. |
-
-Both software stacks grow DOWN. Pointer (top) = "most recently pushed word"; empty = region-end. Push pre-decrements the top pointer; pop post-increments.
-
-`FP` is distinct from `FSP`: it's the stable base of the current routine's frame, set once by preamble and not moved during the body. Bodies access saved regs via `(FP, 0..15)` and caller's non-handle args via `(FP, 22..)`. Bodies can freely `fs_push`/`fs_pop` without disturbing `FP`.
-
-## Handle struct (8 bytes)
-
-Offsets from a handle address; constants in `src/defs.asm`.
-
-| Offset | Name | Size | Meaning |
-|---|---|---|---|
-| 0 | `H_PTR` | 2B | Pointer to the heap object (at the object's start — includes length header) |
-| 2 | `H_SIZE` | 2B | Bytes reserved in the heap for this object (capacity) |
-| 4 | `H_NEXT` | 2B | Linked-list pointer — reserved for GC free/reserved lists |
-| 6 | `H_TYPE` | 1B | Type tag (pure value; no bits stuffed into it) |
-| 7 | `H_FLAGS` | 1B | GC state + future bits |
-
-`SIZEOF_HANDLE` = 8.
-
-**Invariant**: handles never move in memory. Only the heap data they point to moves during GC compaction.
-
-### Flag bits (`H_FLAGS`)
-
-| Bit | Name | Meaning |
-|---|---|---|
-| $80 | `FLAG_MARKED` | Mark-sweep GC mark bit |
-| $40 | `FLAG_GRAY` | Reserved for tri-color marker (marked but children untraced) |
-| $20 | — | Free (was `FLAG_PINNED`; plugin payloads are no longer pinned) |
-| $00..$10 | free | Available for future use |
-
-## Heap object layout
-
-Every heap object — ints, strings, lists, dicts, whatever — opens with the same 2-byte length header.
+## The system in one page
 
 ```
-[len_lo, len_hi, payload ...]
+            examples/sh.admiral (the shell: INPUT + EXEC)        user programs
+            ───────────────────────────────────────────────────────────────────
+ language   lexer.asm → parser.asm (Pratt, evaluates as it parses) → assign.asm
+            scope.asm (name lookup)        builtins.asm (functions + methods)
+            ───────────────────────────────────────────────────────────────────
+ values     int_*.asm   float.asm   str.asm   array.asm / list / tuple / dict
+            val.asm (equality, ordering, truthiness)   print.asm / int_to_str
+            ───────────────────────────────────────────────────────────────────
+ runtime    preamble.asm + stacks.asm (V4' calling convention, FS and RS)
+            alloc.asm + gc.asm + handle.asm (handles, heap, mark-sweep-compact)
+            task.asm (tasks, context switch)   admiral.asm (boot, panic, IRQ/NMI)
+            ───────────────────────────────────────────────────────────────────
+ devices    screen.asm + console.asm   keyboard.asm   disk.asm   float ↔ BASIC ROM
+            plugin_rt.asm + systab.asm (jump table for disk-loaded machine code)
 ```
 
-| Offset | Name | Size | Meaning |
-|---|---|---|---|
-| 0 | `O_LEN` | 2B | Type-specific used-count: bytes for bigints, elements for lists, entries for dicts |
-| 2 | `O_HEADER` | — | Constant = 2. Offset where payload starts. |
+Five decisions shape everything else:
 
-**Distinction**: `O_LEN` (object) = used count; `H_SIZE` (handle) = reserved capacity. For immutable objects they coincide; for resizable containers they diverge.
+1. **Handle indirection.** Code holds *handles* (fixed 8-byte records), never data addresses. Data moves under compaction; handles do not.
+2. **One GC-visible stack.** Every live handle is on the root stack RS (or in a handful of fixed root slots). Nothing else is scanned, so "is this handle rooted?" has a local answer.
+3. **No AST.** The parser evaluates while it parses. A loop re-lexes its body each iteration; a function is a string that is lexed again on every call. Speed is traded for memory throughout.
+4. **Panic, don't return errors.** A failing routine stores a code and jumps to `error_handler`, which unwinds the task's stacks. No call site checks for failure.
+5. **Everything banked out.** Steady state is `$01 = $34`: BASIC, KERNAL and I/O are all RAM. ROMs and I/O are mapped in only inside short brackets.
 
-## Type tags (placeholder scheme)
-
-Pure enumerated values for now. When container/numeric group tests become
-performance-critical, these may move to a bitfield layout — the numbers will
-change but the names are stable.
-
-| Name | Value | Type |
-|---|---|---|
-| `TYPE_INT`   | $20 | signed variable-length integer |
-| `TYPE_STR`   | $21 | byte string; payload is raw bytes, O_LEN = byte count |
-| `TYPE_BOOL`  | $22 | singletons `TRUE` / `FALSE` (statics.asm). Payload byte distinguishes them so a hypothetical fresh bool still byte-compares correctly. |
-| `TYPE_NONE`  | $23 | singleton `NONE` (statics.asm). Empty payload. |
-| `TYPE_TUPLE` | $24 | immutable handle sequence. **O_LEN is element count, not byte count** — payload bytes are 2 × O_LEN. Children are 16-bit handle pointers; null slots are stored as `$0000`. |
-| `TYPE_LIST`  | $25 | mutable handle sequence; same payload shape as tuple. **Capacity ≥ O_LEN**: `H_SIZE - O_HEADER == 2 * capacity`, `O_LEN == used count`. Append uses slack capacity; on overflow, `_array_grow` reallocates the payload (data only, no new handle) via `heap_carve_payload` and rewires `H_PTR` + `H_SIZE`. The old payload bytes become orphan and are reclaimed by the next gc_compact. |
-| `TYPE_DICT`  | $26 | sorted array of (key, value) 2-tuples. **Same payload shape as list** — only the type tag and the per-mutation algorithm differ. Lookup is binary search by key (val_cmp on tuple slot `DICT_KEY=0`). Insertion: bin-search for slot, then `array_insert` (or overwrite on hit). Deletion: bin-search, then `array_del`. O(log n) lookup, O(n) modification. Mirrors Admiral's `dict2.dasm16`. |
-| `TYPE_FLOAT` | $27 | 5-byte MS-Basic packed float. Heap object O_LEN = 5; payload is `[exp, sign+m_hi, m_2, m_3, m_4]` (sign in bit 7 of byte 1, hidden 1 implicit). Leaf type — no GC tracing of children. Operations wrap BASIC ROM FP routines (FAC1 @ $61-$66, FAC2 @ $69-$6E). Bank flip via `inc $01` / `dec $01` so A/X/Y survive the switch. |
-
-### Container types share one substrate (`array.asm`)
-
-Tuple, list, and dict all have the same payload layout (N × 16-bit handle pointers, `O_LEN` = element count). The shared primitives live in `array.asm`; type-specific files are thin wrappers:
-
-| Operation | Lives in | Aliased as |
-|---|---|---|
-| `_array_alloc_init` (alloc + zero + fix O_LEN) | `array.asm` | called by `tuple_alloc`, `list_alloc`, `dict_alloc` |
-| `array_get` | `array.asm` | `tuple_get` = `list_get` (co-located labels) |
-| `array_len` | `array.asm` | `tuple_len` = `list_len` = `dict_len` |
-| `array_set` / `array_set_leaf` | `array.asm` | `list_set`, `tuple_set_leaf` |
-| `array_append` | `array.asm` | `list_append` |
-| `array_insert` / `array_del` | `array.asm` | `list_insert`, `list_del`; used by `dict_set` / `dict_del` for sorted-position mutation |
-| `_array_shift_up_leaf` / `_array_shift_down_leaf` | `array.asm` | private helpers for insert / del |
-| `_array_grow` | `array.asm` | private; doubles capacity (min 4 elements) via `heap_carve_payload` |
-| `_gc_trace_array` | `gc.asm` | gc_mark dispatch for all three container types |
-| Element-wise val_eq / val_cmp recursion | `val.asm` | all three via type-tag dispatch |
-
-Type-specific files are tiny:
-- `tuple.asm` — only `tuple_alloc`.
-- `list.asm` — only `list_alloc`. Mutation surface (`list_set`, `list_append`, `list_insert`, `list_del`) is co-located labels in `array.asm`.
-- `dict.asm` — `dict_alloc`, `_dict_bin_search`, `dict_get`, `dict_set`, `dict_del`. Reuses `array_insert`/`array_del`/`array_set_leaf` for storage; only the binary-search overlay is dict-specific.
-
-### Generic 3-way comparison: `val_cmp`
-
-Mirrors Admiral's `val_cmp` (`stdlib.dasm16:158`):
-
-1. Same handle → `0`.
-2. Different types → numeric type-tag compare (`$FF` if a's tag is lower, `$01` if higher).
-3. Same type → per-type body:
-   - `TYPE_INT` / `TYPE_BOOL` → `int_cmp` (signed, byte-by-byte from MSB)
-   - `TYPE_STR` → byte-wise lexicographic (unsigned). Shorter prefix is "less".
-   - `TYPE_TUPLE` / `TYPE_LIST` / `TYPE_DICT` → element-wise recursion. First non-zero result wins; if all common-prefix elements match, the shorter sequence is "less".
-   - `TYPE_NONE` / unknown → `0`.
-
-Returned in A as `$FF` (a<b), `$00` (a==b), or `$01` (a>b). Args consumed.
-
-### `RESERVED` list invariant: H_PTR-ascending
-
-`gc_compact` walks the live-handle list once in alloc-tail order and slides each handle's payload down to fill gaps. The walk is correct iff every handle's `H_PTR` is at or above `GC_DEST` when it's processed — i.e., the list is in `H_PTR`-ascending order.
-
-Plain `alloc` preserves this naturally (NEXT_DATA only grows up, so each new handle is appended with the highest `H_PTR`). But `_array_grow` calls `heap_carve_payload` to reassign an *existing* handle's `H_PTR` to a new (higher) address — and that handle was already somewhere in the middle of `RESERVED`. Without intervention, compact would later copy the regrown handle's payload over not-yet-processed bytes belonging to handles with lower `H_PTR` that come *after* it in the list, silently corrupting the heap.
-
-Fix: after the H_PTR/H_SIZE rewrite, `_array_grow` calls `_relink_to_tail` (`alloc.asm`) to unlink the handle from its current `RESERVED` position and append it to the tail. The new `H_PTR` is by construction the highest among all live handles, so the tail position keeps the list sorted.
-
-### Generic equality (`val_eq`, val.asm)
-
-Type-agnostic equality with four short-circuits, in order:
-
-1. **Handle identity** — same address → equal. Catches all singleton compares (TRUE/TRUE, NONE/NONE, INT_0/INT_0, etc.) without touching the heap.
-2. **Type tag mismatch** → not equal. (`TYPE_INT [$00] != TYPE_BOOL [$00]` because the tags differ.)
-3. **Length mismatch** → not equal. (For normalized ints, different byte length implies different value by the normalization invariant.)
-4. **Byte-by-byte payload compare** — straight `cmp (W2),y` / `cmp (W3),y` loop from MSB down.
-
-This skeleton handles every leaf type (int, str, bool, none, future data). Containers will need a recursive comparator on top — but the four-step short-circuit chain stays as the entry point.
+The whole kernel is one `admiral.prg` assembled from `src/admiral.asm`, which `#import`s every other module. Labels are global across modules. Every byte of kernel is a byte less heap: the data heap starts at the first page above `kernel_end`.
 
 ## Memory map
 
-Target C64 runtime config: `$01 = $36` — LORAM=0 (BASIC ROM off), HIRAM=1 (KERNAL on), CHAREN=1 (I/O at $D000). Set by `boot:` in `admiral.asm` before running the inits.
+### Address space
 
-### Full address space
+| Range | Role |
+|---|---|
+| `$0000-$0001` | CPU port — bank configuration |
+| `$0002-$0056` | **Our zero page** (`$02-$54` in use) — see the next section |
+| `$0057-$008F` | BASIC floating-point workspace (FAC1 `$61`, FAC2 `$69`, CHRGET routine `$73-$8A`). The ROM also scribbles lower, so every ROM FP call saves and restores `$02-$47` |
+| `$0090-$00FF` | KERNAL zero page (keyboard, IEC). Untouched |
+| `$0100-$01FF` | 6510 hardware stack — the *running* task's; other tasks' images are in their task blocks |
+| `$0200-$03FF` | KERNAL workspace and vectors, with three areas of ours: `$02D0-$02D7` `KROOTS` (4 GC root slots), `$0300` BASIC's error vector → `fp_rom_error`, `$033C-$03DA` the datasette buffer (below) |
+| `$0400-$07E7` | VIC-II text screen (screen codes) — the console that is currently shown |
+| `$0801-$080C` | BASIC stub: `10 SYS2233` |
+| `$0810-$081F` | Plugin ABI **data directory**: addresses of `NONE`, `TRUE`, `FALSE`, `INT_0`, `INT_1` |
+| `$0820-$08B8` | Plugin ABI **jump table**: 51 three-byte `jmp` slots (`sys.inc`, `systab.asm`). Append-only |
+| `$08B9 … kernel_end` | Kernel code and its variables. Currently ends at `$6ED1` (26 322 bytes) |
+| `HEAP_BASE … NEXT_DATA` | Heap **data**, growing up. `HEAP_BASE` = `kernel_end` rounded up to a page (currently `$6F00`) |
+| `NEXT_HANDLE … ceiling` | **Handle table**, growing down, with the **task blocks** carved from the same end |
+| `$FFF8` | Handle ceiling in the text configuration |
+| `$FFFA-$FFFF` | NMI / RESET / IRQ vectors, in RAM (the ROM's copies are used when KERNAL is banked in) |
 
-| Range | Size | Role |
+The heap spans the RAM under BASIC ROM (`$A000`), the `$C000` gap, the RAM under I/O (`$D000`) and under KERNAL (`$E000`) — all plain RAM in the steady state. At boot, after task 0's block is carved, about 33 KB is free.
+
+`BITMAP(TRUE)` restarts the system with the ceiling at `$DC00` (`HEAP_HANDLE_START_GFX`), leaving `$DC00-$FFFF` to a colour matrix, an 8000-byte bitmap and a row table for the graphics libraries (`plugins/gfx/`). The kernel only moves the ceiling (`_heap_apply`, `GFX_CONFIG`); the VIC mode switch is user-space code.
+
+### The datasette buffer (`$033C-$03DA`)
+
+Tape is never used, so its buffer holds state that must not depend on the PRG's zero fill:
+
+| Range | Content |
+|---|---|
+| `$033C-$037B` | `repl_line_buf` — the 64-byte line the line editor is working on (per task: saved in the task block) |
+| `$037C-$03C3` | The per-task tables `T_TABLES` — 17 tables × `MAX_TASKS` (4): `t_state`, `t_hwsp`, `t_func`, `t_blk`, `t_shell_retry`, `t_wait`, `t_wake`, `t_res`, `t_scr`, `t_out`, `t_brk` |
+| `$03C4-$03C7` | `tb_free` (free task blocks), `fs_floor` (frame-stack guard of the running task) |
+| `$03C8-$03DA` | The lexer's state outside zero page: `indent_stack` (16), `indent_depth`, `lex_pdepth`, `lex_dict_lvl` (per task: saved in the task block) |
+
+`task_init` clears the tables in one loop; `lexer_init` sets the lexer's bytes. `$03DB-$03FD` is free.
+
+### `$01` banking
+
+| Value | Name | Mapped in | Used for |
+|---|---|---|---|
+| `$34` | `MEM_NORMAL` | nothing | steady state |
+| `$35` | `MEM_IO` | I/O | VIC registers, colour RAM, CIA1 |
+| `$36` | `MEM_KERNAL` | KERNAL + I/O | disk routines, `GETIN`, `SCNKEY`, the IRQ body |
+| `$37` | `MEM_FP` | BASIC + KERNAL + I/O | BASIC ROM floating-point routines |
+
+A `jsr` into ROM without the flip lands in whatever RAM sits at that address. `inc $01` / `dec $01` are used where A, X and Y must survive the flip. Interrupts arrive in either state: with KERNAL out, the CPU reads the RAM vectors and enters our handler directly; with KERNAL in, the ROM's stub jumps through `$0314` / `$0318`, which boot points at the same handlers (`_boot_vec`, `admiral.asm`).
+
+## Zero-page register file
+
+Names are `.const`s in `src/defs.asm`.
+
+| Name | Addr | Size | Purpose |
+|---|---|---|---|
+| `FSP` | `$02` | 2 | Frame stack pointer |
+| `RSP` | `$04` | 2 | Root stack pointer |
+| `FP` | `$06` | 2 | Frame base of the current routine (set by `preamble`) |
+| `SB` | `$08` | 2 | Plugin state base: the running plugin's locals block on FS |
+| — | `$0A` | 2 | Scratch (GC root-range end) |
+| `LH` | `$0C` | 2 | Library handle: the running plugin's `TYPE_CODE` handle |
+| `RV` | `$0E` | 2 | Return value — volatile |
+| `W0..W3` | `$10-$17` | 4×2 | Word registers: pointers and 16-bit scalars |
+| `B0..B7` | `$18-$1F` | 8×1 | Byte registers; `B0..B3` / `B4..B7` double as 32-bit integer operands |
+| `NEXT_HANDLE` | `$20` | 2 | Next free handle slot (grows down) |
+| `NEXT_DATA` | `$22` | 2 | Next free data byte (grows up) |
+| `ALLOC_SIZE`, `ALLOC_TYPE` | `$24`, `$26` | 2, 1 | `alloc`'s inputs |
+| `ERROR_CODE` | `$27` | 1 | Set before `jmp error_handler` |
+| `FREE_HEAD` | `$28` | 2 | Free-handle list |
+| `ALLOC_GC_TRIED` | `$2A` | 1 | One GC retry per allocation |
+| `RESERVED_HEAD`, `RESERVED_TAIL` | `$2B`, `$2D` | 2, 2 | Live-handle list |
+| `GC_DEST` | `$2F` | 2 | Compaction destination; also `mem_copy_down`'s destination |
+| — | `$30` | 1 | Scratch (`REPLACE`) |
+| `RV2` | `$31` | 2 | Second return value (`int_divmod`'s remainder) — volatile |
+| `SCREEN_ROW`, `SCREEN_COL` | `$33`, `$34` | 1, 1 | Cursor |
+| `LEX_SRC_HANDLE` … `LEX_INDENT_CURRENT` | `$35-$41` | 13 | Lexer state: source handle, four payload pointers, token kind, indent |
+| `CURRENT_SCOPE`, `ROOT_SCOPE` | `$42`, `$44` | 2, 2 | Scope dicts |
+| `METHOD_RECEIVER` | `$46` | 2 | Set by `obj.name`, consumed by the call that follows |
+| `GC_COUNTER` | `$48` | 1 | Mark+sweep every 256th allocation |
+| `PAUSE_BLOCKED`, `NMI_PAUSED` | `$49`, `$4A` | 1, 1 | RESTORE pause state |
+| `CON_VIS`, `CON_ON` | `$4B`, `$4C` | 1, 1 | Console the user wants shown / console whose cells are in `$0400` |
+| `TB_PTR`, `TB_PTR2` | `$4D`, `$4F` | 2, 2 | Task-block pointers (transient) |
+| `PIC_TGT`, `PIC_BASE` | `$51`, `$53` | 2, 2 | Plugin trampoline scratch (transient) |
+
+Three groupings matter:
+
+- **Per task** — `$02-$1F` and `$31-$47`. A task switch copies exactly these (plus the lexer's non-ZP state and the line editor) to and from the task block.
+- **Shared** — `$20-$30` and `$48-$4C`: one heap, one screen.
+- **Not safe across a ROM float call** — `$4E` and above: BASIC's `FPWRT` parks an exponent at `$4E-$52`. Only transient pointers live there. `CON_VIS`/`CON_ON` are below it and outside the `$02-$47` range that `float.asm` saves and restores, because the IRQ writes `CON_VIS` and a restore would undo that.
+
+**Register discipline (V4').** `W0..W3` and `B0..B7` are preserved across every V4' call. `RV`, `RV2` and `A` are volatile: read them before the next call. Leaf helpers document their own clobbers.
+
+## Stacks and task blocks
+
+| Stack | Where | Pointer | GC-visible | Holds |
+|---|---|---|---|---|
+| HW stack | `$0100-$01FF` | S | no | Return addresses, a few `pha` scratch bytes |
+| **FS** — frame stack | task block | `FSP`, base `FP` | no | 22-byte V4' frames, non-handle arguments, lexer snapshots, plugin locals |
+| **RS** — root stack | task block | `RSP` | **yes** | Handles: arguments, intermediates, anything that must survive an allocation |
+
+Both software stacks grow down; a push pre-decrements. There is no fixed stack region — each task's FS and RS are in its **task block**, carved from the handle end of the heap (`NEXT_HANDLE -= size`). The compactor never touches anything above `NEXT_HANDLE`, so a block needs no handle and no GC special case.
+
+| Offset | Size | Content |
 |---|---|---|
-| `$0000-$0001` | 2 B | CPU port / bank config — never stored to for data |
-| `$0002-$0056` | 85 B | **Our ZP** — pseudo-register file + allocator + (future) GC state |
-| `$0057-$008F` | 57 B | **Reserved for BASIC FP workspace** — FAC1 @ $61, FAC2 @ $69, CHRGET routine @ $73-$8A. Untouched so FP routines work without save/restore when BASIC is flipped on. |
-| `$0090-$00FA` | 107 B | KERNAL ZP — screen editor, keyboard, IEC. Untouched. |
-| `$00FB-$00FE` | 4 B | Spare ZP |
-| `$00FF` | 1 B | BASIC float-to-ASCII scratch |
-| `$0100-$01FF` | 256 B | HW stack (6502) |
-| `$0200-$03FF` | 512 B | KERNAL workspace + vectors |
-| `$0400-$07FF` | 1 KB | **VIC-II text screen** ($0400-$07E7 used; screen codes, NOT PETSCII) |
-| `$0801-$8FFF` | ~34 KB | Our code + BSS (top currently ~`$8B89`). `$0801` holds the BASIC upstart (`10 SYS2061`); `$0810-$08AF` the plugin jump table (`sys.inc`); kernel code from `$08B0`. |
-| `$9000-$93FF` | 1 KB | **FS** — task 0's frame stack (~45 nested 22-byte frames) |
-| `$9400-$97FF` | 1 KB | **RS** — task 0's root stack (512 handle slots) |
-| `$9800-$A46F` | 3.1 KB | **Task save area** (`task.asm`) — tasks 1-3's FS/RS, per-task HW-stack / ZP / indent / line-editor images |
-| `$A470-$FFF7` | ~23 KB | **Heap** — data grows UP from `HEAP_DATA_START` ($A470; runtime `HEAP_BASE`), handles grow DOWN from `$FFF8`. Spans the RAM under BASIC ROM, the `$C000` gap, the RAM under I/O and under KERNAL ROM — all plain RAM with `$01 = $34`. |
-| `$D000-$DFFF` | 4 KB | When briefly banked in (`$35`/`$36`): VIC-II (`$D020` border = `$0D` light green, `$D021` bg = `$05` dark green), SID, CIAs, Color RAM ($D800-$DBE7). With `$31` (TEXT drawing routines): character ROM. |
-| `$E000-$FFFF` | 8 KB | When briefly banked in (`$36`): KERNAL ROM for disk and keyboard calls. |
-| `$DC00-$FF7B` | | Graphics config (`BITMAP(TRUE)`): colour matrix, bitmap, row table, DRAW scratch — the handle ceiling drops to `$DC00`. |
+| `TB_HWBUF` `$000` | 256 | Hardware-stack image (indexed by the stack address's low byte) |
+| `TB_ZPSAVE` `$100` | 53 | Zero page `$02-$1F`, `$31-$47` |
+| `TB_INDENT` `$135` | 19 | Lexer state outside ZP: `indent_stack`, `indent_depth`, `lex_pdepth`, `lex_dict_lvl` |
+| `TB_LEDIT` `$148` | 71 | Line editor: `repl_line_buf` and 7 scalars |
+| `TB_STACKS` `$19C` | — | FS (grows down to here), then RS |
 
-The code segment is capped at `$9000` (`FS_BEGIN`) — `admiral.asm` ends with a KickAss `.if (* > FS_BEGIN) { .error }` guard so an overflow into stack/heap territory fails the build.
+`$100-$18E` is the **context image**, one contiguous area. Its content is defined once, by `_ts_ctx_tab` in `task.asm`; `.errorif`s tie the `TB_*` offsets to that table.
 
-### Heap constants (`defs.asm`)
+| Block | FS | RS | Total |
+|---|---|---|---|
+| Task 0 (`TASK0_BLOCK_SIZE`) | 2 KB | 1 KB (512 handles) | `$D9C` |
+| Spawned (`TASK_BLOCK_SIZE`) | 1.5 KB | 512 B (256 handles) | `$99C` |
 
-| Constant | Value | Role |
+`preamble` compares `FP` against `fs_floor` (the running task's `TB_STACKS` address) and panics with `ERR_STACK` rather than let a frame-stack overflow run into the images and the handle table below.
+
+## Values
+
+### Handle (8 bytes)
+
+| Offset | Name | Meaning |
 |---|---|---|
-| `HEAP_DATA_START` | `$8800` | Data heap grows UP from here |
-| `HEAP_HANDLE_START` | `$D000` | Handle table grows DOWN from here |
+| 0 | `H_PTR` | Address of the data block — or, for `TYPE_INT`, the value's low 16 bits |
+| 2 | `H_SIZE` | Bytes reserved for the block, header included — or the value's high 16 bits |
+| 4 | `H_NEXT` | Link in the reserved or the free list |
+| 6 | `H_TYPE` | Type tag |
+| 7 | `H_FLAGS` | `FLAG_MARKED` `$80`, `FLAG_GRAY` `$40` (GC), `FLAG_RENDERING` `$10` (cycle guard while `STR`/`PRINT` renders a container; `render_unflag_all` clears it after a panic). The rest are free |
 
-### Stack constants (`stacks.asm`)
+**Handles never move.** Only the block a handle points at moves, and only in `gc_compact`.
 
-| Constant | Value | Role |
-|---|---|---|
-| `FS_BEGIN` | `$8000` | Frame stack low bound (inclusive) |
-| `FS_END` | `$8400` | Frame stack high bound (empty FSP sentinel) |
-| `RS_BEGIN` | `$8400` | Root stack low bound |
-| `RS_END` | `$8800` | Root stack high bound (empty RSP sentinel) |
+### Data block
 
-### BASIC FP interop
-
-BASIC ROM is not mapped during normal operation. To call BASIC's floating-point routines (FAC1 @ `$61-$66`, FAC2 @ `$69-$6E`, FMULTT @ `$BA2B`, etc.) we bracket the JSR with a one-byte bank flip:
-
-```asm
-inc $01               // BASIC on  ($36 → $37)
-jsr <fp routine>
-dec $01               // BASIC off ($37 → $36)
+```
+[len_lo, len_hi, payload ...]        O_LEN = 0, O_HEADER = 2
 ```
 
-`inc`/`dec` over `lda #imm; sta $01` because the latter clobbers A — register-form binary FP ops (FADDT, FMULTT, FDIVT) need `A = FAC1 exp` *at JSR time*, and GIVAYF takes `A = high byte` / `Y = low byte` of the input integer. `inc $01` preserves all three registers.
+`O_LEN` is the *used* count — bytes for a string, elements for a container. `H_SIZE` is the *capacity*. They coincide for immutable objects and diverge for lists and dicts, which keep slack.
 
-The `$57-$8F` ZP reservation means BASIC's FP workspace finds its scratch intact across flips. CHRGET at `$73-$8A` was installed by BASIC's power-on init (we boot via the normal KERNAL reset → BASIC init → SYS chain) and remains valid even while BASIC ROM is unmapped. FP errors jump through `$0300` (IERROR); we don't redirect this yet, so out-of-range inputs to QINT etc. would be undefined behavior. `float_div` and `float_to_int` pre-check for the cases that would trigger BASIC's error vector and panic with `ERR_DIV_ZERO` / `ERR_OVERFLOW` instead.
+### Type tags
 
-**WARNING — `FIN` ($BCF3) clobbers ZP $22-$2F.** BASIC's ASCII-to-float routine uses INDEX1/INDEX2 (`$22-$25`) and adjacent slots as scratch during its multiply-by-10 digit accumulator. Our allocator state (`NEXT_DATA` `$22`, `ALLOC_SIZE` `$24`, `RESERVED_HEAD` `$2B`, `GC_DEST` `$2F`, etc.) lives in that exact range. **`str_to_float` saves and restores `$22-$2F` around the FIN call.** The other FP routines we wrap (FADDT, FMULTT, FDIVT, NEGOP, QINT, FOUT, GIVAYF) appear NOT to touch this range — confirmed empirically — but if a new BASIC ROM call is added to the codebase, verify it doesn't write below $57 or save/restore around it. Long-term cleaner fix: relocate allocator state to ZP $42+ (in the safe `$35-$56` window).
+| Tag | Value | Representation |
+|---|---|---|
+| `TYPE_INT` | `$20` | 32-bit two's complement **inline in the handle**. No data block |
+| `TYPE_STR` | `$21` | Raw bytes (PETSCII by convention). Callable: a string is a function body |
+| `TYPE_BOOL` | `$22` | The statics `TRUE` / `FALSE`; one payload byte |
+| `TYPE_NONE` | `$23` | The static `NONE` |
+| `TYPE_TUPLE` | `$24` | N handle words. Immutable, no methods |
+| `TYPE_LIST` | `$25` | N handle words, capacity ≥ N |
+| `TYPE_DICT` | `$26` | A list of `(key, value)` 2-tuples kept sorted by key |
+| `TYPE_FLOAT` | `$27` | 5 bytes, Microsoft BASIC packed format |
+| `TYPE_CTRL` | `$28` | Control-flow marker: `CTRL_BREAK`, `CTRL_CONTINUE`, or a `RETURN` carrying its value |
+| `TYPE_BUILTIN` | `$29` | Reserved; no such handle exists at run time (builtins resolve by name table) |
+| `TYPE_REF` | `$2A` | Lazy `obj.attr`: `(receiver, name)` |
+| `TYPE_SUB` | `$2B` | Lazy `obj[i]`: `(container, index)` |
+| `TYPE_NAME` | `$2C` | Lazy bare name; laid out like a string |
+| `TYPE_CODE` | `$2D` | Position-independent 6510 code, callable |
+| `TYPE_MISSING` | `$2E` | `dict_get`'s "no such key" sentinel `MISSING`. Compared by address, never stored, never on RS |
 
-### VIC-II / graphics — currently bank 0, future bank 3
+`TYPE_REF`, `TYPE_SUB` and `TYPE_TUPLE` share the two-or-more-handles payload, so the collector traces them with the same code.
 
-Current configuration: VIC-II reads its DRAM from bank 0 ($0000-$3FFF), the
-default at reset. Screen RAM is at `$0400`, character ROM is visible to VIC at
-`$1000`/`$9000` (it's always shadowed there from VIC's bus perspective, even
-when the CPU sees I/O at `$D000` — CHAREN controls the CPU view, not the
-VIC view). Color RAM is always at `$D800-$DBFF` regardless of bank. KERNAL is
-kept mapped for disk I/O and the 60 Hz IRQ that drives keyboard scanning.
+### Integers
 
-For hi-res graphics later we'll migrate VIC to bank 3 (`$C000-$FFFF`):
+Fixed 32-bit, signed, wrapping mod 2³² — a decision recorded in `PLANS/fixed-32-integers.md`. Only division by zero traps; float → int conversion wraps too. An operation loads its operands into `B0..B3` and `B4..B7` (`int_load_a`, `int_load_b` — INT, or BOOL as 1/0, anything else `ERR_TYPE`), computes in place and boxes the result with `alloc_inline_int`, which takes a handle and nothing from the data heap. `int_enter2` / `int_post_b0` are the shared entry and exit of a binary operation. `int_div` is `int_divmod` with the remainder ignored; `int_mod` wraps it.
 
-| Region | Role after migration |
+### Floats
+
+`float.asm` wraps the BASIC ROM: unpack operands into FAC1/FAC2, call the ROM routine through one shared envelope (`basic_op` → `_fp_basic_xy`: save `$02-$47`, set `ARISGN`, bank in, call, bank out, restore), pack FAC1 into a new object. `FIN` parses text (`str_to_float`, which rejects anything that is not wholly a number), `FOUT` prints.
+
+A ROM error — overflow, illegal quantity, division by zero — would normally print a BASIC error and drop to `READY.`. BASIC leaves through the vector at `$0300`, which boot points at `fp_rom_error`: it restores `$01` and zero page and panics with `ERR_DIV_ZERO` or `ERR_OVERFLOW`.
+
+### Containers share one substrate
+
+Tuple, list and dict have the same payload — N handle words — and the same code, in `array.asm`. `list.asm` and `tuple.asm` hold only an allocator each; the per-type names (`list_get`, `tuple_len`, …) are extra labels on the `array_*` bodies.
+
+| Operation | Notes |
 |---|---|
-| `$C000-$C3FF` | screen RAM (1 KB) |
-| `$C800-$CFFF` | custom charset in RAM (2 KB) — ROM charset is NOT visible to VIC in bank 3, so a boot-time copy from `$D000` via a temporary I/O-off bank config is required |
-| `$E000-$FFFF` | 8 KB hi-res bitmap "under KERNAL" — VIC sees RAM, CPU sees KERNAL ROM. Classic C64 trick. |
+| `_array_alloc_init` | Allocate, zero, set `O_LEN` |
+| `array_index` | The one checked subscript: an INT, negative counts from the end, `ERR_INDEX` outside the length. Read, write, `DEL` and string indexing all use it |
+| `array_get`, `array_set`, `array_at_w`, `array_slot_w`, `slot_w2` | Element access at a 16-bit index |
+| `array_insert` | Open a gap and store; clips an index past the end. `array_append` is `array_insert` at index `$FFFF` |
+| `array_del` | Close the gap |
+| `_array_grow` | Double the capacity through `heap_realloc` |
+| `array_slice` | 16-bit, Python clipping; also slices strings |
+| `array_merge`, `array_repeat`, `array_find` | `+`, `*`, `IN` for lists, tuples and strings |
 
-The migration is a screen-base change plus ~30 lines of boot code. Deferred
-until hi-res is an actual requirement — current text mode uses ROM charset
-for free.
+A **dict** is the same array with a binary search on top (`_dict_bin_search`, ordering by `val_cmp` on the key): O(log n) lookup, O(n) insert and delete. `dict_get` returns `MISSING` for an absent key, so `NONE` is an ordinary storable value; `dict_get_proto` follows the prototype link `_` for attribute lookup; `dict_get_none` (the plugin ABI's `SYS_DICT_GET`) maps `MISSING` to `NONE`.
+
+### Equality, ordering, truth (`val.asm`)
+
+- `val_eq` — same handle → equal; different types → not equal; INT by value; containers element-wise; everything else by length and bytes (correct for floats because BASIC's zero is canonical).
+- `val_cmp` — `$FF` / `0` / `1`. Different types order by type tag. INT and BOOL through `int_cmp`, FLOAT through `float_cmp`, strings bytewise, containers element-wise with the shorter one first.
+- `val_truthy` — NONE false; INT by value; BOOL and FLOAT by their first payload byte; anything else by length.
+
+The comparison operators promote INT ↔ FLOAT first (`cast_common_number_type_optional`, `parser.asm`), so `1 < 1.5` compares numbers; `val_cmp` itself never mixes them.
 
 ## Calling convention (V4')
 
-Every V4' routine wraps its body as:
-
 ```asm
 my_routine:
-    preamble_args(H, N)       // H handle args on RS, N non-handle args on FS
-    // ... body — freely uses W/B regs, rs_push/fs_push, calls sub-routines ...
-    // write result to RV (word) and/or A (byte) before exit
-    jmp postamble
+    preamble_args(H, N)       // H handle args on RS, N word args on FS
+    // body: owns W0-W3 and B0-B7, pushes freely, calls anything
+    jmp postamble             // result in RV and/or A
 ```
 
-### Frame on FS (22 bytes)
-
-Allocated by preamble, addressed via `FP`:
+### Frame (22 bytes on FS, addressed through `FP`)
 
 | Offset | Content |
 |---|---|
-| 0..15 | Saved W0-W3, B0-B7 |
-| 16..17 | `target_RSP` = RSP-at-entry + 2·H (pre-arg-push RSP) |
-| 18..19 | Saved caller's FP |
-| 20..21 | `target_FSP` = FSP-at-entry + 2·N (pre-arg-push FSP) |
-| 22.. | Caller-pushed non-handle args (accessed via `fs_peek_arg`) |
+| 0..15 | Caller's `W0-W3`, `B0-B7` |
+| 16..17 | `RSP` as it was before the caller pushed the handle arguments |
+| 18..19 | Caller's `FP` |
+| 20..21 | `FSP` as it was before the caller pushed the word arguments |
+| 22.. | The word arguments (`fs_peek_arg`) |
 
-### Callee-pops, symmetric for both stacks
+**Callee pops, on both stacks.** `postamble` puts `RSP`, `FSP` and `FP` back where they were before the caller pushed anything, so the arguments and every intermediate the body pushed are swept together. The caller pushes, calls and reads `RV` — no cleanup. `RV` is not on a stack, so a result passes straight through nested returns.
 
-Postamble restores `RSP → target_RSP`, `FSP → target_FSP`, `FP → saved_caller_FP`. Effect: **both stacks return to their values from BEFORE the caller pushed args**. Caller-pushed args and any intermediate `rs_push`/`fs_push` the body did are all swept together.
+`postamble_return_none`, `postamble_set_rv_ax`, `postamble_peek_rv`, `postamble_pop_rv`, `postamble_a_zero` … are entries that set the result and fall into `postamble`.
 
-`RV` is a ZP slot, not on any stack — it passes transparently through postamble, so results can be forwarded through nested calls without re-pushing.
+### Builtins and methods
 
-### Responsibilities
+A builtin receives **one** RS argument: a tuple of its arguments — `(a, b)` for `F(a, b)`, `(obj, a, b)` for `obj.M(a, b)`. `preamble_call(MIN, MAX)` builds the frame, checks the count (`ERR_ARITY`) and leaves `W3` = the tuple's payload and `B7` = the count; `arg_get(i, dst)` reads an argument. `preamble_call_0_0`, `preamble_call_1_1_w0` (also returns A = the argument's type) and `preamble_call_2_2_w0_w1` cover the common shapes.
 
-**Caller**:
-- Push handle args to RS (order: deepest first; last push is callee's "arg 0").
-- Push non-handle args to FS (same ordering rule).
-- `jsr callee`.
-- Read RV / A on return.
-- No cleanup — callee auto-consumed everything.
+`W3` is a raw pointer into the heap: after any call that can allocate it is stale. Read the argument handles first, or push them on RS.
 
-**Callee**:
-- `preamble_args(H, N)` with exact arg counts.
-- Body reads handle args via `rs_peek_at(reg, depth)`, non-handle args via `fs_peek_arg(reg, depth)` (both 0-indexed from top).
-- Body freely pushes intermediates; they'll be swept by postamble.
-- Write result to RV (and/or A) before exit.
-- `jmp postamble`.
+### Leaf helpers
 
-### The "no-GC window" invariant
+A routine may skip the frame when it does not allocate, calls no V4' routine, and states its inputs, outputs and clobbers in its header. Leaves run inside a V4' body, which already owns the W/B file as scratch.
 
-`alloc` returns its new handle in `RV` only — **it does not push to RS**. The caller is responsible for rooting:
+### Shared building blocks
 
-```asm
-lda #<size
-sta ALLOC_SIZE
-lda #>size
-sta ALLOC_SIZE+1
-jsr alloc_int         // RV = new handle (NOT rooted)
-rs_push(RV)           // root — must be the NEXT action, no jsr between
+The routines below exist so that a sequence is written once. Reach for them before writing the instructions inline — each replaced 5–20 copies of the same bytes.
+
+| Routine (file) | What it does |
+|---|---|
+| `deref_W0_to_W2`, `deref_W1_to_W3`, `deref_RV_to_W2` (handle) | Handle → payload pointer, A:X = length |
+| `block_w0_to_w2` (handle) | W2 = W0's data block; A = low byte of `O_LEN`, Y = 0 |
+| `deref_W0_len_b0` (handle) | `deref_W0_to_W2`, length also in B0:B1 |
+| `hptr_size_w0_to_w2w3` (handle) | W2 = `H_PTR`, W3 = `H_SIZE` in one 4-byte copy |
+| `rv_to_w0`, `rs_peek_w0_type` (handle) | W0 = RV; W0 = RS top with A = its type tag |
+| `rs_dup`, `rs_over` (stacks) | Push a copy of RS top / RS[1] |
+| `rs0_deref_w2`, `rs1_deref_w2` (stacks) | W0 = RS top / RS[1], then deref to W2 |
+| `rs_peek2_w0_w1` (stacks) | The two operands of a binary routine: W0 = RS[1], W1 = RS top |
+| `rs_push_const_ax`, `_fs_push_ax` (stacks) | Push an immediate word |
+| `preamble_call_0_0`, `preamble_call_1_1_w0` (preamble) | Builtin openers |
+| `int_enter2`, `int_post_b0` (int_util) | Entry / exit of a binary integer operation |
+| `int_load_a`, `int_load_b` (int_util) | W0 → B0..B3, W1 → B4..B7, type-checked |
+| `shl_b0`, `neg_b0`, `int_abs_b0` (int_util) | 32-bit shift, negate, absolute value of B0..B3 |
+| `array_index` (array) | Checked subscript |
+| `array_slot_w`, `slot_w2`, `array_at_w` (array) | Slot address / element at a 16-bit index |
+| `array_slice` (array) | Slices for lists, tuples and strings |
+| `mem_zero_w2` (array), `mem_copy_down` (gc) | Page-wise fill / forward copy |
+| `alloc_str` (alloc), `_fp_alloc` (float), `str_alloc_1_b0` (str) | Allocation with the type preset |
+| `expr_value`, `expr_value_0`, `expr_value_comma` (parser) | Parse one expression and force it to a value |
+| `_lbp_cur` (parser) | Binding power of the current token |
+| `_acc_cat`, `_acc_cat_ax` (builtins) | Append to the string accumulated on RS top |
+| `need_str_w0`, `need_str_w1` (builtins) | `ERR_TYPE` unless a string |
+| `name_lookup` (builtins) | Scan a `len, chars, impl` name table: builtins and method tables alike |
+| `_ts_ctx` + `_ts_ctx_tab` (task) | The per-task context, defined once as a segment table and copied out / in by one loop |
+| `_tb_ptr`, `_tb_end` (task) | Address inside a task block; end of a task's FS or RS |
+| `con_close_x` (console) | Everything a dying task's console needs |
+| `render_unflag_all` (admiral) | Clear the cycle-guard flag on every handle after a panic |
+
+## Allocator (`alloc.asm`)
+
+Data is bump-allocated upward from `HEAP_BASE`; handles are carved downward from the ceiling or reused from a free list. Every handle is on exactly one list through `H_NEXT`:
+
+- **Reserved** (`RESERVED_HEAD` … `RESERVED_TAIL`) — live handles, appended at the tail. Since `NEXT_DATA` only grows, the list is in `H_PTR`-ascending order — the property compaction relies on.
+- **Free** (`FREE_HEAD`) — LIFO.
+
+| Routine | Does |
+|---|---|
+| `alloc` | `ALLOC_SIZE` + `ALLOC_TYPE` (zero page, set immediately before the call) → `RV`. Takes a free handle or carves one, bumps `NEXT_DATA`, appends to the reserved list |
+| `alloc_str` | `alloc` with `TYPE_STR` |
+| `alloc_inline_int` | W2:W3 → a `TYPE_INT` handle. No data |
+| `heap_carve_payload` | Bump `NEXT_DATA` without a handle (used when a loaded placeholder becomes a real object) |
+| `heap_realloc` | Grow the object on RS top to `ALLOC_SIZE` bytes: in place when it is the topmost block, otherwise carve, copy and `_relink_to_tail`. Returns A = 0 instead of panicking when there is no room. List growth and the editor's buffer use it |
+| `_relink_to_tail` | Move a handle whose `H_PTR` just became the highest to the tail of the reserved list, keeping the list sorted |
+
+**Room check.** `need = ALLOC_SIZE + O_HEADER (+ SIZEOF_HANDLE when the free list is empty)` must fit in `NEXT_HANDLE − NEXT_DATA`. On failure the allocator runs `gc_collect` once and checks again; a second failure is `ERR_OOM`. Callers never test the result.
+
+**Throttle.** `GC_COUNTER` triggers a mark + sweep (no compaction) every 256th allocation so dead handles return to the free list before the table has to grow.
+
+**The no-GC window.** `alloc` returns its handle in `RV` only. Root it with `rs_push(RV)` before the next call that can allocate — until then nothing references it.
+
+**No cached pointers.** Compaction moves data. A payload pointer (`W2`, `W3`, the builtin's `W3` argument pointer) is valid only until the next call that can allocate; derive it again from the handle afterwards.
+
+## Garbage collector (`gc.asm`)
+
+`gc_collect` = mark, sweep, compact.
+
+1. **Mark** — tri-colour, using `FLAG_MARKED` and `FLAG_GRAY`.
+   - *Roots* (`task_gc_mark_all`): for every active task its RS (the live `RSP` for the running task, the saved one for the others), its wait channel `t_wait`, its result channel `t_res` and its console buffer `t_scr`; then the four `KROOTS` slots. Scopes, the lexer's source string and a running task's body are roots because they sit on that task's RS.
+   - *Trace* (`gc_mark_phase2`): scan the reserved list; each gray handle turns black and grays its unmarked children if it is a container; repeat until a pass finds no gray. O(N²) worst case, acceptable at this scale.
+2. **Sweep** — one walk of the reserved list: survivors lose their mark and stay, the rest go to the free list.
+3. **Compact** — one walk in list order, sliding each block down to `GC_DEST` and updating `H_PTR`; `NEXT_DATA` ends at the packed top. Inline ints are skipped — they have nothing to move. No sorting: the list is already in address order.
+
+Statics (`statics.asm`) are handles inside the kernel image; they are on neither list, so sweep and compact never see them.
+
+**The lexer's pointers** (`LEX_PTR`, `LEX_END`, `LEX_TOKEN_START/END`) are absolute addresses into the source string. `gc_collect` converts them to offsets before compaction and back afterwards (`_lex_to_offsets` / `_lex_from_offsets`); the task switch does the same for a task that is switched out, and `lexer_save` stores offsets. Nothing else in the kernel keeps a raw heap pointer across an allocation.
+
+## Panics (`admiral.asm`)
+
+A failing routine jumps to a `panic_<name>` entry — a `$2C`-skip chain that loads the code and falls into `error_handler`. The handler:
+
+1. unwinds to the bases of the running task's own stacks — the same path for every task: hardware stack to `$FF`, FS to its end, RS to its end less what the task keeps rooted for good (`[root scope]` in task 0, `[body, scope]` in a spawned task);
+2. closes any disk channel, resets `CURRENT_SCOPE` to the root, clears `METHOD_RECEIVER`, the render flags and the pause state;
+3. prints `?ERR XX`;
+4. runs the task's shell again (`shell_run`) — or, for a spawned task without a shell of its own, sends `-code` to its result channel and ends it.
+
+`eh_mode` distinguishes a plain panic from `KILL` (report, no shell restart) and `EXIT` (silent, deliver the value).
+
+| Code | Name | Raised by |
+|---|---|---|
+| `$01` | `ERR_OOM` | Allocation after a GC retry; a string result longer than 64 KB |
+| `$02` | `ERR_DIV_ZERO` | `int_divmod`; float division by zero |
+| `$03` | `ERR_OVERFLOW` | Any other BASIC ROM float error (`EXP(1000)`, `LOG(-1)`, `SQRT(-1)`); `CHR` outside 0..255. Integer arithmetic never raises it |
+| `$04` | `ERR_LEX` | Lexer and parser syntax errors |
+| `$05` | `ERR_TYPE` | Wrong operand or argument type, unknown method, text that is not a number in `INT` / `FLOAT` |
+| `$06` | `ERR_ARITY` | Wrong number of arguments |
+| `$07` | `ERR_DISK` | Drive status, bad file name, truncated or malformed stream on `LOAD` |
+| `$08` | `ERR_BREAK` | RUN/STOP or `KILL`, taken at `task_brk_check` |
+| `$09` | `ERR_TASK` | `SPAWN` with every slot busy |
+| `$0A` | `ERR_STACK` | Frame stack reached `fs_floor` |
+| `$0B` | `ERR_NAME` | Unbound name |
+| `$0C` | `ERR_INDEX` | Subscript out of range, `POP` from an empty list, `DEL` of a missing key |
+
+## Interpreter
+
+### Lexer (`lexer.asm`)
+
+A pull tokenizer over a `TYPE_STR`. One current token lives in zero page as a kind plus a start/end span into the source; the parser asks for the next with `lexer_next` / `lexer_advance` and materializes a name or string only when needed (`lexer_get_token_as_string`).
+
+**No frames.** The lexer is called once per token, so none of its routines builds a V4' frame and none touches `W0..W3` / `B0..B7`: they work in A, X, Y and the lexer's own cells, with `LEX_TOKEN_END` as scratch while a token is being scanned. A token costs about 250 cycles; a frame alone would cost 760. `lexer_get_token_as_string` makes its one allocation first and then only copies, so it needs no frame and no rooting either.
+
+- **Reading.** `_lex_cur` returns the byte at `LEX_PTR`, or 0 at `LEX_END`; `_lex_next_char` steps first. Every scanner is written against those two, so "end of source" is just a char that matches nothing — and a NUL byte in the text ends the source the same way.
+- **Dispatch.** One 128-byte table, `lex_class`, holds per character two flag bits (identifier char, hex digit) and a 6-bit code. A code below `LEX_NH` indexes nine handlers (end, newline, comment, string, letter, digit, `.`, `!`, illegal). Any other code *is* a token kind: punctuation is emitted straight from the table, and one routine, `_lh_op`, derives every operator form from the kind of the bare operator — `op=` is the kind plus a constant, `<=` `>=` the kind plus one, and `**` `//` `<<` `>>` come from a four-entry table. `.errorif`s pin the token numbering this relies on.
+- **Keywords.** One table, `kw_tab`, grouped by length: the characters, then the kind with bit 7 set. An identifier of 2..8 chars is compared against the records of its own length only.
+- **Lines.** A line end (LF or CR) is `TK_NEWLINE`; `_lex_next_line` then runs on to the first line with content, blank and comment-only lines being transparent, and `_lex_set_indent_target` turns that line's column into a depth through `indent_stack`. `lexer_next` emits one `TK_INDENT` / `TK_DEDENT` per call until the current depth meets it. The end of the source counts as a line at column 0.
+- **Skipping.** `lexer_skip_block` skips an indented block as text: a string cannot hold a line end and no expression spans lines, so a block is exactly the lines at its depth or deeper, and those are measured rather than tokenized. What is skipped is therefore not checked for lexical errors.
+- **Snapshots.** `lexer_save` pushes the whole state as one 32-byte block on FS: 13 bytes of zero page with the four pointers turned into offsets, 19 bytes of indent and nesting state. `lexer_reload` returns to the snapshot and keeps it — a loop returns to its head this way for every iteration — `lexer_restore` returns and pops, `lexer_drop` pops unused. Loops and function calls nest by stacking snapshots.
+
+### Parser (`parser.asm`)
+
+A Pratt parser with no tree: `nud_*` (prefix) and `led_*` (infix) handlers are V4' routines that take operands from RS and return a value in `RV`. Dispatch is by tables indexed by token kind: the prefix handlers (`nud_lo/hi`), the infix handlers, and the binding powers (`lbp_table`).
+
+- **`expression`** takes its right binding power from `B7` in the caller's frame and returns a possibly *lazy* result. `expr_value` and its two fixed-power entries parse and force in one call.
+- **`skip_expression`** walks tokens without evaluating, for short-circuit `AND`/`OR` and the conditions of arms that can no longer run. **`skip_suite`** skips a suite: a block through the lexer's `lexer_skip_block`, an inline body token by token. Untaken `IF`/`ELIF`/`ELSE` arms and loop exits use it.
+- **Statements** — `parser_stmt` dispatches `IF`, `WHILE`, `FOR`, `BREAK`, `CONTINUE`, `PASS`, `RETURN`, `DEL`, `PRINT`, `CLS`, `IMPORT`, else an expression statement. It is also the preemption point: it checks `TASK_SWITCH_PENDING` and the break request first.
+- **Loops** take one lexer snapshot at the loop head and return to it (`lexer_reload`) for each iteration.
+- **Control flow** travels as `TYPE_CTRL` values in `RV` (`CTRL_BREAK`, `CTRL_CONTINUE`, a `RETURN` wrapping its value) that each enclosing suite passes upward until a loop or call consumes it.
+- **Dict literals** are written `<k: v, ...>`. While one is open at the current nesting depth, `_lbp_cur` gives `<`, `>`, `<<`, `>>` no binding power, so the `>` closes the literal; inside parentheses or brackets they are operators again (`lex_pdepth`, `lex_dict_lvl`).
+- `TRY`, `EXCEPT`, `FINALLY` and `RAISE` are lexed as keywords but have no statement behind them.
+
+Entry points: `parser_eval` (a fresh scope; what the tests use) and `parser_exec` (run a body in the current scope; used by the shell runner, `EXEC` and task start).
+
+### Lazy values (`assign.asm`)
+
+`A`, `A.B` and `A[I]` do not evaluate when parsed: they produce `TYPE_NAME`, `TYPE_REF` and `TYPE_SUB` handles. `eval` forces one to a value; `assign` stores through one. That is what lets the same parse serve both sides of `=`, augmented assignment, tuple unpacking (`A, B = B, A`) and `DEL`.
+
+### Scopes (`scope.asm`)
+
+A scope is a dict from name to value. `scope_get` searches `CURRENT_SCOPE`, then follows the `^` key to the parent (a function's scope links to the task's root scope), then looks once in the system dict `SYS` (`KROOT_SYS`, created on first use; `IMPORT` loads libraries into it). A miss is `ERR_NAME`. `X = NONE` binds `X`; `DEL X` unbinds.
+
+### Calls
+
+`F(...)` looks at what `F` is:
+
+- **A name that is a builtin** — `try_builtin_lookup` finds it in the generated table (`tst_builtins.asm`); the arguments are evaluated into a tuple and the implementation is called. No handle represents a builtin.
+- **A string** — a function. A child scope is created, the arguments are bound **by keyword** (`F(X=2)`), the caller's lexer state is saved on FS, the body is lexed and run statement by statement until it ends or returns, and everything is restored.
+- **`TYPE_CODE`** — machine code, entered through the plugin runtime with up to six arguments in the W/B file.
+
+**Methods.** `obj.NAME` on a string, list or dict consults that type's name table (`str_methods`, `list_methods`, `dict_methods` — same format and same `name_lookup` as the builtins); a dict looks in itself and its prototype chain first, and a function found there is called with `ME` bound to the dict. `METHOD_RECEIVER` carries the receiver from the `.` to the call.
+
+`tools/build_tst.py` generates every name table; adding a builtin or a method is one line there plus the implementation.
+
+### The shell is a program
+
+There is no REPL in the kernel. `shell_main` creates the root scope and `SYS`, imports `SH` from disk and falls into `shell_run`, which runs it as a body. `examples/sh.admiral` is that shell: a loop around `INPUT` and `EXEC` with history and the last-result variable `_`. The kernel supplies only the line editor behind `INPUT` (`_rpl_read_line`, `repl.asm`). After a panic or `EXIT` the shell is run again; a shell that fails before it ever waits for a key is not retried, and task 0 without a runnable shell prints `?SH`, waits for a key and reboots.
+
+## Tasks (`task.asm`)
+
+Up to four tasks (`MAX_TASKS`); task 0 is the shell and never exits. A task is an interpreter context: its stacks, its zero-page file, its hardware-stack image, its lexer and line-editor state. The heap is shared.
+
+- **Context.** `_ts_ctx_tab` lists the segments that make up a task's context; `_ts_ctx` copies them to or from the task block. A new per-task variable at a fixed address is a new row in that table.
+- **Switch** (`task_switch`). Serve a pending console switch, pick the next runnable task round-robin (`ts_pick_next`), save and load the contexts, then — interrupts off, no `jsr` — copy the hardware stack out and the target's in. S is set to the target's value *before* its image is written, so an NMI cannot land in bytes being restored.
+- **When.** At statement boundaries only: the jiffy IRQ sets `TASK_SWITCH_PENDING` every `TASK_SLICE_TICKS` (6) ticks and `parser_stmt` acts on it. Blocking operations yield in a loop: `kbd_getchar`, `RECV`, `SLEEP`, `YIELD`. A builtin therefore runs atomically.
+- **Runnable.** Not sleeping (`t_wake` = 0) and not waiting on an empty channel (`t_wait`) — or with a break request pending, so a blocked task wakes to die.
+- **Channels** are lists. `SEND` appends, `RECV` removes the first element or waits. `SPAWN` returns the task's *result channel*; the body's value (or `-code` after a panic) is appended when the task ends, so `RECV(T)` joins.
+- **Start.** `SPAWN` takes a block from `tb_free` or carves one, allocates the result channel and the scope, zeroes the context image and primes the stack image to enter `task_bootstrap`. The block stays on the free list until nothing can fail any more.
+- **Exit** (`task_exit`). Mark the slot free, close the console (`con_close_x`), return the block to `tb_free`, wait for a runnable task and resume it through the loading half of `task_switch`.
+- **Break.** `t_brk[x]` is a request. The IRQ sets it for the owner of the shown console on a RUN/STOP *press*; `KILL(T)` sets it with a flag that suppresses the shell restart. `task_brk_check` — at every statement, in every wait loop — turns it into `ERR_BREAK`.
+
+### Interrupts (`admiral.asm`)
+
+- **IRQ** (jiffy, ~60 Hz): poll RUN/STOP directly from the CIA, detect the CTRL+C= chord (`con_next`), run KERNAL's `SCNKEY`, count the time slice and the `SLEEP` timers down. It only writes bytes — no allocation, no screen copy.
+- **NMI** (RESTORE): pause everything with a red border until pressed again; ignored while a disk operation is in flight (`PAUSE_BLOCKED`).
+
+## Consoles (`console.asm`, `screen.asm`)
+
+One fullscreen 40×25 text console per task; console N belongs to task N. There is no heap object for a console, only table entries: `t_scr[x]` (the owner's 1000-byte cell buffer, a GC root, 0 = owns none), `t_out[x]` (the console task x prints on, inherited from the parent at `SPAWN`), and two zero-page bytes — `CON_VIS`, the console the user wants shown and the only one whose owner reads keys, and `CON_ON`, the console whose cells are actually in `$0400`.
+
+- `CONSOLE()` (`con_open`) gives the running task its own console and shows it.
+- The CTRL+C= chord only changes `CON_VIS` (`con_next`). `con_service` — the first thing `task_switch` does — performs the copies when `CON_VIS ≠ CON_ON`: screen → the old owner's buffer, the new buffer → screen, colour fill.
+- `screen.asm` writes through `scr_row_offset_to_w2`, which picks `$0400` or the owner's buffer *on every row access*. No raw pointer is cached, so the GC, a switch or an exit leave nothing to refresh.
+
+Invariants: task 0 is always an owner; a hidden console is always buffered; `CON_VIS` names an active owner.
+
+## Disk (`disk.asm`)
+
+KERNAL calls to device 8, each bracketed by the bank flip: sequential files on logical file 2, the command channel on 15, `DIR` by reading `$`. `error_handler` closes both channels, so a panic in mid-transfer leaves nothing open.
+
+`SAVE` / `LOAD` serialize an object graph, cycles and shared references included:
+
+```
+{ ID (2), TYPE (1), SIZE (2), DATA[SIZE] } …  terminated by ID = 0
 ```
 
-Between `jsr alloc_int` returning and the `rs_push(RV)`: no `jsr`, no macro that expands to a `jsr`. The window is 3–4 instructions, trivially auditable. Violating it means the fresh handle is only referenced by RV at the moment a sub-call could trigger GC — i.e., it's collectable garbage.
+`ID` is the object's handle address at save time; a container's data is its children's IDs; the first record is the root. Everything is 16-bit, bounded only by the heap. Loading keeps two parallel lists — IDs (typed as a string so the collector does not trace it) and handles — creating a placeholder the first time an ID is seen and filling it in when its record arrives. `NONE`, `TRUE` and `FALSE` map back to the static singletons. A stream that ends early or carries an unknown type is `ERR_DISK`. Both directions search the ID list linearly: O(N²) in the number of objects.
 
-### Allocator calling convention
+`examples/*.admiral` are packed into this format at build time by `tools/pack_str_record.py` (one string each) and `tools/pack_object.py` (dicts with embedded code).
 
-`alloc` takes its size and type via the ZP slots `ALLOC_SIZE` (word) and `ALLOC_TYPE` (byte) rather than registers:
+## Plugins (`plugin_rt.asm`, `systab.asm`, `sys.inc`, `pic.inc`)
 
-- Caller writes both ZP slots immediately before the `jsr alloc`. No intervening `jsr` is permitted — another alloc anywhere in between would overwrite the pre-set size/type.
-- `alloc_int` is a 3-instruction wrapper that presets `ALLOC_TYPE = TYPE_INT` then jumps to `alloc`; callers of `alloc_int` only need to set `ALLOC_SIZE`.
-- OOM is fatal: see [Fatal panic](#fatal-panic). Callers can assume `alloc` and `alloc_int` succeed and always return a valid handle in `RV`.
+A plugin is a `TYPE_CODE` object: machine code loaded from disk (`EDIT`, `SORT`, the graphics primitives) or built at run time with `CODE()`. `EXTENSIONS.md` is the full contract; the architecture in brief:
 
-### OOM check
+- **One fixed interface.** Plugins call the kernel only through the jump table at `$0820` and read five static handle addresses from `$0810`. The table is append-only.
+- **Never pinned.** The payload is position-independent and may move while it runs. `LH` holds the plugin's *handle*; the trampolines (`sys_lcall`, `sys_ljmp`, …) derive the current base from it on every use. Slots that can allocate are reached through `SYS_GATE`, which keeps a payload-relative return address on the stack.
+- **State.** Mutable state lives in a locals block on FS addressed through `SB`; long-lived heap objects are parked in `KROOTS` slots 1–3.
+- **Build.** `tools/build_plugin.py` assembles each plugin at three base addresses and fails on any byte that depends on the load address, and rejects a bare `jsr` to a gated slot.
 
-Before carving a handle or bumping `NEXT_DATA`, alloc verifies:
+## Deferred work and known limits
 
-```
-need = ALLOC_SIZE + O_HEADER + (SIZEOF_HANDLE if FREE_HEAD == 0 else 0)
-need <= NEXT_HANDLE − NEXT_DATA
-```
+- **No drive.** With no device 8 on the bus the disk routines are expected to hang rather than fail with `ERR_DISK` (found by reading the code; not reproduced on hardware, and py65 cannot show it).
+- **Exceptions.** `TRY` / `EXCEPT` / `FINALLY` / `RAISE` are tokens without statements.
+- **`<1: 2>==D`** needs a space before `==`: the lexer reads `>=`.
+- **Skipped blocks are not lexed.** An illegal character or an unterminated string in an untaken `IF` arm is reported only when the arm runs.
+- **Indentation** that returns to a column between two open levels opens a new level instead of being an error.
+- **String escapes** are recognised in lower case only (`\n`, `\x41`), which the C64 keyboard does not produce unshifted.
+- **`_relink_to_tail`** walks the singly linked reserved list to find the predecessor — O(N) per list growth and per loaded container.
+- **Quadratic corners**: GC tracing (repeated passes), `SAVE`/`LOAD` ID lookup.
+- **`error_handler`'s saved code and mode** (`_eh_last`, `_eh_how`) are global, not per task; a spawned task's shell restart can yield between the save and the use.
+- **Buffers inside the image**: `_basic_zp_buf` (70 bytes) and `str2float_buf` (25) are zero-filled bytes in the PRG that could live in free low RAM.
+- **Test-only code in the kernel**: a few routines are called only by tests (`float_alloc`, for one).
+- **`tb_free`** could go: a slot's old block address is still in `t_blk` and could be reused directly.
+- **Stale plugin slots** cannot be reclaimed — the table is ABI.
 
-If any step of the 16-bit addition carries out, the request is already wider than the address space and we trap without computing the gap.
-
-### Reserved + free lists
-
-Every allocated handle is on exactly one linked list via `H_NEXT`:
-
-- **Reserved list** (`RESERVED_HEAD` → … → `RESERVED_TAIL`) — live handles. Appended at the tail on alloc. Because `NEXT_DATA` grows monotonically, list order is always H_PTR-ascending. Sweep and compact both walk this list in O(N).
-- **Free list** (`FREE_HEAD` → …) — unallocated handles. LIFO.
-
-`alloc` reuses a freed handle before carving a new one:
-
-1. If `FREE_HEAD != 0`: pop the head, unlink via `H_NEXT`, populate fresh.
-2. Otherwise: carve by decrementing `NEXT_HANDLE` by `SIZEOF_HANDLE`.
-
-Either way, the populated handle is appended to `RESERVED_TAIL`.
-
-Reuse recycles the handle record only. The old payload bytes at `H_PTR` linger as dead data on the heap until `gc_compact` reclaims them.
-
-### OOM-triggered GC retry
-
-On the first OOM check failure within a single `alloc` call, `alloc` runs `gc_collect` once and re-checks. If the second pass also fails, `alloc` stores `ERR_OOM` in `ERROR_CODE` and jumps to `error_handler` — it does not return. The retry flag is a per-call internal byte (`ALLOC_GC_TRIED`), cleared at each `alloc` entry.
-
-`gc_collect` reclaims both handle-table entries (via sweep) and heap data bytes (via compact), so retry can recover from either kind of pressure as long as some unrooted handles exist.
-
-## Fatal panic
-
-Rather than burn bytes on error-return machinery at every call site, failing routines write an `ERR_*` code to `ERROR_CODE` then `jmp error_handler`. The handler restores the stack pointers from a snapshot the shell runner captured at boot (`repl_rec_*` in `repl.asm`, taken by `shell_main`), closes any leaked disk channels (`disk_close_data` + `disk_close_cmd`), prints `?ERR XX`, and runs the shell again (`shell_run`; see `PLANS/admiral-shell.md`). The persistent root scope stays on RS because the snapshot points just past it — globals defined before the panic survive.
-
-Panic codes:
-- `ERR_OOM` ($01) — `alloc` after unsuccessful GC retry.
-- `ERR_DIV_ZERO` ($02) — `int_divmod` (and wrappers `int_div`, `int_mod`); `float_div` when the divisor is exactly zero.
-- `ERR_OVERFLOW` ($03) — `float_to_int` out of range, etc.
-- `ERR_LEX` ($04) — lexer (illegal char, unterminated string, bad number).
-- `ERR_TYPE` ($05) — operator / builtin given an operand of the wrong type.
-- `ERR_ARITY` ($06) — wrong number of arguments to a builtin.
-- `ERR_DISK` ($07) — 1541/IEC reported a non-zero status code, or a disk-builtin name validation failed.
-
-Callers can assume success — no return-value check is needed.
-
-## GC cycle
-
-One `gc_collect` pass:
-
-1. **Mark** — tri-color worklist using `FLAG_MARKED` and `FLAG_GRAY` together.
-   - Phase 1: walk RS from `RSP` to `RS_END`. OR `FLAG_MARKED|FLAG_GRAY` into each root's `H_FLAGS` (white → gray).
-   - Phase 2: scan the reserved list. For every gray handle, clear `FLAG_GRAY` (gray → black); if it's a container, OR `FLAG_MARKED|FLAG_GRAY` into each unmarked child. Repeat until a clean pass finds no gray handles. O(N²) worst case; fine at our scale.
-   At exit, every reachable reserved handle is black (MARKED, !GRAY). Static handles may retain GRAY — harmless because nothing else reads it.
-2. **Sweep** — walk the reserved list once. For each handle:
-   - Marked: clear `FLAG_MARKED`, relink into rebuilt reserved list.
-   - Unmarked: prepend onto `FREE_HEAD`.
-   Reserved list is rebuilt in place via a running "previous survivor" pointer; the last survivor's `H_NEXT` is zeroed as the new tail.
-3. **Compact** — walk the rebuilt reserved list sequentially. Copy each handle's `H_SIZE` bytes down to `GC_DEST`, update its `H_PTR`, advance `GC_DEST`. Finally `NEXT_DATA = GC_DEST`. O(N), no sort — the list is already in H_PTR-ascending order thanks to alloc's tail-append invariant.
-
-Sweep and compact never visit free handles or un-carved handle slots — they traverse only the reserved list — so stale H_PTRs on garbage handles are never dereferenced.
-
-Because compact moves live data, callers must not cache a payload pointer across any `jsr` that could trigger GC (i.e. any `jsr` that eventually reaches `alloc`). In practice: `deref` a handle to its payload only *after* the last allocating sub-call in the current body.
-
-## Deferred optimizations
-
-Code-level polish items: known wins that aren't worth doing until a need shows up. These are *implementation* improvements (smaller code, faster code, same semantics). Stage-level *feature* work belongs in `ROADMAP.md`, not here.
-
-### Integer
-
-- **Short division by an 8-bit scalar inside `int_divmod`.** Admiral's `int_division` (src/integer.dasm16:1066) dispatches to one of three algorithms: 16/16 word division, n-byte/8-bit short division, or general n/n bit-by-bit. Our `int_divmod` always takes the slow n/n path. The n/8 variant walks bytes MSB→LSB carrying the remainder across, giving a ~5–10× speedup for scalar divisors — notably `int_to_str` which repeatedly divides by `INT_10`. Drop-in swap inside `int_divmod`'s entry dispatch when we need it.
-
-- **Unified decimal + hex formatting via a `HEX` table.** Admiral's `int_to_str` uses one routine for both bases by indexing a 16-entry `HEX` ASCII table (src/integer.dasm16:245). Our `int_to_str` hard-codes `adc #'0'` — decimal-only. Adding a `HEX` table + a base parameter (or a separate `int_to_hex` sharing the loop body) unifies both outputs at the cost of one 16-byte table.
-
-- **Small-integer interning.** Admiral uses static handles `INT_N1`, `INT_0..INT_16` liberally but does not (in this codebase) intern alloc results against them. A wrapper over `alloc_int` that returns a static when `ALLOC_SIZE == 1 && payload < 17` would cut alloc pressure for common literals. We currently ship three statics (INT_0, INT_1, INT_10) but the hit-rate will be low until we have an interpreter producing many small ints.
-
-### Float (Stage 6 follow-ups)
-
-- **`int_to_float` via FLOATC at $BC44.** Current implementation (~215 bytes) walks the int byte-by-byte, calling GIVAYF + FADDT per byte. BASIC's internal FLOATC at `$BC44` converts a 32-bit signed BE int at `$62-$65` directly. Pad/sign-extend our LE int into that slot and `JSR $BC44` with `X = $A0` and we're done in ~50 bytes. **Cost**: caps at signed 32-bit (panic on longer ints — but MS-Basic float only has 32 mantissa bits so values past 2³² already round, making the cap matched to the format). Dependency on the undocumented `$BC44` entry — low risk on C64 (one stable BASIC ROM rev). Saves ~150 bytes. *Note*: this would re-introduce the asymmetry with `float_to_int` (which now does unbounded bigint extraction) — only do it if size pressure demands it.
-
-
-### Float (still-missing features)
-
-These are *features*, not optimizations, but they're scoped to Stage 6's surface so they're called out here for visibility:
-
-- **`str_to_float`.** Deferred from Stage 6. Needs the BASIC `CHRGET` routine present in ZP `$73-$8A`. CHRGET is installed by BASIC ROM's power-on init; if we boot via the standard SYS-from-BASIC chain it's already there. Verify on real hardware before wiring `JSR FIN` ($BCF3).
-
-- **INT/FLOAT cross-type promotion in `val_eq`/`val_cmp` and arithmetic.** Currently `val_cmp(int 1, float 1.5)` orders by type tag, not numeric value; arithmetic ops require both operands of the same type. Both can be added by promoting INT to FLOAT before the same-type path. ~50 bytes of dispatch wiring.
-
-## Leaf helpers
-
-Some routines intentionally skip `preamble`/`postamble` — they're optimized for speed and size, not ABI uniformity. A routine qualifies as a **leaf helper** when all of these hold:
-
-1. **Does not allocate** (no `jsr alloc` anywhere in it or its callees) — can't trigger GC.
-2. **Does not call any V4' routine** — no preamble to push/pop, no auto-cleanup relied upon.
-3. **Small and hot** — inlining would cost more than the ABI mismatch.
-4. **Documents its exact contract in the comment header** — in, out, and clobbers.
-
-Current leaf helpers:
-
-| Routine | In | Out | Clobbers |
-|---|---|---|---|
-| `deref_W0_to_W2` | W0 (handle) | W2 (payload ptr), A (length) | A, X, Y. W2 written. |
-| `deref_W1_to_W3` | W1 (handle) | W3 (payload ptr), A (length) | A, X, Y. W3 written. |
-| `deref_RV_to_W2` | RV (handle) | W2 (payload ptr), A (length) | A, X, Y. W2 written. |
-| `sign_byte_W2` | A (length), W2 (payload ptr) | A ($00 or $FF) | A, Y. W2 preserved. |
-| `sign_byte_W3` | A (length), W3 (payload ptr) | A ($00 or $FF) | A, Y. W3 preserved. |
-| `gc_mark` | RSP (implicit), RESERVED_HEAD | All reachable reserved handles end up MARKED + !GRAY. Tri-color: phase 1 sets gray on roots, phase 2 drains gray by tracing container children to fixed point. | A, X, Y, W0-W3, B0 |
-| `_gc_trace_seq` | W0 (sequence handle — tuple or list) | Each unmarked child has MARKED+GRAY ORed in. Null slots skipped. | A, X, Y, W2, W3 (W0/W1 preserved) |
-| `gc_sweep` | RESERVED_HEAD + handle mark bits | Reserved list rebuilt in place from survivors; unmarked handles prepended to FREE_HEAD. Survivors' FLAG_MARKED cleared | A, Y, W0-W3 |
-| `gc_compact` | RESERVED_HEAD | Walks reserved list in order (H_PTR-ascending by alloc invariant). Each handle's H_SIZE bytes slide down to GC_DEST; H_PTR updated; NEXT_DATA = end of packed region. O(N). | A, Y, W0-W3, GC_DEST |
-| `gc_collect` | — | Full cycle: `gc_mark` → `gc_sweep` → `gc_compact` | A, X, Y, W0-W3, B0, GC_DEST |
-| `seq_set_leaf` (= `tuple_set_leaf`) | W0 (container), W1 (child), A (slot index) | Container slot at index A holds W1 | A, Y, W2 (W0/W1 preserved) |
-| `mem_copy_down` | W2 (src), GC_DEST (dst), W3 (count) | W3 bytes copied src→dst (forward; safe only when src > dst). GC_DEST advanced by count; W2+1 advanced by count's high byte. | A, X, Y, W2+1, GC_DEST. W0, W1, W3, B0-B7 preserved. Shared with `screen_scroll_up`. |
-| `screen_init` | — | VIC border + bg set, color RAM filled with COLOR_FG, screen cleared, cursor reset | A, X |
-| `screen_clear` | — | Screen RAM → $20 everywhere, cursor reset | A, X |
-| `screen_put_char` | A (PETSCII byte) | One char rendered at cursor (with PETSCII→screen-code translation), cursor advanced, scroll if overflow | A, X, Y, W2, W3, GC_DEST (on scroll). W0, W1, B0-B7 preserved. |
-| `screen_scroll_up` | — | Rows 1-24 slide up to 0-23; row 24 blanked | A, X, Y, W2, W3, GC_DEST |
-
-Callers: leaf helpers are called from **inside** a V4' body that has already done its preamble. The caller "owns" the W/B regs in a scratch sense — the preamble saved the outer caller's values, so the V4' body is free to let leaves clobber them.
-
-Things that would disqualify a would-be helper from leaf status:
-- Calling `alloc` or `alloc_int`.
-- Calling any `int_*` or other V4' routine.
-- Needing to save state across an internal sub-call.
-
-## GC and memory management concepts
-
-| Term | Meaning |
-|---|---|
-| **handle** | Fixed-address 8-byte record referencing a heap object |
-| **heap object** | Variable-length data block at a handle-pointed address, with `O_LEN` header |
-| **payload** | The bytes of a heap object *after* the length header |
-| **bump allocator** | Advances `NEXT_DATA` (up) and `NEXT_HANDLE` (down) when carving fresh records. Combined with a free-handle LIFO and a tail-appended reserved list, so mark-sweep-compact recycles both handles and data bytes. |
-| **mark-sweep** | Two-phase GC: mark all reachable handles, free the unmarked ones |
-| **compaction** | Post-mark phase that slides surviving data down to fill gaps |
-| **handle indirection** | User code holds handles, not data pointers → data can move without invalidating user references |
-| **GC roots** | Handles reachable from outside the heap. For us, every handle on RS is a root; nothing else is scanned. |
-| **tri-color marking** | GC state where objects are white (unscanned), gray (scanned but children untraced), or black (fully traced) |
-| **normalization** | For signed variable-length ints, stripping redundant leading sign bytes so `[$02, $00]` becomes `[$02]` |
-| **sign extension** | Filling higher bytes with $00 (non-negative) or $FF (negative) to promote a shorter int to a longer one |
-| **LSB / MSB** | Least / most significant byte. Little-endian — LSB at payload[0] |
-
-## 6502 / assembly terms
-
-| Term | Meaning |
-|---|---|
-| **ZP** | Zero page, the first 256 bytes of RAM ($00-$FF), with special short-encoded addressing modes |
-| **HW stack** | Hardware stack, fixed at $0100-$01FF, managed by S register + JSR/RTS/PHA/PLA |
-| **`(zp),y`** | Indirect-indexed addressing: read pointer from zero-page slot, add Y, dereference |
-| **`(zp,x)`** | Indexed-indirect addressing: add X to zp slot, read pointer, dereference (rarely used here) |
-| **`abs,y`** | Absolute indexed: `addr + Y` as operand location |
-| **A / X / Y** | 6502's three 8-bit registers |
-| **S** | 6502's stack pointer register (implicit in the $0100-$01FF hardware stack) |
-| **C / N / Z / V flags** | Carry, negative, zero, overflow — status bits |
-| **ADC / SBC** | Add / subtract with carry. Multi-byte arithmetic chains these with the C flag |
-| **PHA / PLA** | Push A to / pull A from HW stack |
-| **ASL / LSR / ROL / ROR** | Arithmetic/logical shift, rotate (left/right) |
-| **JSR / RTS** | Jump to subroutine / return from subroutine |
-| **SMC** | Self-modifying code — patching instruction bytes at runtime |
-| **fastcall** | Calling convention using registers (not stack) to pass arguments |
-
-## Toolchain
-
-| Tool | Role |
-|---|---|
-| **Kick Assembler** (`kickass`) | The 6502 assembler we use. Java-based. |
-| **py65** | Pure-Python 6502 emulator, used by our pytest suite |
-| **VICE** (`x64sc`) | Full C64 emulator — for running `.prg` files as if on hardware |
-| **.prg** | C64 program file format: 2-byte load address header followed by raw bytes |
-| **.vs** | VICE label file (Kick Assembler emits this with `-vicesymbols`); maps `label` → address, consumed by our Python test harness |
-
-## Admiral / DCPU-16 reference
-
-When we say "Admiral" or cite line numbers like `integer.dasm16:783`, we mean the original DCPU-16 implementation at `../src/` (repo root). We're porting a subset of its functionality to 6502.
-
-| Term | Meaning |
-|---|---|
-| **DCPU-16** | The fictional 16-bit CPU designed for the cancelled game 0x10c |
-| **Admiral** | The Python-inspired language + runtime that runs on DCPU-16 |
-| **`preamble`/`postamble`** | Admiral's per-frame save/restore routines (`src/stdlib.dasm16`). V4' adopts the same model, with symmetric auto-cleanup for RS and FS. |
-| **`num_refs`** | Admiral's per-frame count of GC-rootable local slots — we don't use this model (the root stack is uniformly scanned instead) |
-
-## File layout shorthand
+## File layout
 
 | Path | What |
 |---|---|
-| `src/admiral.asm` | Top-level assembler entry — imports all modules |
-| `src/defs.asm` | Constants only — ZP register file, handle struct, heap layout, type tags |
-| `src/stacks.asm` | FS/RS regions, init routines, push/pop/peek macros, callable wrappers |
-| `src/preamble.asm` | Shared `preamble` / `postamble` + `preamble_args(h, n)` macro |
-| `src/handle.asm` | Leaf helpers: `deref_W0_to_W2`, `deref_W1_to_W3`, `deref_RV_to_W2`, `sign_byte_W2`, `sign_byte_W3` |
-| `src/alloc.asm` | Bump allocator with free + reserved lists: `alloc_init`, `alloc`, `alloc_int`. Returns handle in RV; does not touch RS. Panics on OOM after GC retry. Also `heap_carve_payload` — bumps NEXT_DATA without carving a handle, used by `_list_grow`. |
-| `src/gc.asm` | Mark-sweep-compact GC: `gc_mark` (tri-color, traces container children to fixed point via `_gc_trace_seq`), `gc_sweep`, `gc_compact`, `gc_collect`, `mem_copy_down`. Reserved list (live handles) walked in H_PTR-ascending order for O(N) compact; free list threaded via `H_NEXT`, LIFO. |
-| `src/array.asm` | Shared container substrate for tuple / list / dict: `_array_alloc_init`, `array_get` / `array_len` / `array_set`, `array_append` / `array_insert` / `array_del`, `_array_grow`, `_array_shift_up_leaf` / `_array_shift_down_leaf`. Per-type names (`tuple_*`, `list_*`, `dict_len`, etc.) are co-located labels at the same body — single implementation, multiple names. |
-| `src/tuple.asm` | TYPE_TUPLE allocator only: `tuple_alloc(N)` thin V4' wrapper around `_array_alloc_init`. All other tuple ops are aliases living in `array.asm`. |
-| `src/list.asm` | TYPE_LIST allocator only: `list_alloc(N)`. Mutation surface (`list_set`, `list_append`, `list_insert`, `list_del`) is aliased in `array.asm`. |
-| `src/dict.asm` | TYPE_DICT primitives: `dict_alloc`, `_dict_bin_search`, `dict_get`, `dict_set`, `dict_del`. Built on top of `array_insert` / `array_del` / `array_set_leaf` — no new payload layout. |
-| `src/val.asm` | Generic value-level comparison: `val_eq` (boolean equality) and `val_cmp` (3-way ordering). Both dispatch by type tag with element-wise recursion for containers. TYPE_FLOAT routes `val_cmp` to `float_cmp`; bytewise compare for `val_eq` works because MS-Basic's canonical-zero invariant (exp=0 ⇒ all bytes zero) means equal values have identical packed bytes. |
-| `src/float.asm` | TYPE_FLOAT primitives, all wrappers around BASIC ROM FP routines. Public: `float_alloc`, `float_add/sub/mul/div`, `float_neg`, `float_cmp`, `int_to_float` (variable-length int → 5-byte float), `float_to_int` (5-byte float → variable-length int via manual mantissa+exponent extraction; covers full MS-Basic magnitude range), `float_to_str`. Leaf helpers: `_fp_unpack_to_fac1`, `_fp_unpack_to_fac2`, `_fp_pack_from_fac1`, `_fp_load_left_right`, `_fp_alloc_and_pack`. Bank flip via `inc $01` / `dec $01`. |
-| `src/int_*.asm` | V4' integer primitives: `int_add`, `int_sub`, `int_negate`, `int_normalize`, `int_sgn`, `int_cmp`, `int_mul` (8×8 kernel inlined), `int_divmod` (long-division core, returns quotient in RV and remainder in RV2), `int_div`, `int_mod` (thin wrappers over divmod), `int_to_str` (decimal render via repeated divmod by static `INT_10`, using FS as the digit-reversal buffer) |
-| `src/str.asm` | String primitives: `str_alloc` convenience wrapper (parallel to `alloc_int`). Strings share the bigint heap layout — payload is raw bytes, `O_LEN` is byte count. |
-| `src/statics.asm` | Pinned handle+object constants baked into the assembled binary. Current set: `INT_0`, `INT_1`, `INT_10`, `STR_BANNER`, `TRUE`, `FALSE`, `NONE`, `FLOAT_ZERO`, `FLOAT_ONE`. Address-disjoint from the heap, never on RESERVED/FREE — GC structurally skips them. |
-| `src/screen.asm` | Direct VIC-II text output (bypasses KERNAL CHROUT): `screen_init`, `screen_clear`, `screen_put_char` (PETSCII → screen-code), `screen_scroll_up` (reuses `mem_copy_down`). All leaf helpers. |
-| `src/keyboard.asm` | KERNAL GETIN facade: `kbd_getchar` (blocking), `kbd_poll` (non-blocking). V4'. |
-| `src/print.asm` | High-level output: `print_str`, `print_int`, `println_str`, `println_int`. All V4'. `print_int` wraps `int_to_str` → `print_str`. |
-| `build/admiral.prg` | Assembled binary |
-| `build/admiral.vs` | VICE label file (used by tests) |
-| `tests/conftest.py` | pytest harness — builds sources, loads `.prg` into py65 MPU, sets up stacks |
-| `tests/test_*.py` | Test cases per subsystem |
+| `src/admiral.asm` | Entry: BASIC stub, `cold` / `boot`, vector setup, `panic_*`, `error_handler`, IRQ and NMI handlers, heap configuration, the import list, `kernel_end` |
+| `src/defs.asm` | Constants only: zero page, handle and object layout, type tags, token kinds, error codes, task-block layout, banking modes, ROM entry points |
+| `src/systab.asm`, `src/sys.inc` | The plugin jump table and its public addresses |
+| `src/pic.inc` | Macros for plugin code (`lcall`, `ljmp`, `scall`, locals) |
+| `src/plugin_rt.asm` | Plugin trampolines and the allocation gate |
+| `src/stacks.asm` | FS/RS macros and their subroutine forms; argument and peek helpers |
+| `src/preamble.asm` | `preamble`, `postamble` and their entry variants; `preamble_call` |
+| `src/handle.asm` | Handle → payload helpers |
+| `src/alloc.asm` | Allocator, `heap_realloc`, reserved-list maintenance |
+| `src/gc.asm` | Mark, sweep, compact, `mem_copy_down` |
+| `src/int_util.asm`, `src/int_*.asm` | 32-bit integer helpers and one file per operation (`add`, `sub`, `mul`, `divmod`, `mod`, `pow`, `negate`, `bitwise`, `shift`, `cmp`, `sgn`), `int_parse`, `int_to_str` |
+| `src/float.asm`, `src/str_to_float.asm` | Floats over the BASIC ROM; text → float |
+| `src/str.asm` | String allocation and search |
+| `src/array.asm`, `src/list.asm`, `src/tuple.asm`, `src/dict.asm` | The container substrate, two allocators, and the dict's search layer |
+| `src/val.asm` | `val_eq`, `val_cmp`, `val_truthy` |
+| `src/statics.asm` | Static handles: `INT_0`, `INT_1`, `TRUE`, `FALSE`, `NONE`, `MISSING`, `FLOAT_ZERO`, `FLOAT_ONE`, `CTRL_*`, the strings the renderers and scopes need |
+| `src/lexer.asm` | Tokenizer, indent tracking, block skip, snapshots |
+| `src/parser.asm` | Expressions, statements, calls, method dispatch, `IMPORT` |
+| `src/assign.asm` | `eval` and `assign` over lazy values |
+| `src/scope.asm` | Scope chain and `SYS` |
+| `src/builtins.asm` | Builtin functions and methods, `name_lookup` |
+| `src/tst_builtins.asm` | Generated name tables |
+| `src/repl.asm` | The line editor behind `INPUT`; `shell_main`, `shell_run` |
+| `src/task.asm` | Task tables, context copy, switch, spawn, exit, channels, GC roots of all tasks |
+| `src/console.asm`, `src/screen.asm` | Consoles; text output and scrolling |
+| `src/keyboard.asm` | `GETIN` behind the console ownership rule |
+| `src/print.asm`, `src/rnd.asm` | Printing; the 8-bit PRNG behind `RND` |
+| `src/disk.asm` | Drive access and object-graph serialization |
+| `plugins/*.asm`, `plugins/gfx/*.asm` | Disk-loaded plugins: `EDIT`, `SORT`, graphics primitives |
+| `examples/*.admiral` | Admiral programs put on the disk image — `sh` (the shell), `help`, `asm`, `hires`, `mc`, `text`, … |
+| `tools/build_tst.py` | Generates `tst_builtins.asm` |
+| `tools/build_plugin.py` | Builds and verifies plugins |
+| `tools/pack_str_record.py`, `tools/pack_object.py` | Pack examples into `SAVE` format for the disk image |
+| `tests/conftest.py` | The py65 harness: boots like the kernel, fixtures `h`, `hfp` (ROMs loaded), `hd` (mocked drive), `hde` (with `EDIT`) |
+| `tests/test_*.py` | About 2050 tests per subsystem; `test_regressions.py` holds one per fixed bug |
+
+Where the bytes are (26 322 total; code expanded from a macro counts toward the macro's file, which is why `stacks.asm` and `preamble.asm` look large): parser 4.2 KB, builtins 4.0 KB, stacks 1.8 KB, task 1.5 KB, disk 1.5 KB, array 1.4 KB, lexer 1.4 KB, preamble 1.1 KB, admiral 0.9 KB, float 0.9 KB, alloc 0.9 KB, repl 0.8 KB, everything else under 0.6 KB each.
+
+Where the time goes: `preamble` + `postamble` cost 760 cycles per V4' call and account for nearly 60 % of all cycles in typical programs. A routine on a hot path that can do without a frame — as the lexer does — is worth far more than any amount of tightening inside a framed one.
+
+## Glossary
+
+| Term | Meaning |
+|---|---|
+| **handle** | Fixed-address 8-byte record that names a value |
+| **data block** | Variable-length storage a handle points at: 2-byte length, then payload |
+| **payload** | The bytes of a data block after the length |
+| **root** | A handle the collector starts from: anything on an active task's RS, a task's channels and console buffer, the `KROOTS` slots |
+| **static** | A handle assembled into the kernel image; never collected, never moved |
+| **lazy value** | A `TYPE_NAME` / `TYPE_REF` / `TYPE_SUB` handle standing for a place rather than its content |
+| **V4'** | The kernel's calling convention: `preamble` / `postamble`, callee pops both stacks |
+| **leaf** | A routine without a frame that does not allocate |
+| **GATE** | A jump-table slot that may allocate; plugins must call it through `scall` |
+| **task block** | Per-task memory above the handle table: stack image, context image, FS, RS |
+| **context image** | The part of a task block that a switch copies: zero-page file, lexer state, line editor |
+| **console** | A task's 40×25 text screen — in `$0400` when shown, in a heap buffer when hidden |
+| **SMC** | Self-modifying code: patching an operand at run time (dispatch `jsr`s, the float envelope, the context copy) |
+| **`$2C` skip** | `BIT abs` used to jump over a 2-byte instruction, chaining entry points that differ in one load |
+
+Toolchain: KickAssembler builds the PRG and a VICE label file; py65 runs the tests against that image with every address as RAM (no banking, no interrupts); VICE's `c1541` writes the disk image.

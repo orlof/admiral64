@@ -9,9 +9,7 @@
 // mask + offset that has been proven (by exhaustion, per the original
 // commentary) to land on a maximum-period cycle for any seed value.
 //
-// Deterministic-by-default: `rnd_init` seeds with 0 so tests get a
-// repeatable sequence. Real hardware can re-seed at startup from $A2
-// (jiffy clock low) once we wire that up.
+// `rnd_init` seeds from $A2 (jiffy clock low) at boot.
 // -----------------------------------------------------------------------------
 
 #importonce
@@ -53,10 +51,10 @@ rnd_set_seed:
     rts
 
 // -----------------------------------------------------------------------------
-// rnd_init — boot-time PRNG initialisation. Seeds with 0 for deterministic
-// runs (matters for tests). Hardware-only callers can override later by
-// invoking rnd_set_seed with whatever entropy they prefer.
+// rnd_init — boot-time PRNG initialisation. Seeds from the jiffy clock the
+// KERNAL kept until we took the IRQ over, so RND differs from one session
+// to the next. The py65 tests have no clock ($A2 = 0): a repeatable sequence.
 // -----------------------------------------------------------------------------
 rnd_init:
-    lda #0
-    jmp rnd_set_seed
+    lda $A2                    // KERNAL jiffy clock, low byte: how long the
+    jmp rnd_set_seed           // machine was on before RUN. (0 in the tests.)

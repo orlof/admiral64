@@ -54,9 +54,7 @@ _i2s_nosign:
     sta ALLOC_SIZE
     lda #0
     sta ALLOC_SIZE+1
-    lda #TYPE_STR
-    sta ALLOC_TYPE
-    jsr alloc                    // RV = string handle
+    jsr alloc_str                    // RV = string handle
     jsr deref_RV_to_W2           // W2 = payload pointer
 
     // Drain B4 bytes off the FS byte-stack (top→bottom) into the payload.
@@ -84,10 +82,7 @@ _div10:
     ldx #32
     lda #0                       // running remainder
 _d10_loop:
-    asl B0
-    rol B1
-    rol B2
-    rol B3
+    jsr shl_b0
     rol                          // remainder = (remainder<<1) | carry-out
     cmp #10
     bcc _d10_skip

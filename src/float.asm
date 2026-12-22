@@ -202,14 +202,12 @@ _fpp_pos:
 //   clobbers: A, X, Y, W0, W2
 // -----------------------------------------------------------------------------
 _fp_load_left_right:
-    rs_peek_at(W0, 1)
-    jsr deref_W0_to_W2
+    jsr rs1_deref_w2
     jsr _fp_unpack_to_fac2
 
     rs_peek_at(W0, 0)
     jsr deref_W0_to_W2
-    jsr _fp_unpack_to_fac1
-    rts
+    jmp _fp_unpack_to_fac1
 
 // -----------------------------------------------------------------------------
 // _fp_alloc_and_pack — allocate a fresh TYPE_FLOAT and pack FAC1 into it.
@@ -219,6 +217,12 @@ _fp_load_left_right:
 //             restores caller's W/B).
 // -----------------------------------------------------------------------------
 _fp_alloc_and_pack:
+    jsr _fp_alloc
+    jmp _fp_pack_from_fac1   // tail-call: rts back to our caller
+
+// _fp_alloc — a fresh TYPE_FLOAT, payload not yet written.
+//   out: RV = handle, W2 = its 5-byte payload.
+_fp_alloc:
     lda #5
     sta ALLOC_SIZE
     lda #0
@@ -226,9 +230,7 @@ _fp_alloc_and_pack:
     lda #TYPE_FLOAT
     sta ALLOC_TYPE
     jsr alloc
-
-    jsr deref_RV_to_W2
-    jmp _fp_pack_from_fac1   // tail-call: rts back to our caller
+    jmp deref_RV_to_W2
 
 // _fp_alloc_pack_post — `jsr _fp_alloc_and_pack ; jmp postamble` shortcut.
 // Saves 3 bytes per use across the 10 float builtins that pack and return.
@@ -243,16 +245,7 @@ _fp_alloc_pack_post:
 // -----------------------------------------------------------------------------
 float_alloc:
     preamble_args(0, 0)
-
-    lda #5
-    sta ALLOC_SIZE
-    lda #0
-    sta ALLOC_SIZE+1
-    lda #TYPE_FLOAT
-    sta ALLOC_TYPE
-    jsr alloc
-
-    jsr deref_RV_to_W2
+    jsr _fp_alloc
     ldy #4
     lda #0
 _fa_zero:
@@ -352,8 +345,7 @@ _basic_zp_buf:
 // the binop-style ARISGN sign-prep and A=FAC1 preload, both of which are
 // harmless to unary ROM entries that ignore them.
 //
-// Saves ~14-16 bytes per site vs the old inline macros: each call shrinks to
-// `lda/sta/lda/sta/jsr` (13 bytes) and shares the 32-byte envelope.
+// Each call is `ldx/ldy/jsr _fp_basic_xy` (7 bytes) and shares the envelope.
 // Self-modifies the JMP target — single-threaded contexts only (no IRQ-time
 // entries into FP exist in admiral).
 //
@@ -361,13 +353,14 @@ _basic_zp_buf:
 // preserves A=hi/Y=lo across the ZP save via HW-stack pha/tya/pha.
 // -----------------------------------------------------------------------------
 .macro basic_op(addr) {
-    lda #<addr
-    sta _fp_basic_target+1
-    lda #>addr
-    sta _fp_basic_target+2
-    jsr _fp_basic_envelope
+    ldx #<addr
+    ldy #>addr
+    jsr _fp_basic_xy
 }
 
+_fp_basic_xy:
+    stx _fp_basic_target+1
+    sty _fp_basic_target+2
 _fp_basic_envelope:
     jsr _basic_zp_save
     // ARISGN ($6F) = FAC1.sign XOR FAC2.sign — required by FMULTT/FDIVT/FPWRT
@@ -391,6 +384,27 @@ _fp_basic_envelope:
     jmp _basic_zp_restore               // tail-jmp
 _fp_basic_target:
     jmp $0000                            // patched per call
+
+// -----------------------------------------------------------------------------
+// fp_rom_error — BASIC's error vector ($0300) points here while Admiral runs
+// (set at boot). The ROM's FP routines report trouble by `JMP ($0300)` with
+// X = the BASIC error number: ?OVERFLOW (EXP(1000), 1E38*10), ?ILLEGAL
+// QUANTITY (LOG / SQRT of a negative) and ?DIVISION BY ZERO. Left alone, that
+// lands in BASIC's own handler — which prints the message and drops to the
+// READY prompt with our heap and stacks still in place.
+//
+// Every ROM entry is bracketed by _basic_zp_save, so the ZP image is pending:
+// bank the ROMs out, put zero page back, and raise the Admiral error.
+// -----------------------------------------------------------------------------
+fp_rom_error:
+    lda #MEM_NORMAL
+    sta $01
+    jsr _basic_zp_restore                // keeps X
+    cpx #20                              // ?DIVISION BY ZERO
+    bne !+
+    jmp panic_div_zero
+!:
+    jmp panic_overflow
 
 // -----------------------------------------------------------------------------
 // float_pow — FAC1 = FAC2 ** FAC1 via BASIC FPWRT (which calls EXP/LOG and
@@ -452,8 +466,7 @@ _fmod_ok:
     basic_binop(BASIC_FMULTT)        // FAC1 = floor(a/b) * b
 
     // Reload a → FAC2, then FAC1 = a - FAC1.
-    rs_peek_at(W0, 1)
-    jsr deref_W0_to_W2
+    jsr rs1_deref_w2
     jsr _fp_unpack_to_fac2
     basic_binop(BASIC_FSUBT)         // FAC1 = a - floor(a/b)*b
 
@@ -567,19 +580,7 @@ int_to_float:
     bpl _i2f_pos
     lda #$FF
     sta B7
-    sec
-    lda #0
-    sbc B0
-    sta B0
-    lda #0
-    sbc B1
-    sta B1
-    lda #0
-    sbc B2
-    sta B2
-    lda #0
-    sbc B3
-    sta B3
+    jsr neg_b0
     jmp _i2f_build
 _i2f_pos:
     lda #0
@@ -634,9 +635,9 @@ _i2f_pack:
 // -----------------------------------------------------------------------------
 // float_to_int — V4' conversion: TYPE_FLOAT → TYPE_INT (truncated toward zero).
 //
-// Manual mantissa+exponent extraction — symmetric with `int_to_float` and
-// covers any value the float can represent (up to ~2¹²⁸ since MS-Basic's
-// exponent goes to +127). Replaces an earlier QINT-based path that capped
+// Manual mantissa+exponent extraction — symmetric with `int_to_float`. A
+// magnitude of 2^31 or more wraps mod 2^32 like all integer arithmetic
+// (PLANS/fixed-32-integers.md); 2^64 and up gives 0. Replaces an earlier QINT-based path that capped
 // at signed-32-bit and would have fallen into BASIC's error vector outside
 // that range.
 //
@@ -672,8 +673,7 @@ _f2i_nonzero:
     bcs _f2i_n_ok
     jmp _f2i_zero               // exp < 128 → |value| < 1 → 0
 _f2i_n_ok:
-    bne _f2i_n_nonzero
-    jmp _f2i_zero               // exp == 128 → [.5,1) → 0
+    beq _f2i_zero               // exp == 128 → [.5,1) → 0
 _f2i_n_nonzero:
     sta B0                      // B0 = N (1..127)
 
@@ -734,22 +734,9 @@ _f2i_sign:
     sta B3
     lda FAC1+5
     bpl _f2i_store
-    sec                         // negate
-    lda #0
-    sbc B0
-    sta B0
-    lda #0
-    sbc B1
-    sta B1
-    lda #0
-    sbc B2
-    sta B2
-    lda #0
-    sbc B3
-    sta B3
+    jsr neg_b0                  // negate
 _f2i_store:
-    jsr alloc_int_b0
-    jmp postamble
+    jmp int_post_b0              // RV = the INT in B0..B3; return
 
 _f2i_zero:
     lda #0
@@ -757,8 +744,7 @@ _f2i_zero:
     sta B1
     sta B2
     sta B3
-    jsr alloc_int_b0
-    jmp postamble
+    jmp int_post_b0              // RV = the INT in B0..B3; return
 
 // -----------------------------------------------------------------------------
 // float_to_str — V4' conversion: TYPE_FLOAT → TYPE_STR.

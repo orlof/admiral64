@@ -15,18 +15,5 @@ int_negate:
     preamble_args(1, 0)
     rs_peek(W0)
     jsr int_load_a               // B0..B3 = value
-    sec
-    lda #0
-    sbc B0
-    sta B0
-    lda #0
-    sbc B1
-    sta B1
-    lda #0
-    sbc B2
-    sta B2
-    lda #0
-    sbc B3
-    sta B3
-    jsr alloc_int_b0
-    jmp postamble
+    jsr neg_b0
+    jmp int_post_b0              // RV = the INT in B0..B3; return

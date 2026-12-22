@@ -14,10 +14,11 @@
 #import "preamble.asm"
 
 int_mod:
-    preamble_args(2, 0)
-    jsr int_divmod               // consumes a,b; RV=q, RV2=r
+    // No frame of its own: int_divmod consumes a,b and its postamble leaves
+    // the W/B file as the caller had it.
+    jsr int_divmod               // RV=q, RV2=r
     lda RV2
     sta RV
     lda RV2+1
     sta RV+1
-    jmp postamble
+    rts

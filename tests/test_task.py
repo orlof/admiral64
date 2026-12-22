@@ -335,8 +335,7 @@ def test_switch_sets_sp_before_restoring_stack_image(h):
         while bytes(h.mpu.memory[pc:pc + 3]) != b"\x99\x00\x01":
             pc += 1
         return pc
-    store_sw = _sta_after("_tsw_ld_ld")
-    store_ex = _sta_after("_tex_ld")
+    store_sw = _sta_after("_tsw_ld_ld")         # task_exit shares this loop
     hwsp = h.sym["t_hwsp"]
     sentinel = 0xFFFE
     h.mpu.memory[0x0100 + h.mpu.sp] = (sentinel >> 8) & 0xFF
@@ -348,7 +347,7 @@ def test_switch_sets_sp_before_restoring_stack_image(h):
     for _ in range(5_000_000):
         if h.mpu.pc == sentinel + 1:
             break
-        if h.mpu.pc in (store_sw, store_ex):
+        if h.mpu.pc == store_sw:
             target = h.mpu.memory[h.sym["ts_target"]]
             assert h.mpu.sp == h.mpu.memory[hwsp + target], \
                 f"S=${h.mpu.sp:02X} while writing target {target}'s image"
@@ -436,10 +435,13 @@ def test_big_heap_does_not_clobber_task_state(h):
     garbage (ERR_TYPE panic, task never finished). It now lives in a task
     block carved from the handle end, so the heap may fill all the way up."""
     from conftest import NEXT_DATA_ZP
+    # Sized from the heap floor (it follows kernel_end), so the data crosses
+    # $C000 however small the kernel gets.
+    n = max(12000, 0xC200 - h.heap_base)
     src = ('SPAWN("I = 0\\nWHILE I < 3:\\n  I = I + 1\\n  YIELD()\\n'
            'CURSOR(0,5)\\nPRINT \\"OK\\"")\n'
            'YIELD()\n'
-           'S = "X" * 12000\n'
+           f'S = "X" * {n}\n'
            'YIELD()\nYIELD()\nYIELD()\n0')
     run(h, src, max_steps=30_000_000)
     assert h.read_word(NEXT_DATA_ZP) > 0xC000          # data really crossed $C000

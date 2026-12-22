@@ -6,16 +6,19 @@
 #importonce
 
 // --- Zero-page partition -----------------------------------------------------
-// Target runtime config on real C64: $01 = $36 (BASIC off, KERNAL on, I/O on).
-// BASIC ROM is flipped in only around calls to its FP routines (rare), so we
-// split ZP along the boundary where BASIC's FP workspace begins:
+// Steady-state runtime config: $01 = $34 (BASIC, KERNAL and I/O all banked
+// out; see "$01 banking modes" below). BASIC ROM is flipped in only around
+// calls to its FP routines, so we split ZP along the boundary where BASIC's
+// FP workspace begins:
 //
 //   $00-$01   CPU port / bank config — never used for data.
-//   $02-$56   OURS. Pseudo-register file, allocator state, future GC state.
+//   $02-$56   OURS ($02-$54 in use). Register file, allocator and GC state,
+//             lexer, scopes, consoles, task and plugin scratch.
 //   $57-$8F   RESERVED for BASIC FP workspace + CHRGET routine at $73-$8A.
 //             BASIC's FP routines (FAC1 @ $61-$66, FAC2 @ $69-$6E, temporaries
-//             @ $57-$60) write here when BASIC is switched on. Keeping our
-//             data OUT of this range means no save/restore around FP calls.
+//             @ $57-$60) write here when BASIC is switched on. The ROM also
+//             scribbles below it ($22-$2F in FIN, $4E-$52 in FPWRT), so
+//             float.asm saves and restores $02-$47 around every ROM call.
 //   $90-$FA   KERNAL ZP — keyboard, screen editor, IEC. Untouched.
 //   $FB-$FE   Spare (always free on stock C64). Reserved for future use.
 //   $FF       BASIC's float-to-ASCII scratch — leave alone.
@@ -41,7 +44,7 @@
 .const LH   = $0C
 // SB — state base: the running plugin's FS-resident locals block (pic.inc
 // locals_alloc). Same lifecycle as LH. task.asm's ZP save must therefore not
-// use $08/$09 as its own scratch pointer (it uses $4C/$4D). $08/$09.
+// use $08/$09 as its own scratch pointer (it uses TB_PTR, $4D/$4E). $08/$09.
 .const SB   = $08
 .const RV2  = $31      // secondary 16-bit volatile return (dual-return routines)
 
@@ -149,14 +152,19 @@
 // CON_ON = the console whose cells are in $0400 right now. CON_VIS !=
 // CON_ON means a switch is pending: con_service, at the next task_switch,
 // copies the images. Both zeroed by task_init (py65 RAM default 0 = task 0's
-// console, so tests never see a pending switch). $4C-$4F: task.asm's block
+// console, so tests never see a pending switch). $4D-$50: task.asm's block
 // pointers (transient; outside the saved ZP file, trampoline-safe since
 // preemption only fires at parser_stmt boundaries). $51-$54: PIC scratch.
-// BASIC FP scratch starts at $53 and is saved/restored around FP calls.
+//
+// BASIC ROM scratch reaches down to $4E: FPWRT (`**`, and SQR through it)
+// parks its exponent at $4E-$52 (TEMPF3). Nothing that must survive a
+// float call may live at $4E or above — only the transient pointers do.
+// The persistent bytes ($48-$4C) are NOT in the range float.asm saves and
+// restores: the IRQ writes CON_VIS, and a restore would undo that.
 .const CON_VIS    = $4B   // byte: console to show (= the keyboard owner)
-.const TB_PTR     = $4C   // word: task block pointer (task.asm _tb_ptr)
-.const TB_PTR2    = $4E   // word: second block pointer (switch / exit)
-.const CON_ON     = $50   // byte: console whose cells are in $0400
+.const CON_ON     = $4C   // byte: console whose cells are in $0400
+.const TB_PTR     = $4D   // word: task block pointer (task.asm _tb_ptr)
+.const TB_PTR2    = $4F   // word: second block pointer (switch / exit)
 
 // PIC trampoline scratch (plugin_rt.asm): transient target pointer and the
 // current payload base (re-derived from LH on every trampoline). Not
@@ -180,6 +188,8 @@
 .const ERR_BREAK    = $08  // User pressed Run/Stop — interpreter aborted at a parser_stmt boundary
 .const ERR_TASK     = $09  // SPAWN: no free task slot
 .const ERR_STACK    = $0A  // Frame stack overflow — FP ran below the task block's FS floor (preamble guard)
+.const ERR_INDEX    = $0C  // Subscript out of range — L[i] / S[i] / DEL L[i] with i outside -len..len-1;
+                           // POP from an empty list; DEL D[k] with no such key
 .const ERR_NAME     = $0B  // Name not bound — scope_get miss, or DEL of an unbound name
 // error_handler entry modes (eh_mode, admiral.asm). EH_KILL is also KILL's
 // extra bit in t_brk ($80 | EH_KILL): the break ends the task, shell or not.
@@ -385,9 +395,12 @@
 // same for every block; the two stacks follow and only their sizes differ
 // between task 0 and the runtime blocks. See PLANS/multitasking.md §1.
 .const TB_HWBUF    = $000   // 256: HW-stack image (index = stack address lo)
-.const TB_ZPSAVE   = $100   // 64 (53 used): ZP register file $02-$1F, $31-$47
-.const TB_INDENT   = $140   // 20 (17 used): lexer indent_stack + indent_depth
-.const TB_LEDIT    = $154   // 72: repl_line_buf (64) + 7 editor scalars
+// The context image ($100-$18E) is ONE contiguous area, copied segment by
+// segment in the order of `_ts_ctx_tab` (task.asm); the offsets below are
+// where each segment lands and are checked against that table.
+.const TB_ZPSAVE   = $100   // 53: ZP register file $02-$1F, $31-$47
+.const TB_INDENT   = $135   // 19: lexer indent_stack, indent_depth, lex_pdepth, lex_dict_lvl
+.const TB_LEDIT    = $148   // 71: repl_line_buf (64) + 7 editor scalars
 .const TB_STACKS   = $19C   // FS (grows down to here) then RS
 // Stack sizes, from measured use (PLANS/multitasking.md §11, 2026-11-01):
 // the in-language assembler (examples/asm.admiral) needs ~1.45 KB of FS

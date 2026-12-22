@@ -16,11 +16,7 @@
 #import "int_util.asm"
 
 int_mul:
-    preamble_args(2, 0)
-    rs_peek_at(W0, 1)
-    jsr int_load_a               // B0..B3 = a (multiplicand, shifts left)
-    rs_peek_at(W1, 0)
-    jsr int_load_b               // B4..B7 = b (multiplier, shifts right)
+    jsr int_enter2               // V4\' frame; a → B0..B3, b → B4..B7
 
     // result = 0  (W0:W1 = $10..$13)
     lda #0
@@ -48,10 +44,7 @@ _mul_loop:
     adc B3
     sta W1+1
 _mul_noadd:
-    asl B0                       // a <<= 1
-    rol B1
-    rol B2
-    rol B3
+    jsr shl_b0                       // a <<= 1
     lsr B7                       // b >>= 1 (logical)
     ror B6
     ror B5
@@ -67,5 +60,4 @@ _mul_noadd:
     sta B2
     lda W1+1
     sta B3
-    jsr alloc_int_b0
-    jmp postamble
+    jmp int_post_b0              // RV = the INT in B0..B3; return

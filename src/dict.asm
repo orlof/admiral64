@@ -130,18 +130,8 @@ _dbs_have_range:
 
     // W3 = W2 + 2*mid (handle slot pointer).
     lda B5
-    asl
-    sta W3
-    lda B0
-    rol
-    sta W3+1
-    clc
-    lda W3
-    adc W2
-    sta W3
-    lda W3+1
-    adc W2+1
-    sta W3+1
+    ldx B0
+    jsr slot_w2                  // W3 = W2 + 2*index
 
     // W1 = payload[mid] = pair-tuple handle
     ldy #0
@@ -219,8 +209,7 @@ _dbs_match:
 dict_get:
     preamble_args(2, 0)
 
-    rs_peek_at(W0, 1)            // dict
-    rs_peek_at(W1, 0)            // key
+    jsr rs_peek2_w0_w1            // dict
     jsr _dict_bin_search          // A = match flag; RV = index
 
     cmp #0
@@ -235,22 +224,11 @@ _dg_match:
     sta B0                       // B0:B1 = matched index (word)
     lda RV+1
     sta B1
-    rs_peek_at(W0, 1)            // dict
-    jsr deref_W0_to_W2           // W2 = dict payload
+    jsr rs1_deref_w2  // W2 = dict payload
     // W3 = W2 + 2*index (16-bit handle slot pointer).
     lda B0
-    asl
-    sta W3
-    lda B1
-    rol
-    sta W3+1
-    clc
-    lda W3
-    adc W2
-    sta W3
-    lda W3+1
-    adc W2+1
-    sta W3+1
+    ldx B1
+    jsr slot_w2                  // W3 = W2 + 2*index
     ldy #0
     lda (W3),y
     sta W1
@@ -318,15 +296,11 @@ _dgp_loop:
 
 _dgp_have_parent:
     // Parent must be TYPE_DICT to be walkable. If not, give up and return NONE.
-    lda RV
-    sta W0
-    lda RV+1
-    sta W0+1
+    jsr rv_to_w0
     ldy #H_TYPE
     lda (W0),y
     cmp #TYPE_DICT
-    bne !skip+
-    jmp _dgp_loop
+    beq _dgp_loop
 !skip:
     jmp postamble_return_missing
 
@@ -409,8 +383,7 @@ dict_set:
     // Stage RS: rs_push(dict), rs_push(pair). FS: rs_push(index_word).
     rs_peek_at(W0, 3)            // dict
     rs_push(W0)                   // RS off 0
-    rs_peek_at(W0, 1)            // pair (was off 0; now off 1 after the push)
-    rs_push(W0)                   // RS off 0 again
+    jsr rs_over  // RS off 0 again
 
     lda B0
     sta W0
@@ -442,8 +415,7 @@ dict_del:
     preamble_args(2, 0)
     // RS: key (off 0), dict (off 1).
 
-    rs_peek_at(W0, 1)            // dict
-    rs_peek_at(W1, 0)            // key
+    jsr rs_peek2_w0_w1            // dict
     jsr _dict_bin_search          // A = match flag; RV = index (word)
 
     cmp #0
@@ -455,8 +427,7 @@ dict_del:
     lda RV+1
     sta B1
 
-    rs_peek_at(W0, 1)            // dict
-    rs_push(W0)
+    jsr rs_over  // dict
     lda B0
     sta W0
     lda B1

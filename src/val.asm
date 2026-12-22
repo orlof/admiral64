@@ -39,73 +39,43 @@ val_truthy:
     cmp #TYPE_NONE
     beq _vt_false
     cmp #TYPE_INT
-    beq _vt_int                  // inline: scan the 4 value bytes
+    beq _vt_int
+    pha
+    ldy #H_PTR + 1
+    lda (W0),y
+    sta W2+1
+    dey
+    lda (W0),y
+    sta W2                       // W2 = block; Y = 0 = O_LEN
+    .errorif H_PTR != 0 || O_LEN != 0, "val_truthy relies on Y = 0 here"
+    pla
     cmp #TYPE_BOOL
-    beq _vt_byte_scan
+    beq _vt_first
     cmp #TYPE_FLOAT
-    beq _vt_byte_scan
-    // STR / LIST / TUPLE / DICT — check O_LEN.
-    ldy #H_PTR
-    lda (W0),y
-    sta W2
-    iny
-    lda (W0),y
-    sta W2+1
-    ldy #O_LEN
+    beq _vt_first
+    // STR / LIST / TUPLE / DICT / CODE — truthy iff the length is non-zero.
     lda (W2),y
     iny
     ora (W2),y
-    beq _vt_false
     bne _vt_true
-
-_vt_int:
-    // Inline int: truthy iff any of the 4 value bytes is non-zero.
-    ldy #0
-    lda (W0),y
-    iny
-    ora (W0),y
-    iny
-    ora (W0),y
-    iny
-    ora (W0),y
-    bne _vt_true
-    beq _vt_false
-
-_vt_byte_scan:
-    // Scan all payload bytes; truthy iff any byte is non-zero. Works for
-    // BOOL (1 byte) / FLOAT (5 bytes — first byte is exp, 0 iff value is 0).
-    ldy #H_PTR
-    lda (W0),y
-    sta W2
-    iny
-    lda (W0),y
-    sta W2+1
-    ldy #O_LEN
+    rts                          // A = 0
+_vt_first:
+    // BOOL: the one payload byte. FLOAT: the exponent, 0 iff the value is 0.
+    ldy #O_HEADER
     lda (W2),y
-    sta B0                       // length (low byte; high ignored for len < 256)
-    clc
-    lda W2
-    adc #O_HEADER
-    sta W2
-    bcc !+
-    inc W2+1
-!:
-    ldy #0
-    lda #0
-!loop:
-    cpy B0
-    beq _vt_byte_done
-    ora (W2),y
-    iny
-    jmp !loop-
-_vt_byte_done:
-    // Loop exits via the CPY-against-B0 branch, which left Z reflecting
-    // (Y == length), not the OR result. Re-test A explicitly.
-    cmp #0
     bne _vt_true
 _vt_false:
     lda #0
     rts
+_vt_int:
+    // Inline int: truthy iff any of the 4 value bytes is non-zero.
+    ldy #3
+    lda #0
+!:  ora (W0),y
+    dey
+    bpl !-
+    tay
+    beq _vt_false
 _vt_true:
     lda #1
     rts
@@ -117,8 +87,7 @@ _vt_true:
 val_eq:
     preamble_args(2, 0)
 
-    rs_peek_at(W0, 1)
-    rs_peek_at(W1, 0)
+    jsr rs_peek2_w0_w1
 
     lda W0
     cmp W1
@@ -163,15 +132,12 @@ _veq_int_loop:
     bne _veq_int_loop
     jmp postamble_a_one
 _veq_not_int:
-    jsr deref_W0_to_W2           // A:X = O_LEN word of W0
-    sta B0
-    stx B1                       // B0:B1 = length of W0 (16-bit)
+    jsr deref_W0_len_b0                       // B0:B1 = length of W0 (16-bit)
     jsr deref_W1_to_W3           // A:X = O_LEN word of W1
     cmp B0
     bne _veq_not_equal
     cpx B1
-    beq _veq_lengths_match
-    jmp _veq_not_equal
+    bne _veq_not_equal
 
 _veq_lengths_match:
     // B0:B1 = matched length (16-bit count of bytes for STR or elements for
@@ -260,8 +226,7 @@ _veq_array_loop:
 val_cmp:
     preamble_args(2, 0)
 
-    rs_peek_at(W0, 1)
-    rs_peek_at(W1, 0)
+    jsr rs_peek2_w0_w1
 
     // 1. Same handle → 0.
     lda W0
@@ -353,9 +318,7 @@ _vc_float:
 // 16-bit lengths: B0:B1 = a remaining, B2:B3 = b remaining. Walk W2/W3
 // forward; first end terminates with the shorter-as-less rule.
 _vc_str:
-    jsr deref_W0_to_W2           // W2 = a payload, A:X = a length
-    sta B0
-    stx B1
+    jsr deref_W0_len_b0
     jsr deref_W1_to_W3           // W3 = b payload, A:X = b length
     sta B2
     stx B3
@@ -402,9 +365,7 @@ _vc_zero:
 // the shorter sequence is "less than" the longer.
 // 16-bit element counts: B0:B1 = a remaining, B2:B3 = b remaining.
 _vc_array:
-    jsr deref_W0_to_W2           // W2 = a payload, A:X = a O_LEN
-    sta B0
-    stx B1
+    jsr deref_W0_len_b0
     jsr deref_W1_to_W3           // W3 = b payload, A:X = b O_LEN
     sta B2
     stx B3

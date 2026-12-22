@@ -64,20 +64,58 @@ _deref_finish_W2:
     pla                              // A = O_LEN low byte
     rts
 
+// hptr_size_w0_to_w2w3 — W2 = W0.H_PTR (block address), W3 = W0.H_SIZE (block
+// size, header included). clobbers: A, Y.
+hptr_size_w0_to_w2w3:
+    .errorif H_PTR != 0 || H_SIZE != 2 || W3 != W2 + 2, "hptr_size_w0_to_w2w3: one 4-byte copy"
+    ldy #3
+!:  lda (W0),y
+    sta W2,y
+    dey
+    bpl !-
+    rts
+
+// block_w0_to_w2 — W2 = the address of W0's data block (its O_LEN word, not
+// the payload). out: A = low byte of O_LEN (Z set from it), Y = 0.
+block_w0_to_w2:
+    ldy #H_PTR + 1
+    lda (W0),y
+    sta W2+1
+    dey
+    lda (W0),y
+    sta W2
+    .errorif H_PTR != 0 || O_LEN != 0, "block_w0_to_w2 relies on Y = 0 = O_LEN"
+    lda (W2),y
+    rts
+
+// deref_W0_len_b0 — deref_W0_to_W2, with the length also left in B0:B1.
+deref_W0_len_b0:
+    jsr deref_W0_to_W2
+    sta B0
+    stx B1
+    rts
+
+// rv_to_w0 — W0 = RV. clobbers: A.
+rv_to_w0:
+    lda RV
+    sta W0
+    lda RV+1
+    sta W0+1
+    rts
+
+// rs_peek_w0_type — W0 = RS top (not popped), A = its type tag. Y = H_TYPE.
+rs_peek_w0_type:
+    jsr rs_peek_w0
+    ldy #H_TYPE
+    lda (W0),y
+    rts
+
 deref_W1_to_W3:
     ldy #H_PTR
     lda (W1),y
     sta W3
     iny
     lda (W1),y
-    sta W3+1
-    jmp _deref_finish_W3
-deref_RV_to_W3:
-    ldy #H_PTR
-    lda (RV),y
-    sta W3
-    iny
-    lda (RV),y
     sta W3+1
     jmp _deref_finish_W3
 deref_W0_to_W3:
@@ -105,33 +143,6 @@ _deref_finish_W3:
     rts
 
 // -----------------------------------------------------------------------------
-// sign_byte_W2 — extract sign-extension byte for a signed int at W2.
-//   in:  A = length of int in bytes, W2 = payload pointer
-//   out: A = $00 if MSB bit 7 clear (non-negative), $FF if set (negative)
-//   clobbers: A, Y. W2 preserved.
-// -----------------------------------------------------------------------------
-sign_byte_W2:
-    tay
-    dey
-    lda (W2),y
-    and #$80
-    beq !+
-    lda #$FF
-!:  rts
-
-// -----------------------------------------------------------------------------
-// sign_byte_W3 — same but for W3.
-// -----------------------------------------------------------------------------
-sign_byte_W3:
-    tay
-    dey
-    lda (W3),y
-    and #$80
-    beq !+
-    lda #$FF
-!:  rts
-
-// -----------------------------------------------------------------------------
 // int_to_unsigned_byte_W0 — read a TYPE_INT/TYPE_BOOL handle as an unsigned
 // 0..255 byte. Used by builtins that take small bounded ints (screen
 // coordinates, char codes, ...) and want to reject negatives + values >= 256
@@ -139,7 +150,8 @@ sign_byte_W3:
 //
 //   in:  W0 = handle
 //   out: C = 1, A = value (0..255)        — non-negative int that fits in a byte
-//        C = 0                            — wrong type / negative / value > 255
+//        C = 0                            — negative / value > 255
+//   panics: ERR_TYPE when the handle is not a number at all.
 //   clobbers: A, X, Y, W2.
 // -----------------------------------------------------------------------------
 int_to_unsigned_byte_W0:
@@ -148,7 +160,9 @@ int_to_unsigned_byte_W0:
     cmp #TYPE_INT
     beq _itub_int
     cmp #TYPE_BOOL
-    bne _itub_fail
+    beq !+
+    jmp panic_type               // not a number at all
+!:
     // BOOL is still a boxed singleton (payload byte 0/1) — deref + read it.
     jsr deref_W0_to_W2
     ldy #0

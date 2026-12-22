@@ -25,9 +25,7 @@ print_str:
     preamble_args(1, 0)
 
     rs_peek(W0)                  // W0 = string handle
-    jsr deref_W0_to_W2           // W2 = payload, A:X = O_LEN word
-    sta B0                       // B0:B1 = bytes remaining (16-bit)
-    stx B1
+    jsr deref_W0_len_b0
 
     // Move the payload pointer into W0 for the loop — W0 is preserved across
     // screen_put_char, W2 is not.
@@ -63,15 +61,11 @@ print_int:
     preamble_args(1, 0)
 
     // Dup the int arg to top and call int_to_str.
-    rs_peek(W0)
-    rs_push(W0)
+    jsr rs_dup
     jsr int_to_str               // consumes top arg; RV = string handle
 
     // Root the returned string (no jsr between int_to_str return and rs_push).
-    lda RV
-    sta W0
-    lda RV+1
-    sta W0+1
+    jsr rv_to_w0
     rs_push(W0)
 
     // Call print_str on the string (consumes top arg).
@@ -84,8 +78,7 @@ print_int:
 // -----------------------------------------------------------------------------
 println_str:
     preamble_args(1, 0)
-    rs_peek(W0)
-    rs_push(W0)
+    jsr rs_dup
     jsr print_str
     lda #$0D
     jsr screen_put_char
@@ -96,8 +89,7 @@ println_str:
 // -----------------------------------------------------------------------------
 println_int:
     preamble_args(1, 0)
-    rs_peek(W0)
-    rs_push(W0)
+    jsr rs_dup
     jsr print_int
     lda #$0D
     jsr screen_put_char
@@ -121,21 +113,17 @@ println_int:
 print_value:
     preamble_args(1, 0)
 
-    rs_peek(W0)
-    ldy #H_TYPE
-    lda (W0),y
+    jsr rs_peek_w0_type
 
     cmp #TYPE_INT
     bne !not_int+
-    rs_peek(W0)
-    rs_push(W0)
+    jsr rs_dup
     jsr print_int
     jmp postamble
 !not_int:
     cmp #TYPE_STR
     bne !not_str+
-    rs_peek(W0)
-    rs_push(W0)
+    jsr rs_dup
     jmp _print_str_post
 !not_str:
     cmp #TYPE_BOOL
@@ -161,8 +149,7 @@ print_value:
 !not_none:
     cmp #TYPE_FLOAT
     bne !not_float+
-    rs_peek(W0)
-    rs_push(W0)
+    jsr rs_dup
     jsr float_to_str
     rs_push(RV)
     jmp _print_str_post
@@ -174,7 +161,7 @@ print_value:
     rs_peek(W0)
     jsr _str_w0
     rs_push(RV)
-    jmp _print_str_post              // consumes the rendered STR
+    // falls through into _print_str_post (consumes the rendered STR)
 
 // _print_str_post — `jsr print_str ; jmp postamble` shortcut. Saves 3 bytes
 // per use across the polymorphic-print dispatch sites.

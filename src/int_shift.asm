@@ -18,11 +18,7 @@
 // int_lshift — a << n.
 // =============================================================================
 int_lshift:
-    preamble_args(2, 0)
-    rs_peek_at(W0, 1)
-    jsr int_load_a               // B0..B3 = a
-    rs_peek_at(W1, 0)
-    jsr int_load_b               // B4..B7 = n
+    jsr int_enter2               // V4\' frame; a → B0..B3, b → B4..B7
 
     lda B5
     ora B6
@@ -34,33 +30,24 @@ int_lshift:
     tax
     beq _ls_done
 _ls_loop:
-    asl B0
-    rol B1
-    rol B2
-    rol B3
+    jsr shl_b0
     dex
     bne _ls_loop
 _ls_done:
-    jsr alloc_int_b0
-    jmp postamble
+    jmp int_post_b0              // RV = the INT in B0..B3; return
 _ls_zero:
     lda #0
     sta B0
     sta B1
     sta B2
     sta B3
-    jsr alloc_int_b0
-    jmp postamble
+    jmp int_post_b0              // RV = the INT in B0..B3; return
 
 // =============================================================================
 // int_rshift — a >> n (arithmetic right shift, sign-preserving).
 // =============================================================================
 int_rshift:
-    preamble_args(2, 0)
-    rs_peek_at(W0, 1)
-    jsr int_load_a               // B0..B3 = a
-    rs_peek_at(W1, 0)
-    jsr int_load_b               // B4..B7 = n
+    jsr int_enter2               // V4\' frame; a → B0..B3, b → B4..B7
 
     lda B5
     ora B6
@@ -81,8 +68,7 @@ _rs_loop:
     dex
     bne _rs_loop
 _rs_done:
-    jsr alloc_int_b0
-    jmp postamble
+    jmp int_post_b0              // RV = the INT in B0..B3; return
 _rs_full:
     // Saturate: 0 if a >= 0, else -1 (all $FF).
     lda B3
@@ -96,5 +82,4 @@ _rs_fill:
     sta B1
     sta B2
     sta B3
-    jsr alloc_int_b0
-    jmp postamble
+    jmp int_post_b0              // RV = the INT in B0..B3; return

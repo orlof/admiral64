@@ -4572,7 +4572,7 @@ def test_input_caps_at_64(h):
 
 def test_error_handler_recovers_to_shell_run(hd):
     """A panic during parser_exec must not wedge the system: error_handler
-    restores the snapshot, prints `?ERROR XX`, and jumps to shell_run. We
+    unwinds the stacks, prints `?ERROR XX`, and jumps to shell_run. We
     verify by setting up a fake shell state, triggering a panic, and asserting
     PC eventually reaches shell_run (i.e., the shell is about to rerun).
 
@@ -4588,14 +4588,6 @@ def test_error_handler_recovers_to_shell_run(hd):
     hd.write_word(ROOT_SCOPE, scope)
     hd.rs_push(scope)
 
-    repl_rec_s = hd.sym["repl_rec_s"]
-    repl_rec_rsp = hd.sym["repl_rec_rsp"]
-    repl_rec_fsp = hd.sym["repl_rec_fsp"]
-    repl_rec_fp = hd.sym["repl_rec_fp"]
-    hd.mpu.memory[repl_rec_s] = hd.mpu.sp
-    hd.write_word(repl_rec_rsp, hd.read_word(0x04))
-    hd.write_word(repl_rec_fsp, hd.read_word(0x02))
-    hd.write_word(repl_rec_fp,  hd.read_word(0x06))
 
     # `mem` is a builtin, but bare-name lookup raises ERR_NAME because the
     # scope chain doesn't contain builtins. Drives the panic-and-recover

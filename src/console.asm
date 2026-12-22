@@ -148,6 +148,32 @@ _ds_copy:
     jmp mem_copy_down                // gc.asm: (W2) → (GC_DEST), W3 bytes
 
 // -----------------------------------------------------------------------------
+// con_close_x — task X is exiting: its console (if it owns one) goes away.
+// Drops the buffer, sends every task that printed on it to console 0 and,
+// when it was the one on screen, shows the next owner at once. Called by
+// task_exit after t_state[X] = 0 (so con_next skips X).
+// -----------------------------------------------------------------------------
+con_close_x:
+    lda #0
+    sta t_scr_lo,x
+    sta t_scr_hi,x
+    ldy #MAX_TASKS-1
+_dc_out:
+    txa
+    cmp t_out,y
+    bne !+
+    lda #0
+    sta t_out,y                      // printed on the dying console → 0
+!:
+    dey
+    bpl _dc_out
+    cpx CON_VIS
+    bne !+
+    jsr con_next                     // X = dying: skipped (t_state = 0)
+!:
+    jmp con_service
+
+// -----------------------------------------------------------------------------
 // con_open — the running task gets its own console and it is shown, blank,
 // cursor at 0,0. No-op when it already owns one. SYS_CONSOLE (GATE) and the
 // body of CONSOLE(). Both buffers are allocated before anything else
@@ -172,6 +198,6 @@ _do_rts:
 
 // --- CONSOLE() → NONE ---------------------------------------------------------
 builtin_console:
-    preamble_call(0, 0)
+    jsr preamble_call_0_0
     jsr con_open
     jmp postamble_return_none

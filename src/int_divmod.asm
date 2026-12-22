@@ -25,12 +25,11 @@
 #import "preamble.asm"
 #import "int_util.asm"
 
+// int_div — floor division is int_divmod with RV2 (the remainder) ignored:
+// the same routine under a second name.
+int_div:
 int_divmod:
-    preamble_args(2, 0)
-    rs_peek_at(W0, 1)
-    jsr int_load_a               // B0..B3 = a → quotient register
-    rs_peek_at(W1, 0)
-    jsr int_load_b               // B4..B7 = b → divisor
+    jsr int_enter2               // V4\' frame; a → B0..B3, b → B4..B7
 
     // Divisor zero?
     lda B4
@@ -50,36 +49,13 @@ _dm_nonzero:
     // |a|
     lda B3
     bpl _dm_a_pos
-    sec
-    lda #0
-    sbc B0
-    sta B0
-    lda #0
-    sbc B1
-    sta B1
-    lda #0
-    sbc B2
-    sta B2
-    lda #0
-    sbc B3
-    sta B3
+    jsr neg_b0
 _dm_a_pos:
     // |b|
     lda B7
     bpl _dm_b_pos
-    sec
-    lda #0
-    sbc B4
-    sta B4
-    lda #0
-    sbc B5
-    sta B5
-    lda #0
-    sbc B6
-    sta B6
-    lda #0
-    sbc B7
-    sta B7
+    ldx #B4
+    jsr neg32_x
 _dm_b_pos:
 
     // rem = 0
@@ -92,10 +68,7 @@ _dm_b_pos:
     ldy #32
 _dm_loop:
     // (rem:quot) <<= 1
-    asl B0
-    rol B1
-    rol B2
-    rol B3
+    jsr shl_b0
     rol W0
     rol W0+1
     rol W1
@@ -133,46 +106,20 @@ _dm_nosub:
     // Apply sign_q to quotient (B0..B3).
     lda $FC
     bpl _dm_q_pos
-    sec
-    lda #0
-    sbc B0
-    sta B0
-    lda #0
-    sbc B1
-    sta B1
-    lda #0
-    sbc B2
-    sta B2
-    lda #0
-    sbc B3
-    sta B3
+    jsr neg_b0
 _dm_q_pos:
     // Apply sign_a to remainder (W0:W1).
     lda $FB
     bpl _dm_r_pos
-    sec
-    lda #0
-    sbc W0
-    sta W0
-    lda #0
-    sbc W0+1
-    sta W0+1
-    lda #0
-    sbc W1
-    sta W1
-    lda #0
-    sbc W1+1
-    sta W1+1
+    ldx #W0                      // W0:W1 are 4 contiguous ZP bytes
+    jsr neg32_x
 _dm_r_pos:
 
-    // Stash remainder on FS (survives the quotient allocation's GC), alloc
-    // quotient, root it, then alloc remainder.
-    fs_push(W0)                  // rem lo word
-    fs_push(W1)                  // rem hi word
+    // Alloc the quotient, root it, then alloc the remainder. The remainder
+    // in W0:W1 survives the first allocation: it is a raw value (nothing for
+    // GC to move) and alloc_inline_int's postamble restores the W file.
     jsr alloc_int_b0             // RV = quotient (from B0..B3)
     rs_push(RV)                  // root quotient across the remainder alloc
-    fs_pop(W1)                   // LIFO: rem hi
-    fs_pop(W0)                   // rem lo
     lda W0
     sta W2
     lda W0+1
@@ -188,9 +135,4 @@ _dm_r_pos:
     sta RV2
     lda RV+1
     sta RV2+1
-    rs_pop(W0)
-    lda W0
-    sta RV
-    lda W0+1
-    sta RV+1
-    jmp postamble
+    jmp postamble_pop_rv

@@ -615,17 +615,13 @@ def test_dir_does_not_corrupt_existing_data(hd):
 def test_error_handler_closes_data_lfn_after_panic(hd):
     """Trigger a panic with lfn 2 open; verify the mock no longer has it
     in `_channels` afterward — proof error_handler ran disk_close_data."""
-    # Set up minimal REPL recovery snapshot so error_handler can run.
+    # A root scope for the shell_run that error_handler ends in.
     hd.call("screen_init")
     hd.call("dict_alloc")
     scope = hd.read_word(RV)
     hd.write_word(0x42, scope)           # CURRENT_SCOPE
     hd.write_word(0x44, scope)           # ROOT_SCOPE
     hd.rs_push(scope)
-    hd.mpu.memory[hd.sym["repl_rec_s"]] = hd.mpu.sp
-    hd.write_word(hd.sym["repl_rec_rsp"], hd.read_word(0x04))
-    hd.write_word(hd.sym["repl_rec_fsp"], hd.read_word(0x02))
-    hd.write_word(hd.sym["repl_rec_fp"],  hd.read_word(0x06))
 
     # Open lfn 2 ourselves (simulating a load/save mid-op leak).
     hd.kernal_mock.add_file(b"X", b"x")

@@ -11,11 +11,7 @@
 #import "int_util.asm"
 
 int_cmp:
-    preamble_args(2, 0)
-    rs_peek_at(W0, 1)
-    jsr int_load_a               // B0..B3 = a
-    rs_peek_at(W1, 0)
-    jsr int_load_b               // B4..B7 = b
+    jsr int_enter2               // V4\' frame; a → B0..B3, b → B4..B7
 
     // Differing sign bits: the negative one is smaller.
     lda B3

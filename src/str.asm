@@ -97,9 +97,7 @@ _sfp_start_ok:
 
     // Needle: B0:B1 = len word, W3 = payload base.
     rs_peek_at(W0, 1)
-    jsr deref_W0_to_W2
-    sta B0
-    stx B1
+    jsr deref_W0_len_b0
     lda W2
     sta W3
     lda W2+1
@@ -141,8 +139,7 @@ _sfp_have_needle:
     cmp B4
     lda B3
     sbc B5
-    bcs _sfp_outer                    // max_start >= start → ok
-    jmp _sfp_not_found
+    bcc _sfp_not_found
 
 _sfp_outer:
     // hp_at_outer = W2 + B4:B5 → W0.

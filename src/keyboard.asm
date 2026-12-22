@@ -29,10 +29,13 @@ kbd_getchar:
                                      // shell restart (if any) succeeded
     preamble_args(0, 0)
 kbd_getchar_spin:
+    // A break request ends the wait (ERR_BREAK): KILL for a hidden task,
+    // RUN/STOP for the visible one. Left unpolled here, a RUN/STOP pressed
+    // at an idle prompt stayed latched and broke the NEXT command instead.
+    jsr task_brk_check
     lda ts_cur
     cmp CON_VIS
     beq _kgc_read
-    jsr task_brk_check               // hidden: KILL ends the wait (ERR_BREAK)
 _kgc_yield:
     jsr task_switch                  // (also serves a pending console switch)
     jmp kbd_getchar_spin

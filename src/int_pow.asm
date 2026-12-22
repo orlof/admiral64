@@ -49,10 +49,8 @@ _ipow_loop:
     and #1
     beq _ipow_skip
     // r = r * p
-    rs_peek_at(W0, 1)            // r
-    rs_push(W0)
-    rs_peek_at(W0, 1)            // p
-    rs_push(W0)
+    jsr rs_over  // r
+    jsr rs_over  // p
     jsr int_mul                  // RV = r*p
     ldy #2                       // overwrite r slot (depth 1 from RSP)
     lda RV
@@ -62,8 +60,7 @@ _ipow_loop:
     sta (RSP),y
 _ipow_skip:
     // p = p * p
-    rs_peek(W0)
-    rs_push(W0)
+    jsr rs_dup
     rs_push(W0)
     jsr int_mul                  // RV = p*p
     ldy #0                       // overwrite p slot (top)
@@ -81,8 +78,7 @@ _ipow_skip:
     ora B1
     ora B2
     ora B3
-    beq !done+
-    jmp _ipow_loop
+    bne _ipow_loop
 !done:
     rs_drop(1)                   // drop p
     jmp postamble_pop_rv         // pop r → RV

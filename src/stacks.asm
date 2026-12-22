@@ -44,19 +44,10 @@
     else .if (src == W3) { jsr rs_push_w3 }
     else .if (src == RV) { jsr rs_push_rv }
     else {
-        sec
-        lda RSP
-        sbc #2
-        sta RSP
-        bcs !+
-        dec RSP+1
-    !:
-        ldy #0
-        lda src
-        sta (RSP),y
-        iny
-        lda src+1
-        sta (RSP),y
+        // any other ZP word (CURRENT_SCOPE, ROOT_SCOPE, ...): 5 bytes
+        .if (src > $FE) .error "rs_push: source must be a zero-page word"
+        ldy #src
+        jsr rs_push_zy
     }
 }
 
@@ -64,7 +55,6 @@
 .macro rs_pop(dst) {
     .if (dst == W0)      { jsr rs_pop_w0 }
     else .if (dst == W1) { jsr rs_pop_w1 }
-    else .if (dst == W2) { jsr rs_pop_w2 }
     else .if (dst == W3) { jsr rs_pop_w3 }
     else .if (dst == RV) { jsr rs_pop_rv }
     else {
@@ -89,7 +79,6 @@
 .macro rs_peek(dst) {
     .if (dst == W0)      { jsr rs_peek_w0 }
     else .if (dst == W1) { jsr rs_peek_w1 }
-    else .if (dst == W2) { jsr rs_peek_w2 }
     else .if (dst == W3) { jsr rs_peek_w3 }
     else .if (dst == RV) { jsr rs_peek_rv }
     else {
@@ -103,10 +92,13 @@
 }
 
 .macro rs_peek_at(dst, offset) {
-    ldy #offset*2
-    .if (dst == W0)      { jsr rs_peek_at_w0 }
-    else .if (dst == W1) { jsr rs_peek_at_w1 }
+    .if (offset == 0 && (dst == W0 || dst == W1 || dst == W3 || dst == RV)) {
+        rs_peek(dst)              // 3 bytes instead of 5
+    }
+    else .if (dst == W0)      { ldy #offset*2; jsr rs_peek_at_w0 }
+    else .if (dst == W1) { ldy #offset*2; jsr rs_peek_at_w1 }
     else {
+        ldy #offset*2
         lda (RSP),y
         sta dst
         iny
@@ -117,18 +109,21 @@
 
 // Drop N words from RS without reading them.
 .macro rs_drop(n) {
-    clc
-    lda RSP
-    adc #n*2
-    sta RSP
-    bcc !+
-    inc RSP+1
-!:
+    .if (n == 1) { jsr _rs_inc_rsp }
+    else {
+        clc
+        lda RSP
+        adc #n*2
+        sta RSP
+        bcc !+
+        inc RSP+1
+    !:
+    }
 }
 
 // Push a 16-bit immediate (e.g. a static-handle label) onto RS. Compiles to
 // LDA #<addr / LDX #>addr / JSR rs_push_const_ax — 7 bytes per site, vs the
-// 22-byte inline version. Useful for static constants like INT_10 where we
+// 22-byte inline version. Useful for static constants (NONE, STR_*) where we
 // don't want to burn a ZP slot staging the address first.
 .macro rs_push_const(addr) {
     lda #<addr
@@ -145,36 +140,18 @@
     else .if (src == W2) { jsr fs_push_w2 }
     else .if (src == W3) { jsr fs_push_w3 }
     else {
-        sec
-        lda FSP
-        sbc #2
-        sta FSP
-        bcs !+
-        dec FSP+1
-    !:
-        ldy #0
-        lda src
-        sta (FSP),y
-        iny
-        lda src+1
-        sta (FSP),y
+        .if (src > $FE) .error "fs_push: source must be a zero-page word"
+        ldy #src
+        jsr fs_push_zy
     }
 }
 
+// fs_pop(dst): 5 bytes — `ldy #dst / jsr fs_pop_zy`. dst is any ZP word.
+// Clobbers A, Y (exit Y = 1); preserves X.
 .macro fs_pop(dst) {
-    ldy #0
-    lda (FSP),y
-    sta dst
-    iny
-    lda (FSP),y
-    sta dst+1
-    clc
-    lda FSP
-    adc #2
-    sta FSP
-    bcc !+
-    inc FSP+1
-!:
+    .if (dst > $FE) .error "fs_pop: destination must be a zero-page word"
+    ldy #dst
+    jsr fs_pop_zy
 }
 
 // Read non-handle arg from the caller's FS slot. Caller-pushed args live
@@ -255,53 +232,49 @@ fs_pop_byte_call:
 // JSR to one of these. Each body is the inline rs_push expansion + RTS;
 // they MUST stay byte-for-byte equivalent to the macro's else-branch fallback.
 // -----------------------------------------------------------------------------
-// rs_push_{w0..w3,rv} — load src into A/X, then call the shared
-// rs_push_const_ax body. The pha/pla bracket preserves X so the macro
-// contract (clobbers A/Y, preserves X) holds for every caller.
-rs_push_w0:
-    txa
-    pha
-    lda W0
-    ldx W0+1
-    jsr rs_push_const_ax
-    pla
-    tax
-    rts
-rs_push_w1:
-    txa
-    pha
-    lda W1
-    ldx W1+1
-    jsr rs_push_const_ax
-    pla
-    tax
-    rts
+// rs_push_{w0..w3,rv} — a BIT-skip ($2C) chain selects the ZP source in Y and
+// falls into rs_push_zy, which shares the tail of rs_push_const_ax. X is never
+// touched on this path, so the macro contract (clobbers A/Y, preserves X)
+// holds. Exit: Y = 1. The most frequent sources sit last in the chain.
 rs_push_w2:
-    txa
-    pha
-    lda W2
-    ldx W2+1
-    jsr rs_push_const_ax
-    pla
-    tax
-    rts
+    ldy #W2
+    .byte $2C
 rs_push_w3:
-    txa
-    pha
-    lda W3
-    ldx W3+1
-    jsr rs_push_const_ax
-    pla
-    tax
-    rts
+    ldy #W3
+    .byte $2C
+rs_push_w1:
+    ldy #W1
+    .byte $2C
+rs_push_w0:
+    ldy #W0
+    .byte $2C
 rs_push_rv:
-    txa
+    ldy #RV
+// rs_push_zy — push the ZP word at address Y (any ZP word: `ldy #CURRENT_SCOPE`).
+rs_push_zy:
+    lda $0000,y
+    pha                       // lo on the HW stack
+    lda $0001,y               // A = hi
+    .byte $2C                 // BIT abs — skips the `pha / txa` below
+// rs_push_const_ax — push the word A (lo) / X (hi). Clobbers A, Y; X unchanged.
+rs_push_const_ax:
     pha
-    lda RV
-    ldx RV+1
-    jsr rs_push_const_ax
+    txa
+    tay                       // Y = hi while A works on RSP
+    sec
+    lda RSP
+    sbc #2
+    sta RSP
+    bcs !+
+    dec RSP+1
+!:
+    tya
+    ldy #1
+    sta (RSP),y
     pla
-    tax
+    dey
+    sta (RSP),y
+    iny                       // exit Y = 1 (as the old inline expansion left it)
     rts
 
 // -----------------------------------------------------------------------------
@@ -310,18 +283,24 @@ rs_push_rv:
 // three share one copy of the FSP-decrement and the (FSP)-write.
 // -----------------------------------------------------------------------------
 fs_push_w0:
-    lda W0
-    ldx W0+1
-    jmp _fs_push_ax
+    ldy #W0
+    .byte $2C
 fs_push_w3:
-    lda W3
-    ldx W3+1
-    jmp _fs_push_ax
+    ldy #W3
+    .byte $2C
 fs_push_w2:
-    lda W2
-    ldx W2+1
-_fs_push_ax:                  // in: A = lo, X = hi
+    ldy #W2
+// fs_push_zy — push the ZP word at address Y (the fs_push macro's fallback).
+// Clobbers A, Y (exit Y = 0); preserves X.
+fs_push_zy:
+    lda $0000,y
+    pha                       // lo on the HW stack
+    lda $0001,y               // A = hi
+    .byte $2C                 // BIT abs — skips the `pha / txa` below
+_fs_push_ax:                  // in: A = lo, X = hi (X unchanged)
     pha
+    txa
+    tay                       // Y = hi while A works on FSP
     sec
     lda FSP
     sbc #2
@@ -329,12 +308,37 @@ _fs_push_ax:                  // in: A = lo, X = hi
     bcs !+
     dec FSP+1
 !:
-    txa
+    tya
     ldy #1
     sta (FSP),y
     pla
     dey
     sta (FSP),y
+    rts
+
+// fs_pop_zy — pop the top FS word into the ZP word at address Y (the fs_pop
+// macro). Self-modifying: the two `sta zp` operands are patched per call —
+// safe, nothing preempts inside a statement and the IRQ never pops FS.
+// Clobbers A, Y (exit Y = 1); preserves X.
+fs_pop_zy:
+    sty _fpz_lo+1
+    iny
+    sty _fpz_hi+1
+    ldy #0
+    lda (FSP),y
+_fpz_lo:
+    sta $00
+    iny
+    lda (FSP),y
+_fpz_hi:
+    sta $00
+    clc
+    lda FSP
+    adc #2
+    sta FSP
+    bcc !+
+    inc FSP+1
+!:
     rts
 
 // rs_pop_{w0..w3,rv} — peek into target, then bump RSP by 2 via the shared
@@ -345,9 +349,6 @@ rs_pop_w0:
     jmp _rs_inc_rsp
 rs_pop_w1:
     jsr rs_peek_w1
-    jmp _rs_inc_rsp
-rs_pop_w2:
-    jsr rs_peek_w2
     jmp _rs_inc_rsp
 rs_pop_w3:
     jsr rs_peek_w3
@@ -362,33 +363,6 @@ _rs_inc_rsp:
     bcc !+
     inc RSP+1
 !:
-    rts
-
-rs_peek_w0:
-    ldy #0
-    lda (RSP),y
-    sta W0
-    iny
-    lda (RSP),y
-    sta W0+1
-    rts
-
-rs_peek_w1:
-    ldy #0
-    lda (RSP),y
-    sta W1
-    iny
-    lda (RSP),y
-    sta W1+1
-    rts
-
-rs_peek_w2:
-    ldy #0
-    lda (RSP),y
-    sta W2
-    iny
-    lda (RSP),y
-    sta W2+1
     rts
 
 rs_peek_w3:
@@ -411,6 +385,8 @@ rs_peek_rv:
 
 // rs_peek_at_xx — caller has loaded Y = offset*2 (typically the macro
 // stages it). Reads the word at (RSP + Y) into the named ZP target.
+rs_peek_w0:
+    ldy #0                    // falls through
 rs_peek_at_w0:
     lda (RSP),y
     sta W0
@@ -419,6 +395,33 @@ rs_peek_at_w0:
     sta W0+1
     rts
 
+// rs_dup / rs_over — push a copy of RS top / of RS[1]. W0 = the handle.
+rs_over:
+    ldy #2
+    .byte $2C                 // BIT abs: skip the ldy #0
+rs_dup:
+    ldy #0
+    jsr rs_peek_at_w0
+    jmp rs_push_w0
+
+// rs0_deref_w2 / rs1_deref_w2 — W0 = RS top / RS[1], then deref_W0_to_W2
+// (W2 = payload, A:X = length).
+rs1_deref_w2:
+    ldy #2
+    .byte $2C
+rs0_deref_w2:
+    ldy #0
+    jsr rs_peek_at_w0
+    jmp deref_W0_to_W2
+
+// rs_peek2_w0_w1 — the two operands of a binary routine: W0 = RS[1] (the
+// deeper one), W1 = RS top.
+rs_peek2_w0_w1:
+    ldy #2
+    jsr rs_peek_at_w0
+    // fall through
+rs_peek_w1:
+    ldy #0                    // falls through
 rs_peek_at_w1:
     lda (RSP),y
     sta W1
@@ -477,22 +480,6 @@ arg_get_rv:
     rts
 
 // rs_push_const_ax — caller passes the constant in A=lo, X=hi.
-rs_push_const_ax:
-    pha
-    sec
-    lda RSP
-    sbc #2
-    sta RSP
-    bcs !+
-    dec RSP+1
-!:
-    ldy #0
-    pla
-    sta (RSP),y
-    iny
-    txa
-    sta (RSP),y
-    rts
 
 // inc_w2_w / inc_w3_w — 16-bit increment helpers. Replace the 6-byte
 // `inc Wn ; bne !+ ; inc Wn+1 ; !:` inline pattern with `jsr inc_wN_w`

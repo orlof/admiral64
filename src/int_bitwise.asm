@@ -31,8 +31,7 @@ int_bitwise_not:
     lda B3
     eor #$FF
     sta B3
-    jsr alloc_int_b0
-    jmp postamble
+    jmp int_post_b0              // RV = the INT in B0..B3; return
 
 // zero-page,x opcodes: ORA=$15, AND=$35, EOR=$55.
 .const OPC_ORA_ZPX = $15
@@ -49,11 +48,7 @@ int_bitwise_xor:
     lda #OPC_EOR_ZPX
 _ibw_set:
     sta _ibw_op
-    preamble_args(2, 0)
-    rs_peek_at(W0, 1)
-    jsr int_load_a               // B0..B3 = a
-    rs_peek_at(W1, 0)
-    jsr int_load_b               // B4..B7 = b
+    jsr int_enter2               // V4\' frame; a → B0..B3, b → B4..B7
     ldx #0
 _ibw_loop:
     lda B0,x
@@ -63,5 +58,4 @@ _ibw_op:
     inx
     cpx #4
     bne _ibw_loop
-    jsr alloc_int_b0
-    jmp postamble
+    jmp int_post_b0              // RV = the INT in B0..B3; return

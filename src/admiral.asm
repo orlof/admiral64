@@ -58,14 +58,34 @@ boot:
     // $0314 hook, IRQs that fire during a $36/$37 window land in KERNAL's
     // $EA31 — that runs the cursor flash + jiffy clock + SCNKEY but doesn't
     // poll RUN/STOP for us (t_brk), so break detection misses ticks.
-    lda #<irq_handler
-    sta $FFFE
-    lda #>irq_handler
-    sta $FFFF
-    lda #<irq_kernal_stub
-    sta $0314
-    lda #>irq_kernal_stub
-    sta $0315
+    ldx #_boot_vec_end - _boot_vec - 4
+!:
+    lda _boot_vec,x
+    sta W0
+    lda _boot_vec+1,x
+    sta W0+1
+    ldy #0
+    lda _boot_vec+2,x
+    sta (W0),y
+    iny
+    lda _boot_vec+3,x
+    sta (W0),y
+    dex
+    dex
+    dex
+    dex
+    bpl !-
+    jmp _boot_vec_end
+
+// (vector address, target) pairs — see the notes on either side.
+_boot_vec:
+    .word $FFFE, irq_handler
+    .word $0314, irq_kernal_stub
+    .word $FFFA, nmi_handler
+    .word $0318, nmi_handler
+    .word $FFFC, cold            // RESET: re-enter in text config
+    .word $0300, fp_rom_error    // BASIC's error vector (float.asm)
+_boot_vec_end:
 
     // NMI dispatch — two paths because $01 may be MEM_NORMAL or MEM_KERNAL
     // when NMI fires:
@@ -78,21 +98,6 @@ boot:
     // $FE47 saves them itself. Both paths therefore arrive with identical
     // stack state (just [PC_lo, PC_hi, P] from the NMI hardware push), so a
     // single entry point works for both.
-    lda #<nmi_handler
-    sta $FFFA
-    lda #>nmi_handler
-    sta $FFFB
-    lda #<nmi_handler
-    sta $0318
-    lda #>nmi_handler
-    sta $0319
-
-    // RESET: pointer to `cold`, so a soft-reset re-enters us in text config
-    // (a stale graphics config must not survive a reset).
-    lda #<cold
-    sta $FFFC
-    lda #>cold
-    sta $FFFD
 
     // $01 = MEM_NORMAL ($34): BASIC out, KERNAL out, $D000-$DFFF is RAM
     // (HIRAM=0 AND LORAM=0 makes CHAREN moot — full RAM). Steady state.
@@ -101,13 +106,15 @@ boot:
     lda #MEM_NORMAL
     sta $01
 
-    cli
-
     jsr _heap_apply              // set HEAP_BASE/HEAP_TOP from GFX_CONFIG (before alloc)
     jsr alloc_init
     jsr task_boot0               // carve task 0's block; FSP/FP/RSP from it
     jsr rnd_init
     jsr task_init
+
+    // Interrupts on only now: irq_handler walks the task tables (sleep
+    // timers, break latches, CON_VIS) that task_init has just zeroed.
+    cli
 
     // Screen must init AFTER the software stacks + heap — print_str runs as
     // a V4' routine and expects FS/RS to be live. BASIC is already banked
@@ -169,6 +176,34 @@ boot:
     jmp shell_main
 
 // -----------------------------------------------------------------------------
+// render_unflag_all — clear FLAG_RENDERING on every live handle.
+// A panic inside STR / PRINT of a container (out of memory, typically)
+// leaves the flag — the cycle guard — set on every container the render was
+// inside, and each would print as "..." from then on. error_handler calls
+// this: no render is in progress anywhere at that point (rendering never
+// yields). clobbers: A, X, Y, W0.
+render_unflag_all:
+    lda RESERVED_HEAD
+    ldx RESERVED_HEAD+1
+_rua_loop:
+    sta W0
+    stx W0+1
+    txa
+    beq _rua_done                    // end of the list (no handle in page 0)
+    ldy #H_FLAGS
+    lda (W0),y
+    and #$FF - FLAG_RENDERING
+    sta (W0),y
+    ldy #H_NEXT + 1
+    lda (W0),y
+    tax
+    dey
+    lda (W0),y
+    jmp _rua_loop
+_rua_done:
+    rts
+
+// -----------------------------------------------------------------------------
 // panic_<code> — load A with the ERR_* code, then fall through to a shared
 // `sta ERROR_CODE ; jmp error_handler` tail. Saves 4 bytes per use vs the
 // inline 3-instruction panic. The `.byte $2C` between entries is `BIT abs`
@@ -190,6 +225,12 @@ panic_break:
     .byte $2C
 panic_stack:
     lda #ERR_STACK
+    .byte $2C
+panic_index:
+    lda #ERR_INDEX
+    .byte $2C
+panic_overflow:
+    lda #ERR_OVERFLOW
     .byte $2C
 panic_task:
     lda #ERR_TASK
@@ -215,31 +256,25 @@ panic_lex:
 panic_type:
     lda #ERR_TYPE       // panic-helper terminal entry — fall through
     sta ERROR_CODE
-    jmp error_handler
+    // falls through into error_handler
 
 // -----------------------------------------------------------------------------
 // error_handler — panic sink. Callers store an ERR_* code in ERROR_CODE then
 // JMP here. We recover by:
-//   1. Restoring HW SP, FP, RSP, FSP from the snapshot the REPL captured at
-//      its first-time setup. This unwinds whatever parser_exec was mid-doing.
+//   1. Unwinding to the bases of the running task's own stacks — the same
+//      way for every task, task 0 included: page 1 holds only this task's
+//      image, so the HW stack restarts at $FF; FS at its end; RS at its end
+//      less what the task keeps rooted for good — [root scope] in task 0
+//      (pushed by shell_main), [body, scope] in a spawned task. Variables
+//      defined before the panic survive with the scope.
 //   2. Printing "?ERROR <hex>" so the user can tell what went wrong.
 //   3. Running the task's shell again (shell_run) — or, for a spawned task
 //      without a shell of its own, ending the task.
-// The persistent root scope stays on RS because the saved RSP points just
-// past it — vars defined before the panic survive.
 //
-// If a panic happens BEFORE the REPL has set up its snapshot (e.g., during
-// boot-time alloc), repl_rec_s is still 0 and the txs would land us in low
-// HW stack. That edge case currently isn't handled; bootloader-time panics
-// are rare and would point at a misconfiguration.
+// A panic before shell_main has pushed the root scope (boot-time allocation)
+// is not handled: it would point at a misconfiguration.
 // -----------------------------------------------------------------------------
 error_handler:
-    ldx ts_cur
-    beq _eh_task0
-    // A spawned task panicked: unwind to ITS OWN stack bases, never task 0's
-    // snapshot (task 0 is suspended on those). Page 1 holds only this task's
-    // image, so the HW stack restarts at $FF; FS at fs_end; RS at rs_end-4
-    // so [body, scope] stay rooted for the shell restart below.
     ldx #$FF
     txs
     ldx ts_cur
@@ -253,29 +288,19 @@ error_handler:
     sta FP+1
     lda #0
     jsr _tb_end                      // W0 = this task's RS end
-    lda W0
+    ldy #2                           // task 0 keeps [root scope]
+    txa
+    beq !+
+    ldy #4                           // a spawned task keeps [body, scope]
+!:
+    sty RSP
     sec
-    sbc #4
+    lda W0
+    sbc RSP
     sta RSP
     lda W0+1
     sbc #0
     sta RSP+1
-    jmp _eh_unwound
-_eh_task0:
-    ldx repl_rec_s
-    txs
-    lda repl_rec_rsp
-    sta RSP
-    lda repl_rec_rsp+1
-    sta RSP+1
-    lda repl_rec_fsp
-    sta FSP
-    lda repl_rec_fsp+1
-    sta FSP+1
-    lda repl_rec_fp
-    sta FP
-    lda repl_rec_fp+1
-    sta FP+1
 _eh_unwound:
 
     // Close any disk channels left open by an aborted save/load/dir/format/rm.
@@ -296,6 +321,9 @@ _eh_unwound:
     lda #0
     sta METHOD_RECEIVER
     sta METHOD_RECEIVER+1
+
+    jsr render_unflag_all
+    lda #0
 
     // Clear the NMI inhibit so the next RESTORE press shows the banner again
     // even if the panic happened mid-save/load (between inc and dec). Also
@@ -771,7 +799,6 @@ _nmi_exit:
 #import "int_bitwise.asm"
 #import "int_shift.asm"
 #import "int_divmod.asm"
-#import "int_div.asm"
 #import "int_mod.asm"
 #import "int_sgn.asm"
 #import "int_cmp.asm"

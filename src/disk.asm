@@ -452,9 +452,7 @@ disk_status_check:
     rts
 
 // -----------------------------------------------------------------------------
-// disk_serialize_w0 — emit a record stream for the object graph rooted at the
-// handle in W0. Caller has already opened the SEQ-write channel via
-// disk_open_seq_w. We emit raw bytes via disk_byte_w; caller closes after.
+// Object-graph serialization — SAVE / LOAD.
 //
 // Stream format: per object, {ID, TYPE, SIZE, DATA[SIZE]}, terminated by a
 // final ID = 0x0000.
@@ -462,16 +460,78 @@ disk_status_check:
 //   TYPE  — 1 byte = H_TYPE
 //   SIZE  — 2 bytes LE = byte count of DATA (NOT element count)
 //   DATA  — for containers (LIST/TUPLE/DICT): SIZE/2 16-bit child IDs;
-//           for scalars: raw payload bytes
+//           for an INT: its 4 value bytes; otherwise the raw payload bytes
+// The first record is the root. Everything is 16-bit: the number of objects,
+// container lengths and payload sizes are bounded only by the heap.
 //
-// BFS over the graph: maintain a TYPE_LIST work-set rooted on RS, walk it by
-// index. Each iteration emits one record; for container records, every
-// child reference is checked against the work-set and appended if unseen
-// (linear-scan dedup, O(N²) worst case — matches the DCPU implementation).
+// Both directions keep a word list that maps position ↔ object and search it
+// linearly (_dk_find), so a graph of N objects costs O(N²) compares — the
+// same trade as the DCPU implementation.
+// -----------------------------------------------------------------------------
+
+// _dk_find — look a word up in a word list (a list payload: 2 bytes a slot).
+//   in:  W1 = the list's handle, B0:B1 = the word
+//   out: C=1 found, W1 = its index; C=0 not found.
+//   clobbers: A, X, Y, W1, W2, W3
+_dk_find:
+    jsr deref_W1_to_W3                // A:X = entries, W3 = first slot
+    sta W1
+    stx W1+1                          // W1 = entries
+    stx W2+1                          // W2+1 : X = entries not yet looked at
+    tax
+    ldy #0
+_dkf_loop:
+    txa
+    bne !+
+    lda W2+1
+    beq _dkf_miss                     // (C is whatever the last cmp left)
+    dec W2+1
+!:
+    dex
+    lda (W3),y
+    iny
+    cmp B0
+    bne _dkf_next
+    lda (W3),y
+    cmp B1
+    beq _dkf_hit
+_dkf_next:
+    iny
+    bne _dkf_loop
+    inc W3+1
+    bne _dkf_loop                     // always
+_dkf_miss:
+    clc
+    rts
+_dkf_hit:
+    // index = entries - 1 - (entries after this one)
+    stx W2
+    clc                               // borrow: the "- 1"
+    lda W1
+    sbc W2
+    sta W1
+    lda W1+1
+    sbc W2+1
+    sta W1+1
+    sec
+    rts
+
+// _dk_is_container — Z... A = a type tag. out: C=0 for TUPLE / LIST / DICT
+// (the three handle-array types, consecutive tags), C=1 otherwise. A clobbered.
+_dk_is_container:
+    sec
+    sbc #TYPE_TUPLE
+    cmp #TYPE_DICT - TYPE_TUPLE + 1
+    rts
+
+// -----------------------------------------------------------------------------
+// disk_serialize_w0 — emit the record stream for the object graph rooted at
+// the handle in W0. Caller has already opened the SEQ-write channel via
+// disk_open_seq_w. We emit raw bytes via disk_byte_w; caller closes after.
 //
-// Limits: container O_LEN ≤ 255, scalar payload ≤ 255 bytes. The high byte
-// of O_LEN is currently ignored in the data loop. Total graph size is
-// bounded only by available heap (work-set grows as a TYPE_LIST).
+// BFS over the graph: a TYPE_LIST work list rooted on RS, walked by index.
+// Each iteration emits one record; every child of a container record is
+// appended to the work list unless it is already there.
 //
 //   in:  W0 = root handle to serialize
 //   clobbers: standard V4' (caller's W/B preserved by frame).
@@ -479,762 +539,506 @@ disk_status_check:
 disk_serialize_w0:
     preamble_args(0, 0)
 
-    rs_push(W0)                       // RS: [..., root] — keep root rooted
-
-    // Allocate empty work list. RS: [..., root, work_list].
+    rs_push(W0)                       // RS: [root] — keep root rooted
     lda #0
-    jsr list_alloc                    // RV = empty TYPE_LIST handle
+    jsr list_alloc
+    rs_push(RV)                       // RS: [root, work]
     rs_push(RV)
-
-    // Append root to work_list.
-    rs_peek(W0)                       // W0 = work_list
-    rs_push(W0)                       // RS: [..., root, work_list, work_list]
-    rs_peek_at(W0, 2)                 // W0 = root
-    rs_push(W0)                       // RS: [..., root, work_list, work_list, root]
-    jsr list_append                   // RS: [..., root, work_list]
+    rs_peek_at(W0, 2)
+    rs_push(W0)
+    jsr list_append                   // work = [root]
 
     lda #0
-    sta B6                            // B6 = i (outer iteration index)
+    sta B6
+    sta B7                            // B6:B7 = i, index of the next record
 
 _dser_outer:
-    // Re-fetch work_list payload + len each iteration; list_append may have
-    // grown it (and GC compaction may have moved its data).
-    rs_peek(W0)                       // W0 = work_list handle (stable)
-    jsr deref_W0_to_W2                // A = O_LEN low, W2 = payload
+    // Re-fetch the work list each iteration: list_append may have grown it
+    // (and GC compaction may have moved its data).
+    jsr rs0_deref_w2  // A:X = entries
     cmp B6
-    bne !+                            // i < len → keep going
-    jmp _dser_outer_done               // i == len → done (long branch)
+    bne !+
+    cpx B7
+    bne !+
+    jmp _dser_outer_done
 !:
-
-    // W0 = work_list[i] (the current handle to serialize).
     lda B6
-    asl
-    tay
-    lda (W2),y
+    ldx B7
+    jsr array_at_w                    // A:X = work[i]
     sta W0
-    iny
-    lda (W2),y
-    sta W0+1
+    stx W0+1                          // W0 = the object of this record
 
-    // ---- Emit ID ----
-    lda W0
+    // ---- ID ----
     jsr disk_byte_w
     lda W0+1
     jsr disk_byte_w
 
-    // ---- Emit TYPE, cache in B5 ----
+    // ---- TYPE (kept in B5) ----
     ldy #H_TYPE
     lda (W0),y
     sta B5
     jsr disk_byte_w
 
-    // ---- Compute SIZE into B0:B1, emit ----
-    cmp #TYPE_INT                     // A still = type
-    beq _dser_size_int
-    cmp #TYPE_LIST
-    beq _dser_size_container
-    cmp #TYPE_TUPLE
-    beq _dser_size_container
-    cmp #TYPE_DICT
-    beq _dser_size_container
-
-    // Scalar: SIZE = O_LEN (actual content size). H_SIZE is the allocator's
-    // block size, which can exceed O_LEN: the lexer over-allocates STR
-    // literals to source-span size and patches O_LEN to the post-decode
-    // count, so e.g. `"a\nb"` allocates 4 payload bytes but only uses 3.
-    // Streaming H_SIZE - O_HEADER bytes would leak those slack bytes (heap
-    // garbage, usually $00) into the saved record — on LOAD the deserializer
-    // sees the inflated SIZE and recreates a STR with a trailing NUL.
-    jsr deref_W0_to_W2               // A = O_LEN low, X = O_LEN high
-    sta B0
-    stx B1
-    jmp _dser_emit_size
-
-_dser_size_int:
-    // Inline int: fixed 4-byte record (the value bytes in H_PTR + H_SIZE).
-    lda #4
-    sta B0
-    lda #0
-    sta B1
-    jmp _dser_emit_size
-
-_dser_size_container:
-    // SIZE = O_LEN * 2. O_LEN ≤ 255 cap; 2*255 = 510 fits in 9 bits.
-    jsr deref_W0_to_W2                // A = O_LEN low
-    asl                                // *2; carry = high bit
-    sta B0
-    lda #0
-    rol                                // A = carry-in (0 or 1)
-    sta B1
-
-_dser_emit_size:
-    lda B0
-    jsr disk_byte_w
-    lda B1
-    jsr disk_byte_w
-
-    // ---- Emit DATA ----
-    lda B5
+    // ---- SIZE (B2:B3) and the address of the data (W2) ----
+    // INT: the 4 value bytes at the start of the handle. Otherwise the
+    // payload: O_LEN bytes of a scalar (H_SIZE is the allocator's block size
+    // and can exceed it — the lexer over-allocates STR literals), 2 * O_LEN
+    // bytes of a container, whose slots are its children's handles = IDs.
     cmp #TYPE_INT
-    beq _dser_data_int
-    cmp #TYPE_LIST
-    beq _dser_data_container
-    cmp #TYPE_TUPLE
-    beq _dser_data_container
-    cmp #TYPE_DICT
-    beq _dser_data_container
-    jmp _dser_data_scalar
-
-_dser_data_int:
-    // Emit the 4 inline value bytes (handle bytes 0..3 = H_PTR, H_SIZE).
-    ldy #0
-_dser_int_loop:
-    lda (W0),y
-    jsr disk_byte_w
-    iny
-    cpy #4
-    bne _dser_int_loop
-    jmp _dser_record_done
-
-_dser_data_scalar:
-    // Stream B0:B1 bytes from payload — full 16-bit count. W2 advances by
-    // one page when Y wraps so payloads >256 are handled correctly.
-    // disk_byte_w → KERNAL CHROUT preserves Y (CBM ROM contract; our mock
-    // matches), so the index doesn't need to be cached across the JSR.
-    jsr deref_W0_to_W2                // W2 = payload start (bytes)
-    ldy #0
-_dser_scalar_loop:
-    lda B0
-    ora B1
-    beq _dser_record_done             // B0:B1 == 0 → done
-    lda (W2),y
-    jsr disk_byte_w
-    lda B0
-    bne !nb+
-    dec B1
-!nb:
-    dec B0
-    iny
-    bne _dser_scalar_loop
-    inc W2+1                          // Y wrapped — bump payload page
-    jmp _dser_scalar_loop
-
-_dser_data_container:
-    // For each child slot j = 0..O_LEN-1:
-    //   1. read child handle from container payload
-    //   2. emit child ID
-    //   3. dedup-check work_list; append if missing
-    //
-    // O_LEN cached in B4 (≤ 255). Inner loop counter B7 = j.
-    jsr deref_W0_to_W2                // A = O_LEN low (W2 ignored on first pass)
-    sta B4
-    lda #0
-    sta B7
-_dser_child_loop:
-    lda B7
-    cmp B4
-    beq _dser_record_done
-
-    // Re-deref container — list_append in prior iteration may have GC'd.
-    jsr deref_W0_to_W2                // W2 = container payload, A = O_LEN
-    lda B7
+    bne !+
+    lda W0
+    sta W2
+    lda W0+1
+    sta W2+1
+    lda #4
+    ldx #0
+    beq _dser_size                    // always
+!:
+    jsr deref_W0_to_W2                // A:X = O_LEN, W2 = payload
+    tay
+    lda B5
+    jsr _dk_is_container
+    tya
+    bcs _dser_size
     asl
     tay
+    txa
+    rol
+    tax
+    tya
+_dser_size:
+    sta B2
+    stx B3
+    jsr disk_byte_w
+    txa
+    jsr disk_byte_w
+
+    // ---- DATA: B2:B3 bytes from (W2). disk_byte_w keeps X and Y. ----
+    ldy #0
+_dser_data:
+    lda B2
+    ora B3
+    beq _dser_children
     lda (W2),y
-    sta B2                            // child handle low
+    jsr disk_byte_w
+    lda B2
+    bne !+
+    dec B3
+!:
+    dec B2
     iny
-    lda (W2),y
-    sta B3                            // child handle high
+    bne _dser_data
+    inc W2+1
+    bne _dser_data                    // always
 
-    // Emit child ID
-    lda B2
-    jsr disk_byte_w
-    lda B3
-    jsr disk_byte_w
-
-    // Dedup search: is {B2,B3} already in work_list?
-    jsr _dser_search_worklist         // A = 0 (not found) or 1 (found)
-    bne _dser_child_skip_append
-
-    // Append to work_list. RS: [..., root, work_list]; container handle in W0.
-    rs_peek(W1)                       // W1 = work_list (W0 preserved)
-    rs_push(W1)                       // container for list_append
-    lda B2
-    sta W3
-    lda B3
-    sta W3+1
-    rs_push(W3)                       // child for list_append
-    jsr list_append
-    // After list_append: W0..W3, B0..B7 preserved by V4' frame.
-
-_dser_child_skip_append:
-    inc B7
-    jmp _dser_child_loop
+_dser_children:
+    // A container's children join the work list (once each).
+    lda B5
+    jsr _dk_is_container
+    bcs _dser_record_done
+    jsr deref_W0_to_W2
+    sta B2
+    stx B3                            // B2:B3 = children
+    lda #0
+    sta B4
+    sta B5                            // B4:B5 = j (the type is done with)
+_dser_child:
+    lda B4
+    cmp B2
+    bne !+
+    lda B5
+    cmp B3
+    beq _dser_record_done
+!:
+    lda B4
+    ldx B5
+    jsr array_at_w                    // re-derived every time: the append
+    sta B0                            // below may move the payload
+    stx B1                            // B0:B1 = child
+    rs_peek(W1)
+    jsr _dk_find
+    bcs !+                            // already queued
+    rs_peek(W1)
+    rs_push(W1)
+    rs_push(B0)
+    jsr list_append                   // W0 and the B file survive (V4')
+!:
+    inc B4
+    bne _dser_child
+    inc B5
+    bne _dser_child                   // always
 
 _dser_record_done:
     inc B6
+    bne !+
+    inc B7
+!:
     jmp _dser_outer
 
 _dser_outer_done:
     // ---- Terminator: ID = 0x0000 ----
     lda #0
     jsr disk_byte_w
-    lda #0
-    jsr disk_byte_w
-
-    // Drop work_list and root from RS.
-    rs_pop(W0)                        // discard work_list
-    rs_pop(W0)                        // discard root
-
-    jmp postamble
+    jsr disk_byte_w                   // (A kept)
+    jmp postamble                     // drops work and root
 
 // -----------------------------------------------------------------------------
-// _dser_search_worklist — linear scan of the work_list (RS top) for a handle.
-//   in:  B2:B3 = handle to find
-//   out: A = 0 (not found) or 1 (found)
-//   clobbers: A, X, Y, W1, W3
-//   preserves: W0, B0..B7 except as input.
-// -----------------------------------------------------------------------------
-_dser_search_worklist:
-    rs_peek(W1)                       // W1 = work_list (preserves W0)
-    jsr deref_W1_to_W3                // A = O_LEN, W3 = payload
-    tax                                // X = remaining count
-    beq _dsw_not_found
-    ldy #0
-_dsw_loop:
-    lda (W3),y
-    cmp B2
-    bne _dsw_skip
-    iny
-    lda (W3),y
-    dey
-    cmp B3
-    beq _dsw_found
-_dsw_skip:
-    iny
-    iny
-    dex
-    bne _dsw_loop
-_dsw_not_found:
-    lda #0
-    rts
-_dsw_found:
-    lda #1
-    rts
-
-// -----------------------------------------------------------------------------
-// disk_morph_w0 — change an existing handle's (TYPE, SIZE) in place.
+// disk_deserialize — read records from the open SEQ-read channel and rebuild
+// the object graph. PRECONDITION: caller has already opened the channel via
+// disk_open_seq_r. The first record's handle is the graph's root.
 //
-// Allocates fresh data area at NEXT_DATA via heap_carve_payload, repoints
-// the handle's H_PTR/H_SIZE/H_TYPE, writes O_LEN. The handle's address is
-// stable, so any references already pointing at this handle remain valid —
-// this is what makes forward-reference fix-up sound during deserialize.
+//   out: RV = root handle; 0 when the stream holds no record at all (the one
+//        EOI-flagged byte a 1541 answers with for a missing file): LOAD
+//        reads the DOS status next and reports.
+//   panics: ERR_DISK for a stream that ends before its terminator or holds a
+//        type that SAVE never writes — never a half-built object.
 //
-//   in:  RS top: target handle (rooted across the heap_carve_payload retry)
-//        B5    : new TYPE
-//        B2:B3 : new SIZE (data byte count, NOT including O_HEADER)
-//   out: W2 = pointer to fresh payload bytes (post-O_LEN). Caller fills.
-//   clobbers: A, X, Y, W0, W2, W3, B0..B7 except as input.
-// V4'.
+// id-map: two parallel lists rooted on RS, indexed alike.
+//   ids:     the old IDs as raw words. Built and grown like a list but TYPED
+//            STR, so the GC never takes the words for handles.
+//   handles: the live handle standing for each ID (a real TYPE_LIST: this is
+//            what keeps everything loaded so far reachable).
+// An ID is entered the first time it is met — as a record or as a child of
+// one — with an inline-INT placeholder handle (no payload to discard); its
+// record then retypes that same handle, so references made earlier hold.
+//
+// Finally every loaded NONE / TRUE / FALSE is replaced by the static
+// singleton (containers' slots and the root), so `X IS NONE` works on
+// loaded data.
+//
+//   clobbers: standard V4' (caller's W/B preserved).
+//   registers: B0:B1 = ID in hand, B2:B3 = SIZE / bytes or children left,
+//              B4 = EOI seen, B5 = TYPE, B6:B7 = index.
 // -----------------------------------------------------------------------------
-disk_morph_w0:
-    preamble_args(1, 0)
+disk_deserialize:
+    preamble_args(0, 0)
 
-    // Inline int: no payload to carve — just set the type tag; the 4 value
-    // bytes are written into H_PTR/H_SIZE by the data-read step.
+    lda #0
+    sta B4
+    jsr list_alloc
+    ldy #H_TYPE
+    lda #TYPE_STR                     // raw words: must not be traced
+    sta (RV),y
+    rs_push(RV)                       // RS: [ids]
+    lda #0
+    jsr list_alloc
+    rs_push(RV)                       // RS: [ids, handles]
+
+    jsr _dds_rd                       // first byte
+    ldx B4
+    beq _dds_have_lo
+    lda #0                            // one flagged byte: no stream. RV = 0.
+    tax
+    jmp _dds_return
+
+_dds_bad:
+    jmp panic_disk
+
+_dds_loop:
+    jsr _dds_rd
+_dds_have_lo:
+    sta B0
+    jsr _dds_rd
+    sta B1                            // B0:B1 = ID
+    ora B0
+    bne !+
+    jmp _dds_done                     // terminator
+!:
+    jsr _dds_rd
+    sta B5                            // TYPE: only what SAVE writes
+    cmp #TYPE_INT
+    bcc _dds_bad
+    cmp #TYPE_FLOAT + 1
+    bcc !+
+    cmp #TYPE_CODE
+    bne _dds_bad
+!:
+    jsr _dds_rd
+    sta B2
+    jsr _dds_rd
+    sta B3                            // B2:B3 = SIZE
+
+    jsr _dds_resolve                  // W1 = the handle bound to this ID
+    lda W1
+    sta W0
+    lda W1+1
+    sta W0+1
+
     lda B5
     cmp #TYPE_INT
-    bne _dmw_boxed
-    rs_peek(W0)
+    bne _dds_boxed
+    // INT: no payload — the 4 value bytes are H_PTR + H_SIZE of the handle.
     ldy #H_TYPE
-    lda #TYPE_INT
     sta (W0),y
-    ldy #H_FLAGS
-    lda #0
+    ldy #0
+!:
+    jsr _dds_rd                       // keeps Y
     sta (W0),y
-    jmp postamble
-_dmw_boxed:
+    iny
+    cpy #4
+    bne !-
+    beq _dds_loop                     // always
 
+_dds_boxed:
+    // Give the handle a fresh payload of SIZE bytes at NEXT_DATA and its
+    // type. heap_carve_payload may collect; the handle is reachable through
+    // `handles`. A handle whose payload is the topmost block belongs at the
+    // RESERVED tail (ascending-H_PTR invariant of gc_compact).
     lda B2
     sta ALLOC_SIZE
     lda B3
     sta ALLOC_SIZE+1
-
-    jsr heap_carve_payload            // RV = new object base; may GC-retry
-
-    rs_peek(W0)                       // re-fetch handle (ZP-stable already,
-                                       // but refresh for clarity)
-
-    // H_PTR = RV
+    jsr heap_carve_payload            // RV = object base, O_LEN = SIZE written
     ldy #H_PTR
     lda RV
     sta (W0),y
     iny
     lda RV+1
     sta (W0),y
-
-    // H_SIZE = SIZE + O_HEADER
+    iny                               // H_SIZE = SIZE + O_HEADER
     clc
     lda B2
     adc #O_HEADER
-    sta W2
-    lda B3
-    adc #0
-    sta W2+1
-    ldy #H_SIZE
-    lda W2
     sta (W0),y
     iny
-    lda W2+1
+    lda B3
+    adc #0
     sta (W0),y
-
-    // H_TYPE = B5
     ldy #H_TYPE
     lda B5
     sta (W0),y
+    jsr _relink_to_tail               // W0 kept
+    jsr deref_W0_to_W2                // W2 = payload
 
-    // Compute and write O_LEN at *RV. Containers store element count
-    // (= SIZE/2); scalars store byte count (= SIZE).
     lda B5
-    cmp #TYPE_LIST
-    beq _dmw_container
-    cmp #TYPE_TUPLE
-    beq _dmw_container
-    cmp #TYPE_DICT
-    beq _dmw_container
+    jsr _dk_is_container
+    bcc _dds_container
 
-    // Scalar: heap_carve_payload already wrote O_LEN = SIZE; nothing to do.
-    jmp _dmw_relink
-
-_dmw_container:
-    // O_LEN = (B2:B3) >> 1 — full 16-bit shift right.
-    ldy #O_LEN
-    lsr B3
-    lda B2
-    ror
-    sta (RV),y
-    iny
-    lda B3
-    sta (RV),y
-
-_dmw_relink:
-    // heap_carve_payload always carves at NEXT_DATA (highest H_PTR), so the
-    // handle now belongs at the tail of RESERVED to keep the ascending-PTR
-    // invariant gc_compact requires.
-    rs_peek(W0)
-    jsr _relink_to_tail
-
-    // Compute W2 = payload base for caller. Postamble pops the rooted handle.
-    clc
-    lda RV
-    adc #O_HEADER
-    sta W2
-    lda RV+1
-    adc #0
-    sta W2+1
-
-    jmp postamble
-
-// -----------------------------------------------------------------------------
-// disk_deserialize — read records from the open SEQ-read channel and rebuild
-// the object graph. PRECONDITION: caller has already opened the channel via
-// disk_open_seq_r. The first record's new handle is the graph's root.
-//
-//   out: RV = root handle (handle of the first record read).
-//
-// id-map representation: two parallel TYPE_LISTs rooted on RS.
-//   old_ids:     each entry is a TYPE_INT (2-byte payload) holding an old ID
-//   new_handles: each entry is the corresponding live handle
-//
-// On encountering a record:
-//   1. Read {ID, TYPE, SIZE} (5 bytes).
-//   2. Look up ID in old_ids:
-//      - Hit: morph the existing placeholder handle to (TYPE, SIZE).
-//      - Miss: alloc(TYPE, SIZE), append (ID-int, handle) to the lists.
-//   3. Read DATA:
-//      - Container: SIZE/2 child sub-IDs, each looked up (or placeholder
-//        allocated) and written into the new handle's payload.
-//      - Scalar: SIZE bytes copied verbatim into the new handle's payload.
-// Stop at ID == 0x0000. Return the root (the first record's handle).
-//
-//   clobbers: standard V4' (caller's W/B preserved).
-// -----------------------------------------------------------------------------
-disk_deserialize:
-    preamble_args(0, 0)
-
-    // Allocate id-map lists. RS: [..., old_ids, new_handles].
-    // The graph root is implicitly new_handles[0] (the FIRST record's
-    // handle, which is what disk_serialize_w0 emits first by construction).
-    lda #0
-    jsr list_alloc
-    rs_push(RV)
-    lda #0
-    jsr list_alloc
-    rs_push(RV)
-
-    // First-byte EOF guard: a valid save() stream starts with a non-zero
-    // ID-low and no EOF flag. The 1541's response to CHRIN on a never-opened
-    // channel (FILE NOT FOUND, etc.) is one byte with EOI set — without
-    // this guard we'd run the rest of the loop on garbage and either grind
-    // until OOM or wedge entirely. The post-close status_check still
-    // surfaces the actual DOS code via panic_disk.
-    jsr disk_byte_r
-    bcc !ok+
-    jmp _dds_done                      // EOF on first byte → bail
-!ok:
-    sta B0
-    jmp _dds_have_id_low
-
-_dds_loop:
-    // Read ID (2 bytes LE)
-    jsr disk_byte_r
-    sta B0                             // B0 = ID low
-_dds_have_id_low:
-    jsr disk_byte_r
-    sta B1                             // B1 = ID high
-
-    // Terminator?
-    lda B0
-    ora B1
-    bne !+
-    jmp _dds_done                      // long branch
-!:
-
-    // Read TYPE
-    jsr disk_byte_r
-    sta B5                             // B5 = TYPE
-
-    // Read SIZE
-    jsr disk_byte_r
-    sta B2                             // B2 = SIZE low
-    jsr disk_byte_r
-    sta B3                             // B3 = SIZE high
-
-    // Look up ID in old_ids list. Returns A = index+1, or 0 if miss.
-    // On hit, _ddeser_lookup_old also leaves the matched new_handle in W1.
-    jsr _ddeser_lookup_old
-    bne _dds_morph_existing
-
-    // Miss: alloc fresh handle, bind in id-map.
-    jsr _ddeser_alloc_and_bind         // W0 = new handle
-    jmp _dds_have_handle
-
-_dds_morph_existing:
-    // W1 = matched new_handle from lookup. Push onto RS to root for morph,
-    // then morph it to (TYPE=B5, SIZE=B2:B3).
-    rs_push(W1)                        // RS top: target handle for morph
-    jsr disk_morph_w0                  // pops the rooted handle, returns W2 = payload
-
-    // Refresh W0 to the morphed handle (lookup returned it in W1).
-    // After the morph postamble W1 is restored by V4', so it's still valid.
-    lda W1
-    sta W0
-    lda W1+1
-    sta W0+1
-
-_dds_have_handle:
-    // ---- Read DATA bytes ----
-    lda B5
-    cmp #TYPE_INT
-    beq _dds_data_int
-    cmp #TYPE_LIST
-    beq _dds_data_container
-    cmp #TYPE_TUPLE
-    beq _dds_data_container
-    cmp #TYPE_DICT
-    beq _dds_data_container
-
-    // Scalar: read B2:B3 bytes (full 16-bit SIZE) into payload at W2.
-    // W2 advances by one page when Y wraps; B2:B3 is the decrementing
-    // remaining-bytes counter.
-    jsr deref_W0_to_W2                 // W2 = payload start
+    // Scalar: SIZE raw bytes.
     ldy #0
-_dds_scalar_loop:
+_dds_scalar:
     lda B2
     ora B3
-    beq _dds_record_done               // B2:B3 == 0 → done
-    jsr disk_byte_r
+    beq _dds_next
+    jsr _dds_rd
     sta (W2),y
     lda B2
-    bne !nb+
+    bne !+
     dec B3
-!nb:
+!:
     dec B2
     iny
-    bne _dds_scalar_loop
-    inc W2+1                           // Y wrapped — bump payload page
-    jmp _dds_scalar_loop
+    bne _dds_scalar
+    inc W2+1
+    bne _dds_scalar                   // always
+_dds_next:
+    jmp _dds_loop
 
-_dds_data_int:
-    // Read 4 value bytes into the inline handle's bytes 0..3 (H_PTR + H_SIZE).
-    ldy #0
-_dds_int_loop:
-    jsr disk_byte_r
-    sta (W0),y
-    iny
-    cpy #4
-    bne _dds_int_loop
-    jmp _dds_record_done
-
-_dds_data_container:
-    // SIZE/2 children. Read each sub-ID, look up (or alloc placeholder),
-    // write resolved handle into container payload[j*2..j*2+1].
+_dds_container:
+    // SIZE/2 children. Resolving one may allocate — and collect — so the
+    // slots are nulled first (the GC traces this container from now on) and
+    // each slot address is derived afresh.
+    jsr mem_zero_w2                   // ALLOC_SIZE bytes at (W2)
+    lsr B3
+    ror B2                            // B2:B3 = children
+    ldy #O_LEN
     lda B2
-    lsr
-    sta B4                             // B4 = element count
+    sta (RV),y                        // O_LEN counts elements, not bytes
+    iny
+    lda B3
+    sta (RV),y
     lda #0
-    sta B7                             // B7 = j (child index)
-
-_dds_child_loop:
+    sta B6
+    sta B7                            // B6:B7 = j
+_dds_child:
+    lda B6
+    cmp B2
+    bne !+
     lda B7
-    cmp B4
-    beq _dds_record_done
-
-    // Read child sub-ID into B0:B1. Reuse B0:B1 since outer ID was used
-    // only at lookup time (already past that for this record).
-    jsr disk_byte_r
+    cmp B3
+    beq _dds_next
+!:
+    jsr _dds_rd
     sta B0
-    jsr disk_byte_r
-    sta B1
+    jsr _dds_rd
+    sta B1                            // B0:B1 = child ID
+    jsr _dds_resolve                  // W1 = its handle; W0 kept
+    lda B6
+    ldx B7
+    jsr array_set_leaf_w              // container[j] = W1
+    inc B6
+    bne _dds_child
+    inc B7
+    bne _dds_child                    // always
 
-    // _ddeser_lookup_or_placeholder clobbers W0 (sets it to a new placeholder
-    // on the alloc path). The container is already a GC root via new_handles,
-    // so we just stash W0 on the HW stack to refresh it after — pushing onto
-    // RS would shift the alloc-and-bind helper's RS-depth indices.
-    lda W0
-    pha
-    lda W0+1
-    pha
-    jsr _ddeser_lookup_or_placeholder  // W1 = handle for sub_id
-    pla
-    sta W0+1
-    pla
+_dds_done:
+    // Singletons: every slot of every loaded container, then the root.
+    lda #0
+    sta B6
+    sta B7                            // B6:B7 = i over `handles`
+_ddc_outer:
+    jsr rs0_deref_w2  // A:X = entries
+    cmp B6
+    bne !+
+    cpx B7
+    beq _ddc_root
+!:
+    lda B6
+    ldx B7
+    jsr array_at_w
     sta W0
-
-    jsr deref_W0_to_W2                  // W2 = container payload (post-GC)
-
-    // payload[j*2] = W1 (low/high)
-    lda B7
-    asl
-    tay
+    stx W0+1
+    ldy #H_TYPE
+    lda (W0),y
+    jsr _dk_is_container
+    bcs _ddc_next
+    jsr deref_W0_to_W2                // nothing allocates below: W2 walks
+    sta B2
+    stx B3                            // B2:B3 = slots left
+_ddc_slot:
+    lda B2
+    ora B3
+    beq _ddc_next
+    ldy #1
+    lda (W2),y
+    sta W1+1
+    dey
+    lda (W2),y
+    sta W1
+    jsr _dds_canon
+    ldy #0
     lda W1
     sta (W2),y
     iny
     lda W1+1
     sta (W2),y
-
-    inc B7
-    jmp _dds_child_loop
-
-_dds_record_done:
-    jmp _dds_loop
-
-_dds_done:
-    // Root = new_handles[0] (BFS-first record).
-    rs_peek(W0)                        // W0 = new_handles list
-    jsr deref_W0_to_W2                 // W2 = payload start
-    ldy #0
-    lda (W2),y
-    sta RV
-    iny
-    lda (W2),y
-    sta RV+1
-
-    // Drop new_handles, old_ids.
-    rs_pop(W0)
-    rs_pop(W0)
-
-    jmp postamble
-
-// -----------------------------------------------------------------------------
-// _ddeser_lookup_old — scan old_ids list for the 2-byte ID in B0:B1.
-//   in:  B0:B1 = target old ID; RS layout: [..., old_ids, new_handles]
-//   out: A = 0 if not found, else (matched_index + 1)
-//        On hit: W1 = new_handles[matched_index]
-//   clobbers: A, X, Y, W1, W3 (W0/W2 preserved)
-// -----------------------------------------------------------------------------
-_ddeser_lookup_old:
-    rs_peek_at(W1, 1)                 // W1 = old_ids list (RS depth 1)
-    jsr deref_W1_to_W3                // A = O_LEN, W3 = payload
-    tax
-    beq _dlo_not_found
-
-    ldy #0
-    sty B6                             // B6 = current index
-_dlo_iter:
-    // W3[Y..Y+1] = inline-int handle of this old_id slot
-    lda (W3),y
-    sta W1
-    iny
-    lda (W3),y
-    sta W1+1                           // W1 = inline-int handle of stored ID
-
-    // Compare its low 16 bits (handle bytes 0,1) against B0:B1.
-    ldy #0
-    lda (W1),y
-    cmp B0
-    bne _dlo_no_match
-    iny
-    lda (W1),y
-    cmp B1
-    beq _dlo_match
-_dlo_no_match:
-    // resume outer iteration: Y = (B6+1)*2, dec X (count)
-    lda B6
-    asl
-    clc
-    adc #2
-    tay
+    jsr inc_w2_w
+    jsr inc_w2_w
+    lda B2
+    bne !+
+    dec B3
+!:
+    dec B2
+    jmp _ddc_slot
+_ddc_next:
     inc B6
-    dex
-    bne _dlo_iter
-_dlo_not_found:
-    lda #0
-    rts
+    bne _ddc_outer
+    inc B7
+    bne _ddc_outer                    // always
 
-_dlo_match:
-    // Fetch new_handles[B6] into W1.
-    rs_peek(W1)                         // W1 = new_handles list (RS depth 0)
-    jsr deref_W1_to_W3                  // W3 = new_handles payload
-    lda B6
-    asl
-    tay
-    lda (W3),y
+_ddc_root:
+    // Root = handles[0] (the first record). At least one record was read.
+    rs_peek(W0)
+    lda #0
+    tax
+    jsr array_at_w
     sta W1
-    iny
+    stx W1+1
+    jsr _dds_canon
+    lda W1
+    ldx W1+1
+_dds_return:
+    sta RV
+    stx RV+1
+    jmp postamble                     // drops ids and handles
+
+// _dds_rd — next byte of the stream in A. Reading on after the byte the
+// drive flagged as the last one (EOI) means the stream is cut short:
+// ERR_DISK. Keeps X and Y.
+_dds_rd:
+    lda B4
+    bne _dds_rd_bad
+    jsr disk_byte_r                   // C=1: this was the last byte
+    bcc !+
+    inc B4
+!:
+    rts
+_dds_rd_bad:
+    jmp panic_disk
+
+// _dds_canon — W1 = a handle of the loaded graph. If it is a loaded copy of
+// NONE / TRUE / FALSE, W1 becomes the static singleton. clobbers: A, X, Y, W3.
+_dds_canon:
+    ldy #H_TYPE
+    lda (W1),y
+    cmp #TYPE_NONE
+    beq _ddn_none
+    cmp #TYPE_BOOL
+    bne _ddn_done
+    jsr deref_W1_to_W3
+    ldy #0
     lda (W3),y
-    sta W1+1
-    lda B6
-    clc
-    adc #1                              // return index+1
+    beq !+
+    lda #<TRUE
+    ldx #>TRUE
+    bne _ddn_set                      // always
+!:
+    lda #<FALSE
+    ldx #>FALSE
+    bne _ddn_set                      // always
+_ddn_none:
+    lda #<NONE
+    ldx #>NONE
+_ddn_set:
+    sta W1
+    stx W1+1
+_ddn_done:
     rts
 
-// -----------------------------------------------------------------------------
-// _ddeser_alloc_and_bind — allocate a new handle of (TYPE=B5, SIZE=B2:B3),
-// register it in the id-map under old_id (B0:B1), return handle in W0.
-//
-// For container types, alloc with element count = SIZE/2; for scalars,
-// alloc with byte count = SIZE.
-//
-//   in:  B0:B1 = old_id, B5 = type, B2:B3 = size
-//   out: W0 = new handle
-//   clobbers: A, X, Y, W2, W3 (B0..B7 preserved by sub-call frames)
-// -----------------------------------------------------------------------------
-_ddeser_alloc_and_bind:
-    lda B5
-    cmp #TYPE_INT
-    beq _dab_inline_int
-    cmp #TYPE_LIST
-    beq _dab_container
-    cmp #TYPE_TUPLE
-    beq _dab_container
-    cmp #TYPE_DICT
-    beq _dab_container
-
-    // Scalar: alloc(SIZE bytes, B5)
-    lda B2
-    sta ALLOC_SIZE
-    lda B3
-    sta ALLOC_SIZE+1
-    lda B5
-    sta ALLOC_TYPE
-    jsr alloc                           // RV = new handle
-    jmp _dab_register
-
-_dab_inline_int:
-    // Inline int placeholder; the 4 value bytes are filled by the data read.
-    lda #0
-    sta W2
-    sta W2+1
-    sta W3
-    sta W3+1
-    jsr alloc_inline_int                // RV = new inline int handle
-    jmp _dab_register
-
-_dab_container:
-    // Container: _array_alloc_init(N=SIZE/2, type=B5). Caller must already
-    // be inside a V4'-wrapped body (we are: deserialize's frame).
-    lda B2
-    lsr                                 // A = element count (≤ 127 cap)
-    ldx B5
-    jsr _array_alloc_init               // RV = new container handle
-
-_dab_register:
-    // Save new handle on RS so it survives the next list_appends.
-    rs_push(RV)                         // RS: [..., old_ids, new_handles, new_handle]
-
-    // Inline int holding old_id (16-bit; hi16 = 0).
-    lda B0
-    sta W2
-    lda B1
-    sta W2+1
-    lda #0
-    sta W3
-    sta W3+1
-    jsr alloc_inline_int                // RV = int handle
-    rs_push(RV)                         // RS: [..., old_ids, new_handles, new_handle, int_id]
-
-    // Append int_id to old_ids list. RS: [..., old_ids, new_handles, new_handle, int_id]
-    rs_peek_at(W0, 3)                   // W0 = old_ids
-    rs_push(W0)
-    rs_peek_at(W0, 1)                   // W0 = int_id
-    rs_push(W0)
-    jsr list_append                     // pops 2; RS: [..., old_ids, new_handles, new_handle, int_id]
-    rs_pop(W0)                          // pop int_id (now in old_ids list, rooted)
-
-    // Append new_handle to new_handles list.
-    rs_peek_at(W0, 1)                   // W0 = new_handles
-    rs_push(W0)
-    rs_peek_at(W0, 1)                   // W0 = new_handle
-    rs_push(W0)
-    jsr list_append                     // pops 2
-
-    // Pop new_handle from RS into W0 (now also rooted via new_handles list).
-    rs_pop(W0)
-    rts
-
-// -----------------------------------------------------------------------------
-// _ddeser_lookup_or_placeholder — given child sub-ID in B0:B1, return the
-// corresponding live handle in W1. If not in id-map: alloc TYPE_NONE
-// placeholder, register under sub-ID, return placeholder in W1.
-//
-//   in:  B0:B1 = sub-ID (preserved across this call)
-//   out: W1 = live handle for this ID
-//   clobbers: A, X, Y, W2, W3 (W0 and B0..B7 preserved by sub-call frames)
-// -----------------------------------------------------------------------------
-_ddeser_lookup_or_placeholder:
-    jsr _ddeser_lookup_old              // A = idx+1, or 0
-    bne _dlop_done                      // hit: W1 already set
-
-    // Miss: alloc TYPE_NONE placeholder (size 0). Save B5/B2/B3 — they
-    // belong to the OUTER record, not the placeholder.
-    lda B5
-    pha
-    lda B2
-    pha
-    lda B3
-    pha
-
-    lda #TYPE_NONE
-    sta B5
-    lda #0
-    sta B2
-    sta B3
-    jsr _ddeser_alloc_and_bind          // W0 = placeholder; bound under B0:B1
-
-    pla
-    sta B3
-    pla
-    sta B2
-    pla
-    sta B5
-
-    // Return placeholder in W1 for caller to write into container.
+// _dds_resolve — the live handle for the old ID in B0:B1; a new ID gets a
+// placeholder and joins the id-map.
+//   in:  B0:B1 = ID; RS: [ids, handles]
+//   out: W1 = handle
+//   clobbers: A, X, Y, W2, W3. W0 and the B file are kept. May collect.
+_dds_resolve:
     lda W0
-    sta W1
+    pha
     lda W0+1
-    sta W1+1
-_dlop_done:
+    pha
+    rs_peek_at(W1, 1)                 // ids
+    jsr _dk_find                      // C=1: W1 = index
+    bcs _ddr_have
+
+    lda #0
+    sta W2
+    sta W2+1
+    sta W3
+    sta W3+1
+    jsr alloc_inline_int              // RV = placeholder (INT 0)
+    jsr rs_dup
+    rs_push(RV)
+    jsr list_append                   // handles += placeholder (rooted now)
+    // ids grows by one slot the same way; a real handle (NONE) travels on
+    // RS, then the slot takes the raw ID.
+    jsr rs_over
+    rs_push_const(NONE)
+    jsr list_append
+    jsr rs1_deref_w2  // A:X = entries; index = entries - 1
+    sec
+    sbc #1
+    sta W1
+    bcs !+
+    dex
+!:
+    stx W1+1
+    jsr array_slot_w                  // W3 = &ids[index]
+    ldy #0
+    lda B0
+    sta (W3),y
+    iny
+    lda B1
+    sta (W3),y
+_ddr_have:
+    rs_peek(W0)                       // handles
+    lda W1
+    ldx W1+1
+    jsr array_at_w
+    sta W1
+    stx W1+1
+    pla
+    sta W0+1
+    pla
+    sta W0
     rts
 
 // -----------------------------------------------------------------------------
@@ -1334,9 +1138,7 @@ _ddir_line_done:
     sta ALLOC_SIZE
     lda #0
     sta ALLOC_SIZE+1
-    lda #TYPE_STR
-    sta ALLOC_TYPE
-    jsr alloc                          // RV = name string handle
+    jsr alloc_str                          // RV = name string handle
     rs_push(RV)                        // RS: [dict, name_str]
 
     // Copy name bytes into payload.
