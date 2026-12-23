@@ -36,7 +36,7 @@ The tables under "Findings" show the behaviour **before** those fixes.
 
 | Source | Result | Why it is inconsistent |
 |---|---|---|
-| `3.0 == 3`, `PRINT 3.0`, `REPR(3.0)` | `TRUE`, `3`, `3` | A float that is a whole number is indistinguishable from an INT in output and as a dict key … |
+| `3.0 == 3`, `PRINT 3.0`, `REPR(3.0)` | `TRUE`, `3.0`, `3.0` | **Fixed 2026-12-23**: a whole-number float is written with `.0` (it was `3`, indistinguishable from an INT in output). It is still one dict key with `3` … |
 | `L[1.0]`, `RANGE(3.0)` | `?ERR 05` | … but is not accepted as an index or a count |
 | `7/2`, `1/2`, `7/2.0`, `7//2.0` | `3`, `0`, `3.5`, `3` | `/` is integer division on integers |
 | `2**-1`, `2.0**-1` | `0`, `.5` | |
@@ -187,7 +187,8 @@ Positions given by the user on these (2026-12-23, after the commit `2fefda6`):
 - A float that renders as `3.0`: wanted. Estimate from reading `float_to_str`
   (float.asm): about +26 bytes (note a `.` or `E` while measuring the FOUT
   text, append `.0` when there was none), so it fits in the 33 bytes left.
-  Not decided to implement yet.
+  **Implemented 2026-12-23** in `_r_float` (print.asm): +26 bytes, as
+  estimated. A text with an exponent (`1E+10`) is left as it is.
 
 Budget since the pointer-reversal marker (gc.asm, 2026-12-23): the kernel is
 25 949 bytes, the heap starts at `$6E00` and **164 bytes are left in the

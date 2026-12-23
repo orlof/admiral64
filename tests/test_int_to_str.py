@@ -1,4 +1,4 @@
-"""Tests for int_to_str — signed integer → decimal ASCII string.
+"""Tests for an INT's decimal text — val_repr (print.asm), what STR / REPR run.
 
 Verifies the returned string's payload (raw ASCII bytes) against the expected
 digit sequence. Sign byte '-' is encoded as 0x2D, digits 0..9 as 0x30..0x39.
@@ -16,14 +16,15 @@ def ascii_bytes(s: str) -> list[int]:
 
 
 def run_to_str(h, payload_bytes: list[int], max_steps: int = 100_000) -> list[int]:
-    """Place an int with the given payload, call int_to_str, return the
+    """Place an int with the given payload, call val_repr, return the
     resulting string's payload bytes."""
     rsp_initial = h.rsp
     x = place_int(h, h.scratch, payload_bytes)
     h.rs_push(x)
-    h.call("int_to_str", max_steps=max_steps)
+    h.call("val_repr", max_steps=max_steps)
+    assert h.rs_pop() == x              # the value stays on RS: the caller drops it
     assert h.rsp == rsp_initial, (
-        f"int_to_str violated stack discipline: expected RSP=${rsp_initial:04X}, "
+        f"val_repr violated stack discipline: expected RSP=${rsp_initial:04X}, "
         f"got ${h.rsp:04X}"
     )
     return read_str(h, h.read_word(RV))
@@ -34,7 +35,8 @@ def run_to_str_and_handle(h, payload_bytes: list[int]) -> tuple[list[int], int]:
     that want to check H_TYPE etc.)."""
     x = place_int(h, h.scratch, payload_bytes)
     h.rs_push(x)
-    h.call("int_to_str")
+    h.call("val_repr")
+    h.rs_pop()
     handle = h.read_word(RV)
     return read_str(h, handle), handle
 

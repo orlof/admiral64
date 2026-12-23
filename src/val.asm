@@ -109,6 +109,24 @@ is_num_type:
 !:
     rts
 
+// _val_ab — the two operands on RS, left there: RV = a (the deeper one),
+// GC_DEST = b. The entry of val_eq's and val_cmp's frameless fronts.
+//   clobbers: A, Y.
+_val_ab:
+    ldy #0
+    lda (RSP),y
+    sta GC_DEST
+    iny
+    lda (RSP),y
+    sta GC_DEST+1                // GC_DEST = b
+    iny
+    lda (RSP),y
+    sta RV
+    iny
+    lda (RSP),y
+    sta RV+1                     // RV = a
+    rts
+
 // =============================================================================
 // val_eq — boolean equality. Returns A = 1 if equal, 0 otherwise.
 //   in: RS — a (deeper), b (top).
@@ -116,19 +134,45 @@ is_num_type:
 // different types is unequal. Allocates nothing.
 // =============================================================================
 val_eq:
+    // The frameless front (as val_cmp has one): the same handle, or two
+    // INTs — what a membership test over a list of numbers compares, once
+    // per element. Runs in A, Y, RV and GC_DEST only.
+    jsr _val_ab                  // RV = a, GC_DEST = b
+    lda RV
+    cmp GC_DEST
+    bne !+
+    lda RV+1
+    cmp GC_DEST+1
+    beq _veq_yes                 // one object
+!:
+    ldy #H_TYPE
+    lda (RV),y
+    cmp #TYPE_INT
+    bne _veq_framed
+    cmp (GC_DEST),y
+    bne _veq_framed
+    ldy #3
+!:
+    lda (RV),y
+    cmp (GC_DEST),y
+    bne _veq_no
+    dey
+    bpl !-
+_veq_yes:
+    lda #1
+    .byte $2C                    // BIT abs: skip the lda
+_veq_no:
+    lda #0
+    pha
+    jsr rs_drop2                 // both consumed
+    pla
+    rts
+
+_veq_framed:
     preamble_args(2, 0)
 
     jsr rs_peek2_w0_w1
 
-    lda W0
-    cmp W1
-    bne _veq_not_same_handle
-    lda W0+1
-    cmp W1+1
-    bne _veq_not_same_handle
-    jmp postamble_a_one
-
-_veq_not_same_handle:
     // The two type classes (type_class: a lazy name is a string, every
     // number is one class) must match.
     ldy #H_TYPE
@@ -248,18 +292,7 @@ _veq_array_loop:
 // RV and GC_DEST are the two pointers. Everything else takes the V4' body.
 // =============================================================================
 val_cmp:
-    ldy #0
-    lda (RSP),y
-    sta GC_DEST
-    iny
-    lda (RSP),y
-    sta GC_DEST+1                // GC_DEST = b
-    iny
-    lda (RSP),y
-    sta RV
-    iny
-    lda (RSP),y
-    sta RV+1                     // RV = a
+    jsr _val_ab                  // RV = a, GC_DEST = b
     ldy #H_TYPE
     lda (RV),y
     cmp #TYPE_INT

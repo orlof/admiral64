@@ -496,7 +496,7 @@ _swh_return:
 // those, with or without parentheses.
 //
 // RS: [.., target, container] for the whole loop. B5:B7 = the 16-bit index;
-// it waits on the HW stack while the body runs. The length is read again on
+// it waits on the HW stack while the target is bound and the body runs. The length is read again on
 // every iteration (the body, or another task, may change the container).
 // The snapshot on FS is the body's place. Statement context, no frame.
 // -----------------------------------------------------------------------------
@@ -556,14 +556,14 @@ _sfor_elem:
     jsr array_at_w                  // A:X = the element (index checked above)
     jsr _rv_set_ax
 _sfor_bind:
-    jsr rs_over                     // RS: [target, container, target]
-    jsr rs_push_rv
-    jsr assign                      // consumes 2; keeps the W/B file
-    jsr lexer_reload                // back to the body
     lda B5
     pha
     lda B7
-    pha
+    pha                             // the index: off the W/B file from here
+    jsr rs_over                     // RS: [target, container, target]
+    jsr rs_push_rv
+    jsr assign_x                    // consumes 2; a bound name costs no frame
+    jsr lexer_reload                // back to the body
     jsr parser_suite
     pla
     sta B7
@@ -1266,21 +1266,20 @@ _lp_merge:
 // Both helpers leave RS net-shape unchanged (one slot replaced) and produce
 // no return value of their own — caller falls through to array_merge.
 //
-// Leaf helpers, NOT V4'-wrapped — _str_w0 (in builtins.asm) IS V4'-wrapped
-// and saves W/B around the recursive builtin_str. The few register reads
-// here happen before that call so we don't depend on register survival.
+// Leaf helpers: val_str (print.asm) takes the value on RS top and leaves it
+// there; it runs in this expression's register file.
 _lp_coerce_rhs:
-    rs_peek(W0)                       // W0 = RHS
-    jsr _str_w0                       // RV = str(RHS); RS unchanged net
-    rs_pop(W1)                        // discard old RHS handle
-    jmp rs_push_rv                    // push coerced; RS: [LHS, str(RHS)]
+    jsr val_str                       // RV = str(RHS)
+    jsr _rs_inc_rsp                   // the old RHS off
+    jmp rs_push_rv                    // RS: [LHS, str(RHS)]
 _lp_coerce_lhs:
-    rs_peek_at(W0, 1)                 // W0 = LHS
-    jsr _str_w0                       // RV = str(LHS); RS unchanged net
-    rs_pop(W1)                        // RHS off the top, hold in W1
-    rs_pop(W0)                        // discard old LHS
-    rs_push(RV)                       // push coerced LHS
-    jmp rs_push_w1                    // restore RHS on top
+    jsr rs_over                       // RS: [LHS, RHS, LHS]
+    jsr val_str                       // RV = str(LHS)
+    jsr _rs_inc_rsp                   // RS: [LHS, RHS]
+    jsr rs_pop_w1                     // W1 = RHS
+    jsr _rs_inc_rsp                   // the old LHS off
+    jsr rs_push_rv                    // RS: [str(LHS)]
+    jmp rs_push_w1                    // RS: [str(LHS), RHS]
 
 led_minus:
     led_arith(int_sub, float_sub)
@@ -1771,24 +1770,17 @@ _lin_type:
     jmp panic_type
 
 _lin_str:
-    // For STR membership the needle must also be a TYPE_STR. (Python rejects
-    // `1 in "abc"` with TypeError; we follow.)
-    rs_peek_at(W0, 1)
-    ldy #H_TYPE                       // rs_peek_at clobbered Y
-    lda (W0),y
-    cmp #TYPE_STR
-    bne _lin_type
-    // Full-range search: start=0:0, end=$FFFF (sentinel → haystack_len).
+    // The needle must be a string too (Python rejects `1 in "abc"` with
+    // TypeError; we follow: str_pair). Nothing allocates: both come off RS.
+    jsr rs_pop_w0                     // the haystack
+    jsr rs_pop_w1                     // the needle
+    jsr str_pair
+    sec                               // an empty string is in every string
+    beq !+
+    jsr str_scan                      // C = 1: found
+!:
     lda #0
-    sta B4
-    sta B5
-    lda #$FF
-    sta B6
-    sta B7
-    jsr str_find_pos                  // consumes 2; RV = position word or $FFFF
-    lda RV
-    and RV+1
-    eor #$FF                          // 0 = not found
+    rol
     jmp rv_bool_a
 
 _lin_seq:
@@ -2068,13 +2060,8 @@ _llcc_bad_ret:
 _llcc_wrap_int:
     // Wrap W0 (zero-extended) into an inline int.
     lda W0
-    sta W2
-    lda W0+1
-    sta W2+1
-    lda #0
-    sta W3
-    sta W3+1
-    jmp postamble_set_rv_int32
+    ldx W0+1
+    jmp postamble_set_rv_uint16
 
 // =============================================================================
 // _call_dispatch — call a builtin: `led_lparen` (free functions) and
@@ -2668,10 +2655,7 @@ _nn_as_store:
     sta W0+1                     // W0 = the dict: the scope
     jsr dict_find                // keeps W2, B0, B1
     beq _nn_as_new
-    jsr dict_pair                // W3 = the pair object
-    jsr rs_pop_w0                // the value
-    ldy #O_HEADER + 2*DICT_VAL
-    jsr _ds_put
+    jsr pair_put_rs              // the value into the entry's pair
     jmp _assign_rv
 _nn_as_new:
     jsr _span_str                // RV = the name as a string ([value] is
@@ -2696,10 +2680,7 @@ _nn_as_obj:
     sta W0+1                     // W0 = the dict: obj
     jsr dict_find
     beq _nn_as_attr_new
-    jsr dict_pair
-    jsr rs_pop_w0                // the value
-    ldy #O_HEADER + 2*DICT_VAL
-    jsr _ds_put
+    jsr pair_put_rs
     jsr rs_pop_w1                // obj: done with
     jmp _assign_rv
 _nn_as_attr_new:

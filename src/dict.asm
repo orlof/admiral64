@@ -432,12 +432,17 @@ dict_set:
     // dict that has the key 1 changes the value of 1, as nud_name's own
     // store does — and only the value is replaced (so an assignment to a
     // bound name allocates nothing).
-    jsr dict_pair                // W3 = the pair object
-    rs_peek(W0)                  // value
-    ldy #O_HEADER + 2*DICT_VAL
-    jsr _ds_put
+    jsr pair_put_rs              // (the frame takes the rest off RS)
     jmp postamble
-_ds_put:
+
+// pair_put_rs — the value on RS top (taken off) into the pair of the entry
+// that dict_find / dict_search just found (W1 = the dict's block, RV = the
+// index): what an update of a bound name or an existing key comes to.
+//   clobbers: A, X, Y, W0, W3.
+pair_put_rs:
+    jsr dict_pair                // W3 = the pair object
+    jsr rs_pop_w0                // the value
+    ldy #O_HEADER + 2*DICT_VAL
     lda W0
     sta (W3),y
     iny
@@ -471,34 +476,4 @@ _ds_new:
     jsr rs_over                  // the pair again
     jsr _ains_core
     // postamble pops the two, the pair and the caller's three args.
-    jmp postamble
-
-// -----------------------------------------------------------------------------
-// dict_del — remove the entry for `key`. No-op if key not present.
-//   in:  RS: dict (deeper), key (top).
-//   out: Args consumed.
-// -----------------------------------------------------------------------------
-dict_del:
-    preamble_args(2, 0)
-    // RS: key (off 0), dict (off 1).
-
-    jsr rs_peek2_w0_w1            // dict
-    jsr dict_search               // A = match flag; RV = index (word)
-    beq _dd_done                 // miss → no-op
-
-    // Stash word index, then stage RS + FS for array_del.
-    lda RV
-    sta B0
-    lda RV+1
-    sta B1
-
-    jsr rs_over  // dict
-    lda B0
-    sta W0
-    lda B1
-    sta W0+1
-    fs_push(W0)
-    jsr array_del
-
-_dd_done:
     jmp postamble

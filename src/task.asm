@@ -687,12 +687,7 @@ builtin_yield:
 builtin_spawn:
     preamble_call(1, 2)
     arg_get(0, W0)                   // W0 = body handle
-    ldy #H_TYPE
-    lda (W0),y
-    cmp #TYPE_STR
-    beq !+
-    jmp panic_type
-!:
+    jsr need_str_w0
     // Optional ENV: read it now, while W3 / B7 are still preamble_call's; the
     // handle stays valid, rooted as an argument on the caller RS.
     lda #0

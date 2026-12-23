@@ -159,13 +159,14 @@ bi_Y:
     .byte 5, $49, $45, $4C, $44, >builtin_yield, <builtin_yield   // YIELD
     .byte 0
 
-// 9 names, 86 bytes: one bucket, whole names, length byte = len + 1.
+// 10 names, 93 bytes: one bucket, whole names, length byte = len + 1.
 str_methods:
     .byte 6, $55, $50, $50, $45, $52, >builtin_str_upper, <builtin_str_upper   // UPPER
     .byte 6, $4C, $4F, $57, $45, $52, >builtin_str_lower, <builtin_str_lower   // LOWER
     .byte 5, $46, $49, $4E, $44, >builtin_str_find, <builtin_str_find   // FIND
     .byte 6, $53, $50, $4C, $49, $54, >builtin_str_split, <builtin_str_split   // SPLIT
     .byte 8, $52, $45, $50, $4C, $41, $43, $45, >builtin_str_replace, <builtin_str_replace   // REPLACE
+    .byte 5, $4A, $4F, $49, $4E, >builtin_str_join, <builtin_str_join   // JOIN
     .byte 11, $53, $54, $41, $52, $54, $53, $57, $49, $54, $48, >builtin_str_startswith, <builtin_str_startswith   // STARTSWITH
     .byte 9, $45, $4E, $44, $53, $57, $49, $54, $48, >builtin_str_endswith, <builtin_str_endswith   // ENDSWITH
     .byte 8, $49, $53, $41, $4C, $50, $48, $41, >builtin_str_isalpha, <builtin_str_isalpha   // ISALPHA

@@ -130,6 +130,7 @@ METHODS = {
         ("FIND",       "builtin_str_find"),
         ("SPLIT",      "builtin_str_split"),
         ("REPLACE",    "builtin_str_replace"),
+        ("JOIN",       "builtin_str_join"),
         ("STARTSWITH", "builtin_str_startswith"),
         ("ENDSWITH",   "builtin_str_endswith"),
         ("ISALPHA",    "builtin_str_isalpha"),

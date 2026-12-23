@@ -307,7 +307,7 @@ ERR_OVERFLOW, ERR_DIV_ZERO = 0x03, 0x02
 @pytest.mark.parametrize("src, want", [
     ("PRINT 1+TRUE,\nPRINT TRUE+TRUE,\nPRINT 5-FALSE,\nPRINT 3*TRUE\n", "2253"),
     ("PRINT -TRUE,\nPRINT ~FALSE,\nPRINT TRUE<<3,\nPRINT 6&TRUE\n", "-1-180"),
-    ("PRINT 1.5+TRUE,\nPRINT FLOAT(TRUE),\nPRINT INT(TRUE)\n", "2.511"),
+    ("PRINT 1.5+TRUE,\nPRINT FLOAT(TRUE),\nPRINT INT(TRUE)\n", "2.51.01"),
     ('PRINT [1]*TRUE,\nPRINT "A"*TRUE,\nPRINT [1]*FALSE\n', "[1]A[]"),
     ("PRINT ABS(-3),\nPRINT CHR(65),\nPRINT CHR(TRUE+64)\n", "3AA"),
 ])
@@ -376,13 +376,13 @@ def test_rom_float_error_is_a_panic(hfp, src, code):
     assert err(hfp, src, max_steps=3_000_000) == code
     # Zero page was put back (the ROM scribbles over the allocator's cells
     # at $22-$2A): allocation and float maths go on working.
-    assert out(hfp, "L=[1,2,3]\nL.APPEND(2.0*4)\nPRINT L\n") == ["[1,2,3,8]"]
+    assert out(hfp, "L=[1,2,3]\nL.APPEND(2.0*4)\nPRINT L\n") == ["[1,2,3,8.0]"]
 
 
 def test_float_literal_exponent_digits(hfp):
     """"1E30" used to lex as 1E3 followed by a stray 0."""
     assert out(hfp, "PRINT 1E10,\nPRINT 2.5E+3,\nPRINT 1.0E-10\n"
-                    "PRINT 1E30\n") == ["1E+1025001E-10", "1E+30"]
+                    "PRINT 1E30\n") == ["1E+102500.01E-10", "1E+30"]
 
 
 # --- assorted ------------------------------------------------------------------
@@ -442,7 +442,7 @@ def test_float_of_non_numeric_text_is_err_type(hfp, src):
 
 def test_float_of_text(hfp):
     assert out(hfp, 'PRINT FLOAT("2.5"),\nPRINT FLOAT("-2.5E2"),\n'
-                    'PRINT FLOAT(" 7"),\nPRINT 1.+.5\n') == ["2.5-25071.5"]
+                    'PRINT FLOAT(" 7"),\nPRINT 1.+.5\n') == ["2.5-250.07.01.5"]
 
 
 def test_spawn_that_runs_out_of_memory_keeps_its_block(h):

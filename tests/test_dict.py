@@ -64,14 +64,6 @@ def call_dict_get(h, d: int, key: int) -> int:
     return h.read_word(RV)
 
 
-def call_dict_del(h, d: int, key: int) -> None:
-    rsp_initial = h.rsp
-    h.rs_push(d)
-    h.rs_push(key)
-    h.call("dict_del")
-    assert h.rsp == rsp_initial
-
-
 def call_dict_len(h, d: int) -> int:
     rsp_initial = h.rsp
     h.rs_push(d)
@@ -281,43 +273,6 @@ def test_mixed_type_keys(h):
 
     keys = dict_keys_in_order(h, d)
     assert keys == [bool_key, int_key, str_key, tup_key]
-
-
-# --- dict_del ---------------------------------------------------------------
-
-
-def test_del_removes_key(h):
-    d = h.alloc_dict()
-    k1 = place_int(h, h.scratch, [0x01])
-    k2 = place_int(h, h.scratch + 0x500, [0x02])
-    k3 = place_int(h, h.scratch + 0x600, [0x03])
-    v1 = place_int(h, h.scratch + 0x700, [0xA1])
-    v2 = place_int(h, h.scratch + 0x800, [0xA2])
-    v3 = place_int(h, h.scratch + 0x900, [0xA3])
-
-    call_dict_set(h, d, k1, v1)
-    call_dict_set(h, d, k2, v2)
-    call_dict_set(h, d, k3, v3)
-    assert call_dict_len(h, d) == 3
-
-    call_dict_del(h, d, k2)
-    assert call_dict_len(h, d) == 2
-    assert call_dict_get(h, d, k2) == h.sym["MISSING"]
-    assert call_dict_get(h, d, k1) == v1
-    assert call_dict_get(h, d, k3) == v3
-    assert dict_keys_in_order(h, d) == [k1, k3]
-
-
-def test_del_missing_is_noop(h):
-    d = h.alloc_dict()
-    k1 = place_int(h, h.scratch, [0x01])
-    v1 = place_int(h, h.scratch + 0x500, [0xA1])
-    call_dict_set(h, d, k1, v1)
-
-    k_missing = place_int(h, h.scratch + 0x600, [0xFF])
-    call_dict_del(h, d, k_missing)
-    assert call_dict_len(h, d) == 1
-    assert call_dict_get(h, d, k1) == v1
 
 
 # --- larger dict — exercises grow + multiple bin-search levels --------------

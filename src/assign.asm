@@ -309,7 +309,29 @@ _ev_tup_done:
 //   else                 → ERR_TYPE.
 // Preserves W0..W3 / B0..B7 (the name path uses none of them, the rest is
 // V4'); RV is not kept.
+//
+// assign_x — the same for a caller that keeps nothing in W0..W3 / B0..B6 (B7
+// is kept): a name that is bound in the current scope — a loop variable from
+// the second iteration on — is updated in its pair through dict_find, with
+// no frame at all. Anything else is `assign`.
 // =============================================================================
+assign_x:
+    jsr rs_peek2_w0_w1               // W0 = the target
+    ldy #H_TYPE
+    lda (W0),y
+    cmp #TYPE_NAME
+    bne assign
+    jsr deref_W0_len_b0              // W2 = the name's bytes, B0:B1 = length
+    lda #0
+    sta B6                           // dict_find: a string key, by its bytes
+    lda CURRENT_SCOPE
+    sta W0
+    lda CURRENT_SCOPE+1
+    sta W0+1
+    jsr dict_find
+    beq assign                       // not bound here yet: dict_set inserts
+    jsr pair_put_rs                  // the value, off RS, into the pair
+    jmp _rs_inc_rsp                  // the target
 assign:
     // A plain name, the usual target, goes straight to scope_set: no frame
     // here (scope_set builds none either; dict_set's is the only one).

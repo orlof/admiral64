@@ -98,6 +98,36 @@ int_enter2:
     jsr int_load_a
     jmp int_load_b
 
+// div10_b0 — the unsigned 32-bit value in B0..B3 divided by 10, in place.
+//   out: B0..B3 = the quotient, A = the remainder (0..9).
+//   clobbers: X, Y.
+// A byte at a time from the top; a zero byte under a zero remainder — every
+// leading byte of a small number — costs nothing: 8 steps for a value below
+// 256, not 32.
+div10_b0:
+    lda #0                       // the remainder
+    ldx #3
+_d10_byte:
+    tay
+    ora B0,x
+    beq _d10_next                // 0 remainder, 0 byte: both stay
+    tya
+    ldy #8
+_d10_bit:
+    asl B0,x
+    rol
+    cmp #10
+    bcc !+
+    sbc #10
+    inc B0,x                     // the quotient's bit
+!:
+    dey
+    bne _d10_bit
+_d10_next:
+    dex
+    bpl _d10_byte
+    rts
+
 // shl_b0 — the 32-bit value in B0..B3 shifted left by one. C = the bit shifted
 // out. clobbers: nothing else.
 shl_b0:

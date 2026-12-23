@@ -40,29 +40,22 @@ _kgc_yield:
     jsr task_switch                  // (also serves a pending console switch)
     jmp kbd_getchar_spin
 _kgc_read:
-    // Steady-state $01 = MEM_NORMAL ($34). Two INCs → $36 (KERNAL+I/O in)
-    // for the GETIN call; two DECs back to $34.
-    inc $01
-    inc $01
-    jsr KERNAL_GETIN
-    pha                              // save returned byte across the bank flip
-    dec $01
-    dec $01
-    pla
+    jsr kbd_getin
     beq _kgc_yield                   // no key: let the others run meanwhile
     jmp postamble                    // postamble preserves A across the restore loop
 
 // -----------------------------------------------------------------------------
-// kbd_poll — non-blocking: one GETIN read, return whatever it gave.
-//   out: A = PETSCII byte (may be 0 when buffer empty).
+// kbd_getin — one KERNAL GETIN read, non-blocking. Leaf: no frame.
+//   out: A = PETSCII byte, 0 (Z set) when the buffer is empty.
+// Steady-state $01 = MEM_NORMAL ($34). Two INCs → $36 (KERNAL+I/O in) for
+// the call; two DECs back to $34.
 // -----------------------------------------------------------------------------
-kbd_poll:
-    preamble_args(0, 0)
+kbd_getin:
     inc $01
     inc $01
     jsr KERNAL_GETIN
-    pha
+    pha                              // the byte, across the bank flip
     dec $01
     dec $01
     pla
-    jmp postamble
+    rts

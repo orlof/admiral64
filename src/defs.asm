@@ -83,7 +83,7 @@
                            //       (also reused as dst ptr by screen_scroll_up's
                            //       call to mem_copy_down — safe because GC re-inits
                            //       GC_DEST at the start of every gc_compact)
-.const B7_save_buf = $30   // byte: replace-pass-2 scratch — free ZP cell.
+                           // $30: free
 
 // --- Screen cursor state (ZP) -----------------------------------------------
 // Note: RV2 above is a WORD at $31-$32, so cursor bytes start at $33.

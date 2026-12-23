@@ -169,7 +169,7 @@
 // -----------------------------------------------------------------------------
 // Byte-oriented FS operations. Unlike fs_push / fs_pop (which move words),
 // these move a single byte per call — useful when you need to buffer scratch
-// bytes (e.g. the digit reversal buffer in int_to_str).
+// bytes.
 //
 // Interleaving a run of fs_push_byte with normal V4' sub-calls is safe:
 // sub-routines' preamble frames are carved BELOW the current FSP, and their

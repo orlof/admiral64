@@ -20,7 +20,7 @@ Structural reference for Admiral64: how the kernel is laid out in memory, how it
             scope.asm (name lookup)        builtins.asm (functions + methods)
             ───────────────────────────────────────────────────────────────────
  values     int_*.asm   float.asm   str.asm   array.asm / list / tuple / dict
-            val.asm (equality, ordering, truthiness)   print.asm / int_to_str
+            val.asm (equality, ordering, truthiness)   print.asm (the renderer)
             ───────────────────────────────────────────────────────────────────
  runtime    preamble.asm + stacks.asm (V4' calling convention, FS and RS)
             alloc.asm + gc.asm + handle.asm (handles, heap, mark-sweep-compact)
@@ -51,7 +51,7 @@ The whole kernel is one `admiral.prg` assembled from `src/admiral.asm`, which `#
 | `$0057-$008F` | BASIC floating-point workspace (FAC1 `$61`, FAC2 `$69`, CHRGET routine `$73-$8A`). The ROM also scribbles lower, so every ROM FP call saves and restores `$02-$47` |
 | `$0090-$00FF` | KERNAL zero page (keyboard, IEC). Untouched |
 | `$0100-$01FF` | 6510 hardware stack — the *running* task's; other tasks' images are in their task blocks |
-| `$0200-$03FF` | KERNAL workspace and vectors, with three areas of ours: `$02D0-$02D7` `KROOTS` (4 GC root slots), `$0300` BASIC's error vector → `fp_rom_error`, `$033C-$03DA` the datasette buffer (below) |
+| `$0200-$03FF` | KERNAL workspace and vectors, with four areas of ours: `$02A8-$02C7` `OUT_BUF` (the first 32 bytes of a string being built by `STR` & co — scratch, see "The renderer"), `$02D0-$02D7` `KROOTS` (4 GC root slots), `$0300` BASIC's error vector → `fp_rom_error`, `$033C-$03DA` the datasette buffer (below) |
 | `$0400-$07E7` | VIC-II text screen (screen codes) — the console that is currently shown |
 | `$0801-$080C` | BASIC stub: `10 SYS2233` |
 | `$0810-$081F` | Plugin ABI **data directory**: addresses of `NONE`, `TRUE`, `FALSE`, `INT_0`, `INT_1` |
@@ -206,7 +206,7 @@ Both software stacks grow down; a push pre-decrements. There is no fixed stack r
 
 ### Integers
 
-Fixed 32-bit, signed, wrapping mod 2³² — a decision recorded in `PLANS/fixed-32-integers.md`. Only division by zero traps; float → int conversion wraps too. An operation loads its operands into `B0..B3` and `B4..B7` (`int_load_a`, `int_load_b` — INT, or BOOL as 1/0, anything else `ERR_TYPE`), computes in place and boxes the result with `alloc_int_b0`, which takes a handle and nothing from the data heap. The binary operations (`int_add`, `int_sub`, `int_mul`, `int_div` / `int_divmod`, `int_mod`, the bitwise ones, the shifts) build **no frame**: `int_enter2` takes both operands off RS, and the operation runs in the caller's register file, all of which it may clobber — what the parser's LEDs want. A caller that keeps registers across the call (`RANGE`, `RND`, `int_pow`) uses the framed twins `int_add_f`, `int_sub_f`, `int_mul_f`, `int_mod_f`. `int_div` is `int_divmod` with the remainder ignored; `int_mod` wraps it. A decimal literal is accumulated by `int_parse_dec`, in one byte while the value is below 26.
+Fixed 32-bit, signed, wrapping mod 2³² — a decision recorded in `PLANS/fixed-32-integers.md`. Only division by zero traps; float → int conversion wraps too. An operation loads its operands into `B0..B3` and `B4..B7` (`int_load_a`, `int_load_b` — INT, or BOOL as 1/0, anything else `ERR_TYPE`), computes in place and boxes the result with `alloc_int_b0`, which takes a handle and nothing from the data heap. The binary operations (`int_add`, `int_sub`, `int_mul`, `int_div` / `int_divmod`, `int_mod`, the bitwise ones, the shifts) build **no frame**: `int_enter2` takes both operands off RS, and the operation runs in the caller's register file, all of which it may clobber — what the parser's LEDs want. A caller that keeps registers across the call (`RND`, `int_pow`) uses the framed twins `int_add_f`, `int_sub_f`, `int_mul_f`, `int_mod_f`. `int_div` is `int_divmod` with the remainder ignored; `int_mod` wraps it. A decimal literal is accumulated by `int_parse_dec`, in one byte while the value is below 26.
 
 ### Floats
 
@@ -243,7 +243,7 @@ A **dict** is the same array with a binary search on top (`dict_find`, in `val_c
 ### Equality, ordering, truth (`val.asm`)
 
 - **Numbers are one class.** INT, BOOL (1 / 0) and FLOAT compare by value with each other, in both routines: `1 == 1.0`, `TRUE == 1`, `2 < 2.5`, and therefore `1.0 IN [1]` and `D[1.0]` finding the key `1`. `type_class` maps a type tag to its comparison class (`is_num_type` asks only "a number?").
-- `val_eq` — same handle → equal; different classes → not equal; numbers through `val_cmp`; containers element-wise; everything else by length and bytes.
+- `val_eq` — a frameless front answers the two cheapest cases (the same handle; two INTs, compared from their handles — what `X IN list` and `==` on numbers mostly ask), the rest takes the V4' body: same handle → equal; different classes → not equal; numbers through `val_cmp`; containers element-wise; everything else by length and bytes.
 - `val_cmp` — `$FF` / `0` / `1`. Different classes order by class: numbers first, then the other types by tag. Two INTs — every `I < N` — are compared straight from their handles by a frameless front (about 200 cycles; it uses `RV` and `GC_DEST`, no W/B register); everything else takes the V4' body: two numbers without a FLOAT as 32-bit integers, with one through `float_cmp` (which converts an integer operand in FAC and allocates nothing), strings bytewise (`str_cmp`), containers element-wise with the shorter one first.
 - `str_cmp` — the leaf under both: two byte strings given as pointer + 16-bit length (W2 / B0:B1 and W3 / B2:B3), unsigned bytes, the shorter one first on a common prefix. No frame; about 75 cycles for a short name.
 - `val_truthy` — NONE false; INT by value; BOOL and FLOAT by their first payload byte; anything else by length.
@@ -277,7 +277,25 @@ my_routine:
 
 A builtin receives its arguments **on RS**, the first one deepest — `a, b` for `F(a, b)`, `obj, a, b` for `obj.M(a, b)` — and their count in `ARGC` (an operand cell of `_preamble_call`, written by `_call_dispatch` just before it jumps to the implementation). No tuple is built. `preamble_call(MIN, MAX)` frames them as the frame's RS arguments (so `postamble` drops them), checks the count (`ERR_ARITY`; a call takes 127 arguments at most) and leaves `W3` = `RSP + 2·count − $100` and `B7` = the count; `arg_get(i, dst)` reads argument `i` at `(W3), ARGV_Y0 − 2·i` (`ARGV_Y0` = `$FE`). `preamble_call_0_0`, `preamble_call_1_1_w0` (also returns A = the argument's type) and `preamble_call_2_2_w0_w1` cover the common shapes.
 
-`W3` points into RS, which never moves: it stays valid across allocations and collections, and the arguments are rooted where they lie until `postamble`. A body that reuses `W3` or `B7` reads what it needs first. Kernel code that calls an implementation directly pushes the arguments and sets `ARGC` itself (`_str_w0`, `_repr_w0`).
+`W3` points into RS, which never moves: it stays valid across allocations and collections, and the arguments are rooted where they lie until `postamble`. A body that reuses `W3` or `B7` reads what it needs first.
+
+**A small builtin builds no frame.** `_call_dispatch` is itself frameless and runs in expression context, where `W0..W3` / `B0..B7` are scratch — so a builtin that is a few instructions long (`LEN`, `ORD`, `CHR`, `TYPE`, `ID`, `BOOL`, `ABS`, `CMP`, `INT`, `FLOAT`, `STR`, `REPR`, `PEEK`, `POKE`, `KEY`, `GETC`, `GLOBALS`, `LOCALS`, `MEM`, `list.APPEND`, `list.POP`) opens with `args0` / `args1` / `args2` — `ERR_ARITY` unless `ARGC` matches, the arguments off RS into `W0` (and `W1`) — computes, leaves `RV` and returns with `rts`; most end in the allocation of their result (`alloc_int_a`, `alloc_int_ax`, `alloc_int_sa`, `alloc_int_b0`, `str_alloc_1_b0`). An argument taken off RS is no longer a root, so it is read before anything allocates; a builtin that needs it longer checks the arity with `argc_is` and leaves it on RS — for a routine that consumes it (`list_append`, `val_cmp`, `float_to_int`) or as the root while `val_str` allocates. A frame costs about 760 cycles: a third of what `LEN(S)` used to take.
+
+### The renderer and the output sink (`print.asm`)
+
+One routine writes the text of any value: `render` (W0 = the value) walks it and hands every byte to `out_char`, which jumps through a patched vector to the current sink.
+
+| Sink | Used by | What it does |
+|---|---|---|
+| `screen_put_char` | `print_value` (PRINT) | Straight to the console: nothing is allocated, however large the container |
+| `_out_count` | `STR`, `REPR`, `HEX`, the string builders — first run | Counts the bytes in `ALLOC_SIZE`, keeps the first `OUT_SMALL` (32) in `OUT_BUF` (`$02A8`) |
+| `_out_store` | — second run | Writes into the string `out_str` allocated at the exact size |
+
+`out_begin` … `out_str` bracket a *producer*: a text of up to 32 bytes — a number, a small list — is copied out of `OUT_BUF` after one run; for a longer one `out_str` returns C = 1 and the producer runs once more, into the string. So a string is built with one allocation and no intermediate strings (it was one `array_merge` per piece: `STR(RANGE(250))` took 19 M cycles and 11 collections, now 0.65 M and one allocation). Nothing between `out_begin` and the end may allocate, yield or print: the vector is global and the second run writes through a raw pointer. `render` allocates nothing — an INT's digits wait on the HW stack (`div10_b0` divides a byte at a time and skips leading zero bytes), a FLOAT's text is FOUT's at `$0100`, with `.0` added when it has neither a `.` nor an exponent (`3.0`, never `3`) — and fetches every item through its container's handle, so the collection `out_str` may run between the two runs does not disturb it.
+
+A container saves the enclosing one's place (4 bytes + the return address) on the HW stack. One that is met again inside itself (`FLAG_RENDERING`), or nested deeper than the stack has room for (`HW_STACK_MIN + 16`: about 25 levels), is written `[...]` / `(...)` / `<...>` — never an error.
+
+`val_str` / `val_repr` (the value on RS top, where it stays as the root) are `STR` and `REPR`; `+` with a string calls `val_str` directly. `str_build` (`str.asm`) packages the bracket for a builtin: the code after `jsr str_build`, up to its `rts`, is the producer, and the builtin leaves through `postamble` with the string — `UPPER`, `LOWER`, `REPLACE`, `JOIN`, `HEX`. A producer loads its pointers itself on every run, from the arguments on RS (`rs_peek_at`; `W3` is its own).
 
 ### Leaf helpers
 
@@ -299,6 +317,18 @@ The routines below exist so that a sequence is written once. Reach for them befo
 | `rs_peek2_w0_w1` (stacks) | The two operands of a binary routine: W0 = RS[1], W1 = RS top |
 | `rs_push_const_ax`, `_fs_push_ax` (stacks) | Push an immediate word |
 | `preamble_call_0_0`, `preamble_call_1_1_w0` (preamble) | Builtin openers |
+| `args0`, `args1`, `args2`, `argc_is`, `rv_w0` (builtins) | Openers of a frameless builtin: arity check, arguments off RS; RV = W0 |
+| `alloc_int_a`, `alloc_int_ax`, `alloc_int_sa` (alloc) | A new INT from A (0..255), A:X (0..65535), a signed byte in A |
+| `out_char`, `out_begin`, `out_str`, `out_screen`, `out_bytes`, `out_mem` (print) | The output sink: one byte; collect a string / finish it; to the screen; the bytes of a string / of a memory range |
+| `render`, `val_str`, `val_repr`, `print_value` (print) | The text of a value through `out_char`; as a string (RS top); on the screen |
+| `str_build` (str) | The rest of a builtin as the producer of a string |
+| `str_pair`, `str_scan`, `str_at`, `str_part` (str) | Haystack + needle loaded; the next match; a match at this place; a new string from offset + count |
+| `slice_fill` (array) | Fill a new object from a part of another's payload |
+| `div10_b0` (int_util) | B0..B3 /= 10, A = the remainder; byte-wise, leading zero bytes are free |
+| `assign_x`, `pair_put_rs` (assign, dict) | Store into a name already bound in the current scope without `dict_set`; the value on RS top into the pair `dict_find` found |
+| `_arg_cell` (builtins) | Arguments 0 and 1 as a screen cell, clipped |
+| `_disk_name`, `_disk_cmd`, `_disk_end` (builtins) | A checked file name; a DOS command with its status; close + status |
+| `kbd_getin` (keyboard) | One non-blocking KERNAL `GETIN` with the bank flip; leaf |
 | `int_enter2` (int_util) | Entry of a frameless binary integer operation: both operands off RS into B0..B3 / B4..B7 |
 | `alloc_int_b0`, `alloc_int_x` (alloc), `int_post_b0` (int_util) | Box B0..B3 (or the four ZP bytes at X) as an INT; the same, then the V4' return |
 | `int_add_f`, `int_sub_f`, `int_mul_f`, `int_mod_f` (int_util) | The binary operation in a frame of its own, for a caller that keeps registers |
@@ -318,8 +348,7 @@ The routines below exist so that a sequence is written once. Reach for them befo
 | `rv_none`, `rv_true`, `rv_false`, `rv_bool_a`, `_rv_set_ax` (parser) | Set `RV` to a static / to A:X and return |
 | `fs_check` (preamble) | `ERR_STACK` when FSP is below `fs_floor`, for FS taken without a preamble |
 | `_lbp_cur` (parser) | Binding power of the current token |
-| `_acc_cat`, `_acc_cat_ax` (builtins) | Append to the string accumulated on RS top |
-| `need_str_w0`, `need_str_w1` (builtins) | `ERR_TYPE` unless a string |
+| `need_str_w0`, `need_str_w1`, `need_str_a` (builtins) | `ERR_TYPE` unless a string (a handle; a type tag in A) |
 | `name_scan1`, `name_scan2` (builtins) | Find a name in one bucket of a static name table (payload of 1 / 2 bytes): the keywords, the builtins, the methods. No frame, no W/B register |
 | `builtin_lookup`, `method_lookup` (builtins) | A name's bytes + length → the impl address in W3: first-letter index + `name_scan2`; one bucket of whole names for a method table |
 | `str_cmp` (val) | Order two byte strings given as pointer + length; no frame |
@@ -426,7 +455,7 @@ A Pratt parser with no tree: `nud_*` (prefix) and `led_*` (infix) handlers take 
 - **`nud_name`** usually allocates nothing. It advances the lexer first, because what the name is depends on the next token, and `_want_lazy` decides. A name that is only read — the usual case — is looked up straight from the bytes of the source text (`scope_find`). `NAME = expr` and `NAME op= expr` are done right there as well, with no name object: the name's place waits on the HW stack as its distance from `LEX_END` (which neither a compaction nor a call in the RHS changes), the value is written into the pair of the current scope's dict (`dict_find`), and only a name that is not bound there yet gets its object and goes through `dict_set`. An item of a comma tuple, and a name that ends an expression whose caller did not set `LBP_FORCE` (an item of `(A, B)`), become a lazy `TYPE_NAME`, since either may turn out to be a target. Before `(` a builtin becomes the static marker `BUILTIN_FN` carrying the impl address for `led_lparen`, which dispatches it without a frame (`_call_dispatch`).
 - **`led_dot`, `led_lbrack`** ask `_want_lazy` too: `O.A` and `C[I]` that are only read give the value at once (`dict_attr` with the name's source bytes; `sub_read`) — no name string, no `TYPE_REF` / `TYPE_SUB`, no frame. Only a possible target is built as a lazy object.
 - **`skip_expr_a`** (A = rbp, frameless, `B5`/`B6` only) walks tokens without evaluating, for short-circuit `AND`/`OR` and the conditions of arms that can no longer run. **`skip_suite`** skips a suite: a block through the lexer's `lexer_skip_block`, an inline body token by token. Untaken `IF`/`ELIF`/`ELSE` arms and loop exits use it.
-- **Statements** — `parser_stmt` dispatches `IF`, `WHILE`, `FOR`, `BREAK`, `CONTINUE`, `PASS`, `RETURN`, `DEL`, `PRINT`, `CLS`, `IMPORT` (one compare: the statement keywords are the last tokens), else an expression statement. It is also the preemption point: it checks `TASK_SWITCH_PENDING` and the break request first. Every statement runs with no frame ("statement context": the callers of `parser_stmt` keep nothing in the register file across it) — `parser_suite` and the loops included; a loop keeps its state on RS (`FOR`: target and container) and the HW stack (the index). Only `IMPORT`'s loader (`import_rs`) is framed.
+- **Statements** — `parser_stmt` dispatches `IF`, `WHILE`, `FOR`, `BREAK`, `CONTINUE`, `PASS`, `RETURN`, `DEL`, `PRINT`, `CLS`, `IMPORT` (one compare: the statement keywords are the last tokens), else an expression statement. It is also the preemption point: it checks `TASK_SWITCH_PENDING` and the break request first. Every statement runs with no frame ("statement context": the callers of `parser_stmt` keep nothing in the register file across it) — `parser_suite` and the loops included; a loop keeps its state on RS (`FOR`: target and container) and the HW stack (the index). `FOR` binds its target through `assign_x`: from the second iteration on the name is bound, and its value goes straight into the pair `dict_find` returns — no `dict_set`, no frame. Only `IMPORT`'s loader (`import_rs`) is framed.
 - **Where a statement ends.** A simple statement must be followed by a line end, the end of the source, `;` or — after an inline `IF` body — `ELIF` / `ELSE`; anything else is `ERR_SYNTAX` (`stmt_end`). `A = 1 B = 2` used to run as two statements. `;` separates statements on a line, in a block and in an inline suite (`IF X: A = 1; B = 2` — the whole rest of the line is the body). `run_stmts` is the one statement loop: `parser_exec` and a function call both use it.
 - **Assignment** is an expression of the lowest precedence whose value is used only by another assignment: the right-hand side is parsed at `LBP_RHS`, and an assignment parsed at that power returns the stored value (`A = B = 1`, `X = L[0] = 5`); anywhere else it returns `NONE`, so a statement has no value for the shell to print. A condition and `RETURN`'s value are parsed at `LBP_ASSIGN`, which makes `IF A = 1:` and `RETURN A = 5` syntax errors.
 - **`DEL target`** parses its target like the left side of an assignment and removes exactly that: a name from the current scope (`ERR_NAME`), `O.A` / `D[K]` from the dict (`ERR_INDEX`), `L[I]` from the list — also through a path (`DEL O.L[-1]`).
@@ -569,9 +598,9 @@ A plugin is a `TYPE_CODE` object: machine code loaded from disk (`EDIT`, `SORT`,
 | `src/handle.asm` | Handle → payload helpers |
 | `src/alloc.asm` | Allocator, `heap_realloc`, reserved-list maintenance |
 | `src/gc.asm` | Mark, sweep, compact, `mem_copy_down` |
-| `src/int_util.asm`, `src/int_*.asm` | 32-bit integer helpers and one file per operation (`add`, `sub`, `mul`, `divmod`, `mod`, `pow`, `negate`, `bitwise`, `shift`, `cmp`, `sgn`), `int_parse`, `int_to_str` |
+| `src/int_util.asm`, `src/int_*.asm` | 32-bit integer helpers and one file per operation (`add`, `sub`, `mul`, `divmod`, `mod`, `pow`, `negate`, `bitwise`, `shift`, `cmp`, `sgn`), `int_parse` |
 | `src/float.asm`, `src/str_to_float.asm` | Floats over the BASIC ROM; text → float |
-| `src/str.asm` | String allocation and search |
+| `src/str.asm` | String allocation, the substring search (`str_scan`), `str_build` |
 | `src/array.asm`, `src/list.asm`, `src/tuple.asm`, `src/dict.asm` | The container substrate, two allocators, and the dict's search layer |
 | `src/val.asm` | `val_eq`, `val_cmp`, `val_truthy` |
 | `src/statics.asm` | Static handles: `INT_0`, `INT_1`, `TRUE`, `FALSE`, `NONE`, `MISSING`, `FLOAT_ZERO`, `FLOAT_ONE`, the strings the renderers and scopes need |
@@ -585,7 +614,7 @@ A plugin is a `TYPE_CODE` object: machine code loaded from disk (`EDIT`, `SORT`,
 | `src/task.asm` | Task tables, context copy, switch, spawn, exit, channels, GC roots of all tasks |
 | `src/console.asm`, `src/screen.asm` | Consoles; text output and scrolling |
 | `src/keyboard.asm` | `GETIN` behind the console ownership rule |
-| `src/print.asm`, `src/rnd.asm` | Printing; the 8-bit PRNG behind `RND` |
+| `src/print.asm`, `src/rnd.asm` | The renderer and the output sink (`render`, `out_char`, `val_str`, `print_value`); the 8-bit PRNG behind `RND` |
 | `src/disk.asm` | Drive access and object-graph serialization |
 | `plugins/*.asm`, `plugins/gfx/*.asm` | Disk-loaded plugins: `EDIT`, `SORT`, graphics primitives |
 | `examples/*.admiral` | Admiral programs put on the disk image — `sh` (the shell), `help`, `asm`, `hires`, `mc`, `text`, … |

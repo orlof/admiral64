@@ -45,17 +45,17 @@ def _stub_getin_after_n(h, n_zeros: int, then_value: int) -> None:
         h.mpu.memory[KERNAL_GETIN + i] = b
 
 
-# --- kbd_poll ----------------------------------------------------------------
+# --- kbd_getin---------------------------------------------------------------
 
-def test_kbd_poll_returns_zero_when_buffer_empty(h):
+def test_kbd_getin_returns_zero_when_buffer_empty(h):
     _stub_getin_always(h, 0x00)
-    h.call("kbd_poll")
+    h.call("kbd_getin")
     assert h.mpu.a == 0x00
 
 
-def test_kbd_poll_returns_petscii_value(h):
+def test_kbd_getin_returns_petscii_value(h):
     _stub_getin_always(h, 0x41)  # 'A'
-    h.call("kbd_poll")
+    h.call("kbd_getin")
     assert h.mpu.a == 0x41
 
 

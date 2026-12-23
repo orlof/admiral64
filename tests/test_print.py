@@ -135,13 +135,3 @@ def test_println_str_adds_newline(h):
     assert h.mpu.memory[_screen_offset(0, 1)] == 0x02  # 'B'
     assert h.mpu.memory[SCREEN_ROW_ZP] == 1
     assert h.mpu.memory[SCREEN_COL_ZP] == 0
-
-
-def test_println_int_adds_newline(h):
-    h.call("screen_init")
-    x = place_int(h, h.scratch, [0x05])
-    h.rs_push(x)
-    h.call("println_int")
-    assert h.mpu.memory[_screen_offset(0, 0)] == 0x35  # '5'
-    assert h.mpu.memory[SCREEN_ROW_ZP] == 1
-    assert h.mpu.memory[SCREEN_COL_ZP] == 0

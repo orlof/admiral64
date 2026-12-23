@@ -63,8 +63,8 @@
 //
 // W3 points into RS, which never moves: it stays valid across allocations and
 // collections (and every argument is rooted there until postamble). A body
-// that reuses W3 or B7 reads what it needs first. A kernel routine that calls
-// an impl directly pushes the arguments and sets ARGC itself (`_str_w0`).
+// that reuses W3 or B7 reads what it needs first. A builtin too small to be
+// worth a frame takes its arguments off RS itself (args1 & co, builtins.asm).
 // -----------------------------------------------------------------------------
 
 .macro preamble_call(min, max) {
@@ -466,45 +466,10 @@ postamble:
     rts
 
 // -----------------------------------------------------------------------------
-// postamble_set_rv_int_b0 — tail helper that allocates a 1-byte TYPE_INT
-// holding the value in B0, points RV at it, and runs postamble. Used by every
-// builtin whose return shape is "wrap a single byte as an INT" (builtin_len,
-// builtin_type, builtin_ord positive case, builtin_int from BOOL, etc.).
-//
-// Caller: stash the byte in B0, then `jmp postamble_set_rv_int_b0`.
-//
-// postamble_set_rv_uint8_b0 — same idea but B0 is unsigned 0..255: bytes
-// 128..255 land in a 2-byte INT with high byte 0 so the result stays
-// non-negative. Used by builtin_ord and builtin_peek.
+// postamble_set_rv_uint16 — tail helper: RV = a new INT from A:X (lo:hi,
+// 0..65535: a length, a count, an address), then postamble.
+// (A frameless builtin ends in alloc_int_a / _ax / _sa / _b0 itself.)
 // -----------------------------------------------------------------------------
-// Unsigned 0..255 → inline int (high 24 bits zero, always non-negative).
-postamble_set_rv_uint8_b0:
-    lda B0
-    sta W2
-    lda #0
-    sta W2+1
-    sta W3
-    sta W3+1
-    jsr alloc_inline_int
-    jmp postamble
-// Signed -128..127 → inline int (sign-extend B0 to 32 bits).
-postamble_set_rv_int_b0:
-    lda B0
-    sta W2
-    lda #0
-    sta W2+1
-    sta W3
-    sta W3+1
-    lda B0
-    bpl _psib_alloc
-    lda #$FF
-    sta W2+1
-    sta W3
-    sta W3+1
-_psib_alloc:
-    jsr alloc_inline_int
-    jmp postamble
-// W2:W3 (lo16:hi16) already holds the 32-bit value → inline int.
-postamble_set_rv_int32:
-    jsr alloc_inline_int
+postamble_set_rv_uint16:
+    jsr alloc_int_ax
     jmp postamble

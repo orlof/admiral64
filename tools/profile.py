@@ -46,6 +46,23 @@ PROGS = {
     "names": 'TOTAL=0\nCOUNT=0\nLIMIT=100\nTEXT="HELLO"\nADDER="RETURN LEFT+RIGHT"\nWHILE COUNT<LIMIT:\n'
              '    IF COUNT%3==0:\n        TOTAL=ADDER(LEFT=TOTAL,RIGHT=LEN(TEXT))\n'
              '    ELSE:\n        TOTAL=TOTAL+ORD(TEXT[0])-COUNT\n    COUNT=COUNT+1\nPRINT TOTAL\n',
+    # The builtins themselves: what the programs above hardly touch.
+    # RANGE and the FOR target's binding.
+    "range": 'X=0\nFOR I IN RANGE(200):\n    X=I\nFOR J IN RANGE(10,0,-2):\n    X=X+J\nPRINT X\n',
+    # STR / PRINT of containers.
+    "render": 'L=RANGE(40)\nD=<"A":1,"B":[1,2],"C":(3,"X")>\nI=0\nWHILE I<4:\n    S=STR(L)\n    T=STR(D)\n    I+=1\n'
+              'PRINT L\nPRINT D,LEN(S),LEN(T)\n',
+    # Membership: a list of numbers, a list of strings, a dict, a string.
+    "member": 'L=RANGE(40)\nW=["AB","CD","EF","GH"]\nD=<"A":1,"B":2>\nN=0\nI=0\nWHILE I<40:\n'
+              '    IF I IN L:\n        N+=1\n    IF "GH" IN W:\n        N+=1\n    IF "B" IN D:\n        N+=1\n'
+              '    IF "LL" IN "HELLO":\n        N+=1\n    I+=1\nPRINT N\n',
+    # Calls of the small builtins and the list methods.
+    "bcall": 'L=[]\nS="HELLO"\nN=0\nI=0\nWHILE I<60:\n    N=N+LEN(S)+ORD("A")+ABS(I)\n    C=CHR(65)\n'
+             '    POKE(1024,PEEK(1025))\n    L.APPEND(I)\n    I+=1\nWHILE LEN(L)>0:\n    N=N+L.POP()\nPRINT N,TYPE(C)\n',
+    # The string methods.
+    "strm": 'S="ALPHA,BETA,GAMMA,DELTA"\nN=0\nI=0\nWHILE I<20:\n    P=S.SPLIT(",")\n    N=N+LEN(P)+S.FIND("GAMMA")\n'
+            '    R=S.REPLACE(",","; ")\n    IF S.STARTSWITH("ALPHA") AND S.ENDSWITH("DELTA"):\n        N+=1\n'
+            '    N=N+LEN(R)+LEN("A B  C".SPLIT())\n    I+=1\nPRINT N\n',
 }
 
 # Routines whose inclusive cycles --routines reports (those that exist).

@@ -162,6 +162,28 @@ _al_ok:
 // from NEXT_HANDLE if the free list is empty. gc_sweep reclaims it like any
 // handle (H_NEXT/H_FLAGS only); gc_compact skips TYPE_INT (no payload to move).
 // -----------------------------------------------------------------------------
+// alloc_int_a / alloc_int_ax — RV = a new INT 0..255 from A / 0..65535 from
+// A:X (lo:hi): a length, a count, a byte read. clobbers: A, X, Y, W2, W3.
+// alloc_int_sa — the same from a signed byte in A (-128..127).
+alloc_int_sa:
+    ldx #0
+    cmp #$80
+    bcc alloc_int_ax
+    dex                           // $FF: the sign, all the way up
+    sta W2
+    stx W2+1
+    stx W3
+    stx W3+1
+    bne alloc_inline_int          // always
+alloc_int_a:
+    ldx #0
+alloc_int_ax:
+    sta W2
+    stx W2+1
+    lda #0
+    sta W3
+    sta W3+1
+    beq alloc_inline_int          // always
 alloc_int_b0:
     ldx #B0
     .byte $2C                     // BIT abs: skip the ldx

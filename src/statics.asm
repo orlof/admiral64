@@ -178,8 +178,7 @@ STR_NONE_OBJ:
     .byte $4E, $4F, $4E, $45  // "NONE"
 
 // TYPE_CODE renders as the fixed string "<code>" — same shape STR(true),
-// STR(none) etc. take. print_value falls through the "anything else" path
-// into builtin_str, which uses this static.
+// STR(none) etc. take (render, print.asm).
 STR_CODE:
     .word STR_CODE_OBJ
     .word 8                  // O_HEADER + 6
@@ -208,138 +207,10 @@ BUILTIN_FN:
     .byte TYPE_BUILTIN
     .byte 0
 
-// --- punctuation singletons used by builtin_str container rendering ---------
-STR_LBRACK:
-    .word STR_LBRACK_OBJ
-    .word 3
-    .word 0
-    .byte TYPE_STR
-    .byte 0
-STR_LBRACK_OBJ:
-    .word 1
-    .byte $5B                       // "["
-
-STR_RBRACK:
-    .word STR_RBRACK_OBJ
-    .word 3
-    .word 0
-    .byte TYPE_STR
-    .byte 0
-STR_RBRACK_OBJ:
-    .word 1
-    .byte $5D                       // "]"
-
-STR_LPAREN:
-    .word STR_LPAREN_OBJ
-    .word 3
-    .word 0
-    .byte TYPE_STR
-    .byte 0
-STR_LPAREN_OBJ:
-    .word 1
-    .byte $28                       // "("
-
-STR_RPAREN:
-    .word STR_RPAREN_OBJ
-    .word 3
-    .word 0
-    .byte TYPE_STR
-    .byte 0
-STR_RPAREN_OBJ:
-    .word 1
-    .byte $29                       // ")"
-
-// Dict open/close — angle brackets, NOT curly braces. The C64 character ROM
-// has no `{` `}` glyphs in either charset (PETSCII $7B/$7D map to graphic
-// blocks). Angle brackets exist in both charsets and don't collide with list
-// `[]` or tuple `()`. Both source syntax (`<a:1>`) and repr render with these.
-STR_LCURLY:
-    .word STR_LCURLY_OBJ
-    .word 3
-    .word 0
-    .byte TYPE_STR
-    .byte 0
-STR_LCURLY_OBJ:
-    .word 1
-    .byte $3C                       // "<"
-
-STR_RCURLY:
-    .word STR_RCURLY_OBJ
-    .word 3
-    .word 0
-    .byte TYPE_STR
-    .byte 0
-STR_RCURLY_OBJ:
-    .word 1
-    .byte $3E                       // ">"
-
-// Container element separators. We render without the trailing space — on a
-// 40-column screen, every spare column matters, and `[1,2,3]` is just as
-// readable as `[1, 2, 3]`. The label names are kept (rather than renaming to
-// STR_COMMA / STR_COLON) so callers in str.asm / dict.asm don't churn.
-STR_COMMA_SPACE:
-    .word STR_COMMA_SPACE_OBJ
-    .word 3
-    .word 0
-    .byte TYPE_STR
-    .byte 0
-STR_COMMA_SPACE_OBJ:
-    .word 1
-    .byte $2C                       // ","
-
-STR_COLON_SPACE:
-    .word STR_COLON_SPACE_OBJ
-    .word 3
-    .word 0
-    .byte TYPE_STR
-    .byte 0
-STR_COLON_SPACE_OBJ:
-    .word 1
-    .byte $3A                       // ":"
-
-// Cycle-detection sentinels emitted by the container str-renderers when they
-// detect they're already rendering this container higher up the stack
-// (e.g., `g = globals(); print g`). One per bracket family.
-STR_DICT_ELLIPSIS:
-    .word STR_DICT_ELLIPSIS_OBJ
-    .word 3
-    .word 0
-    .byte TYPE_STR
-    .byte 0
-STR_DICT_ELLIPSIS_OBJ:
-    .word 5
-    .byte $3C, $2E, $2E, $2E, $3E    // "<...>"
-
-STR_LIST_ELLIPSIS:
-    .word STR_LIST_ELLIPSIS_OBJ
-    .word 3
-    .word 0
-    .byte TYPE_STR
-    .byte 0
-STR_LIST_ELLIPSIS_OBJ:
-    .word 5
-    .byte $5B, $2E, $2E, $2E, $5D    // "[...]"
-
-STR_TUPLE_ELLIPSIS:
-    .word STR_TUPLE_ELLIPSIS_OBJ
-    .word 3
-    .word 0
-    .byte TYPE_STR
-    .byte 0
-STR_TUPLE_ELLIPSIS_OBJ:
-    .word 5
-    .byte $28, $2E, $2E, $2E, $29    // "(...)"
-
-// Single-quote singleton, used by builtin_repr to wrap TYPE_STR.
-STR_QUOTE:
-    .word STR_QUOTE_OBJ
-    .word 3
-    .word 0
-    .byte TYPE_STR
-    .byte 0
-STR_QUOTE_OBJ:
-    .word 1
-    .byte $27                       // "'"
+// (A container's brackets, separators and quotes are bytes of the renderer:
+// `[1,2]`, `(1,)`, `<'A':1>` — no space after a separator, on a 40-column
+// screen every column counts; angle brackets for a dict, the C64 character
+// ROM has no `{` `}`. See render, print.asm.)
 
 // The link key "^" (PETSCII up-arrow): a function call's scope maps it to
 // ROOT_SCOPE and scope_find walks it; an object maps it to its prototype

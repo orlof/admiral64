@@ -42,6 +42,8 @@
 //
 //   _array_alloc_init:   in: A = N (0..255), X = type tag. Leaves B0 = N.
 //   _array_alloc_init_w: in: B0:B1 = N (0..32767), X = type tag.
+//   _aai_ay:             in: A:Y = N (lo:hi), X = type tag. No B register
+//                        (builtin_range); ALLOC_SIZE is left = 2 * N.
 //   out: RV = new handle. Object's O_LEN = N. Payload zeroed.
 //   clobbers: A, X, Y, W2. (B1..B7 and W0, W1, W3 are untouched.)
 //
@@ -248,14 +250,17 @@ _asl_type_ok:
     rol B1
     jmp _asl_copy
 _asl_str:
-    lda B0
-    sta ALLOC_SIZE
-    lda B1
-    sta ALLOC_SIZE+1
-    jsr str_alloc                // RV = new string, O_LEN = count
+    jsr str_part                 // RV = the bytes B2:B3 .. of W0, B0:B1 of them
+    jmp postamble
 _asl_copy:
+    jsr slice_fill
+    jmp postamble
+
+// slice_fill — fill the new object RV from a part of W0's payload.
+//   in:  W0 = the source, B2:B3 = the byte offset, B0:B1 = the byte count
+//   clobbers: A, X, Y, W2, W3, GC_DEST.
+slice_fill:
     // (W2) = source + start → (GC_DEST) = new payload, W3 = byte count.
-    rs_peek_at(W0, 2)
     jsr deref_W0_to_W2
     clc
     lda W2
@@ -277,8 +282,7 @@ _asl_copy:
     sta W3
     lda B1
     sta W3+1
-    jsr mem_copy_down
-    jmp postamble
+    jmp mem_copy_down
 
 // _asl_bound — W1 = a slice bound (handle), B0:B1 = container length.
 //   out: B5:B6 = the bound as an element position 0..len.
@@ -803,8 +807,7 @@ _ag_done:
 //   - Both operands MUST have the same H_TYPE; mismatched types panic
 //     ERR_TYPE. (Admiral matches Python here — no implicit list↔tuple
 //     promotion across `+`.)
-//   - For LIST/TUPLE the new element count must fit in 7 bits (≤127),
-//     else ERR_OOM. Strings can be up to 255 bytes total.
+//   - Lengths are 16-bit; a result that does not fit the heap is ERR_OOM.
 // V4'.
 // -----------------------------------------------------------------------------
 array_merge:

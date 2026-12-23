@@ -685,14 +685,15 @@ def test_cmp_close_values(hfp):
     assert hfp.mpu.a == 0xFF
 
 
-# --- float_to_str ------------------------------------------------------------
+# --- a float's text (val_repr) ------------------------------------------------------------
 
 
 def run_to_str(hfp, value: float) -> str:
     rsp_initial = hfp.rsp
     f = place_python_float(hfp, hfp.scratch, value)
     hfp.rs_push(f)
-    hfp.call("float_to_str")
+    hfp.call("val_repr")
+    assert hfp.rs_pop() == f            # the value stays on RS: the caller drops it
     assert hfp.rsp == rsp_initial
     from conftest import TYPE_STR
     handle = hfp.read_word(RV)
@@ -702,15 +703,15 @@ def run_to_str(hfp, value: float) -> str:
 
 
 def test_str_zero(hfp):
-    assert run_to_str(hfp, 0.0) == "0"
+    assert run_to_str(hfp, 0.0) == "0.0"
 
 
 def test_str_one(hfp):
-    assert run_to_str(hfp, 1.0) == "1"
+    assert run_to_str(hfp, 1.0) == "1.0"
 
 
 def test_str_neg_one(hfp):
-    assert run_to_str(hfp, -1.0) == "-1"
+    assert run_to_str(hfp, -1.0) == "-1.0"
 
 
 def test_str_three_point_one_four(hfp):
@@ -733,8 +734,9 @@ def test_str_negative_half(hfp):
 
 def test_str_million(hfp):
     s = run_to_str(hfp, 1e6)
-    # Could be "1000000" or "1E+06" depending on BASIC's threshold.
-    assert s in ("1000000", "1E+06", " 1E+06")
+    # FOUT writes nine digits before it turns to an exponent; a whole number
+    # gets ".0" from the renderer.
+    assert s == "1000000.0"
 
 
 # --- val_eq dispatch on TYPE_FLOAT -------------------------------------------
