@@ -12,6 +12,10 @@
 //
 // Register use: B0..B3 = accumulator, B4 = index, B5 = length, W2:W3 = mul
 // temp.
+//
+// No frame: the three run in the register file of their caller (nud_int in
+// expression context, INT("...")) and clobber B0..B5, W2 and W3. W0, W1, B6
+// and B7 are left alone.
 // -----------------------------------------------------------------------------
 
 #importonce
@@ -21,7 +25,6 @@
 #import "int_util.asm"
 
 int_parse_dec:
-    preamble_args(0, 0)
     sta B5                       // length
     lda #0
     sta B0
@@ -33,23 +36,39 @@ _ipd_loop:
     lda B4
     cmp B5
     beq _ip_done
+    // acc *= 10. While acc is below 26 — the first digits of every literal,
+    // all of most — that is one byte's work: (acc*4 + acc)*2 <= 250.
+    lda B1
+    ora B2
+    ora B3
+    bne _ipd_full
+    lda B0
+    cmp #26
+    bcs _ipd_full
+    asl
+    asl
+    adc B0                       // C = 0: acc*4 < 104
+    asl
+    sta B0
+    bcc _ipd_digit               // always
+_ipd_full:
     jsr _acc_mul10
+_ipd_digit:
     ldy B4
     lda (W0),y
     sec
     sbc #'0'
     jsr _acc_add_a
     inc B4
-    jmp _ipd_loop
+    bne _ipd_loop                // always: a literal is shorter than 256
 
 _ip_done:
-    jmp int_post_b0              // RV = the INT in B0..B3; return
+    jmp alloc_int_b0             // RV = the INT in B0..B3
 
 // -----------------------------------------------------------------------------
 // int_parse_hex — "0xNN" / "0XNN". Body chars 0-9, a-f, A-F.
 // -----------------------------------------------------------------------------
 int_parse_hex:
-    preamble_args(0, 0)
     sta B5
     lda #0
     sta B0
@@ -96,7 +115,6 @@ _iph_have:
 // int_parse_bin — "0bNN" / "0BNN". Body chars '0' or '1'.
 // -----------------------------------------------------------------------------
 int_parse_bin:
-    preamble_args(0, 0)
     sta B5
     lda #0
     sta B0

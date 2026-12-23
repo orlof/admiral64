@@ -1,4 +1,5 @@
-"""Tests for int_cmp — three-way signed comparison."""
+"""Tests for the integer comparison — three-way, signed. It is val_cmp's
+frameless front for two INTs (there is no separate int_cmp routine)."""
 
 from __future__ import annotations
 
@@ -11,8 +12,8 @@ def run_cmp(h, a_bytes: list[int], b_bytes: list[int]) -> int:
     b = place_int(h, h.scratch + 0x500, b_bytes)
     h.rs_push(a)
     h.rs_push(b)
-    h.call("int_cmp")
-    assert h.rsp == rsp_initial, "int_cmp violated stack discipline"
+    h.call("val_cmp")
+    assert h.rsp == rsp_initial, "val_cmp violated stack discipline"
     result = h.mpu.a
     return result - 256 if result >= 128 else result
 

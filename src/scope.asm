@@ -5,12 +5,12 @@
 // dict's keys are TYPE_STR (variable names); values are arbitrary handles.
 // parser_eval allocates the root scope at start of evaluation, pushes it on
 // RS for GC rooting, and caches the handle in CURRENT_SCOPE for fast access
-// from scope_get / scope_set. Function calls swap CURRENT_SCOPE for a fresh
+// from scope_find / scope_set. Function calls swap CURRENT_SCOPE for a fresh
 // dict and restore on return; ROOT_SCOPE keeps a reference to the REPL
 // dict so error_handler can reset CURRENT_SCOPE on panic.
 //
 // A function call's scope links to ROOT_SCOPE under the key "^" (STR_PARENT),
-// which scope_get walks. ("_" is the REPL's last result and the object
+// which scope_find walks. ("_" is the REPL's last result and the object
 // prototype link; it is not a scope link.)
 // -----------------------------------------------------------------------------
 
@@ -78,7 +78,8 @@ scope_push_child:
     lda CURRENT_SCOPE+1
     sta W0+1
     rs_push(W0)                      // RS: [..., old_scope]
-    jsr dict_alloc                   // RV = empty dict
+    lda #SCOPE_CAP0                  // "^", the arguments, a few locals
+    jsr dict_alloc_a                 // RV = empty dict
     jsr rs_push_rv                   // RS: [..., old, new]
     jsr rs_dup
     rs_push_const(STR_PARENT)
@@ -86,108 +87,78 @@ scope_push_child:
     jmp dict_set                     // consumes 3 → RS: [..., old, new]
 
 // -----------------------------------------------------------------------------
-// scope_get — look up a name, walking the scope's parent chain.
-//   in:   1 handle on RS = name (TYPE_STR).
-//   out:  RV = value handle.
+// scope_get / scope_find — the value bound to a name.
+//   scope_get:  in: RS top = the name (TYPE_STR / TYPE_NAME), consumed.
+//   scope_find: in: W2 = the name's bytes, B0:B1 = their length — the name
+//               need not be an object: nud_name passes the source text.
+//   out: RV = value handle. ERR_NAME if the name is bound nowhere.
+//   clobbers: A, X, Y, W0..W3, B0..B6, RV2. B7 is not touched.
 //
-// Algorithm:
-//   1. Start at CURRENT_SCOPE (the current scope; "global" is a misnomer
-//      since it's actually the innermost scope in our flat naming).
-//   2. dict_get(scope, name); if found (RV != NONE), return.
-//   3. Otherwise dict_get(scope, "^") for parent link (STR_PARENT).
-//   4. At the end of the chain, once: the system dict SYS (KROOT_SYS).
-//      - If that returns NONE → name not anywhere in the chain → panic.
-//      - Else → parent becomes the new current scope; loop.
+// The search order:
+//   1. CURRENT_SCOPE, then each parent — the value of the key "^" (a call's
+//      scope links to the task's root scope there) — while that is a dict.
+//   2. At the end of that chain the system dict SYS (KROOT_SYS) and its
+//      parents, once.
+// A name bound to NONE is a hit like any other.
 //
-// **Caveat**: NONE-as-stored-value is indistinguishable from "key absent" in
-// our dict layer. Storing None into a variable will then read as "missing"
-// and trigger walk + panic. Documented limitation; a future `dict_lookup`
-// that returns a found-flag separately would fix it.
-// V4' wrapper.
+// No frame: both run in the register file of the calling V4' body — or of
+// `expression`, for nud_name — through dict_chain / dict_find, which compare
+// the name's bytes with the stored keys. Nothing allocates. A read of a root-scope
+// variable is about 1 000-1 500 cycles; with the frames of scope_get,
+// dict_get, the search and one val_cmp per probe it was 5 000-10 000.
 // -----------------------------------------------------------------------------
 scope_get:
-    preamble_args(1, 0)
-
-    rs_pop(W0)                       // W0 = name (caller's arg, consumed)
+    rs_pop(W0)
+    jsr deref_W0_len_b0              // W2 = the name's bytes, B0:B1 = length
+scope_find:
     lda #0
-    sta B0                           // B0 = SYS searched yet?
+    sta B6                           // dict_find: a string key, by its bytes
+    lda #$5E                         // "^": a scope's parent link
+    sta dict_link
     lda CURRENT_SCOPE
-    sta W1
-    lda CURRENT_SCOPE+1
-    sta W1+1                          // W1 = current scope walker
-
-_sg_loop:
-    rs_push(W1)
-    rs_push(W0)
-    jsr dict_get                     // RV = value or MISSING; consumes 2
-
-    lda RV
-    cmp #<MISSING
-    bne _sg_done                     // hit (a NONE value included)
-    lda RV+1
-    cmp #>MISSING
-    bne _sg_done
-
-    // Miss — try parent via the "^" key (STR_PARENT).
-    rs_push(W1)
-    rs_push_const(STR_PARENT)
-    jsr dict_get                     // RV = parent dict or MISSING
-
-    lda RV
-    cmp #<MISSING
-    bne _sg_have_parent
-    lda RV+1
-    cmp #>MISSING
-    bne _sg_have_parent
-
-    // End of the chain → the implicit last scope SYS, searched once (a flag,
-    // not an address check: a "^" stored into SYS must not loop us back).
-_sg_sys:
-    lda B0
-    bne _sg_miss
-    inc B0
-    lda KROOTS+2*KROOT_SYS+1
-    beq _sg_miss                     // no SYS (never a handle in page 0)
-    sta W1+1
+    ldx CURRENT_SCOPE+1
+    jsr dict_chain
+    bne _sf_hit
     lda KROOTS+2*KROOT_SYS
-    sta W1
-    jmp _sg_loop
-_sg_miss:
+    ldx KROOTS+2*KROOT_SYS+1
+    beq _sf_miss                     // no SYS yet
+    jsr dict_chain
+    beq _sf_miss
+_sf_hit:
+    jmp dict_pair_val                // RV = the value
+_sf_miss:
     jmp panic_name
-
-_sg_have_parent:
-    lda RV
-    sta W1
-    lda RV+1
-    sta W1+1
-    // Defensive: no identifier can bind "^", but a subscript can
-    // (`LOCALS()["^"] = 5`). Following a non-dict would make dict_get
-    // dereference it as a dict and crash: treat it as "no parent".
-    ldy #H_TYPE
-    lda (W1),y
-    cmp #TYPE_DICT
-    beq _sg_loop
-    jmp _sg_sys
-
-_sg_done:
-    jmp postamble
 
 // -----------------------------------------------------------------------------
 // scope_set — bind a name to a value in the current scope.
-//   in:   2 handles on RS — name (deeper), value (top).
-//   out:  RV unchanged. dict_set has the side effect; both args consumed.
-// V4' wrapper.
+//   in:   2 handles on RS — name (deeper), value (top). Both consumed.
+//   clobbers: A, X, Y. No frame and no W/B register: RS is turned from
+//   [name, value] into [CURRENT_SCOPE, name, value] in place, and dict_set —
+//   the one frame of an assignment to a name — does the rest.
 // -----------------------------------------------------------------------------
 scope_set:
-    preamble_args(2, 0)
-
-    // RS at entry: [name, value]. dict_set wants [dict, key, value]. So we
-    // need to insert global_dict UNDER name. Pop both, push dict, push back.
-    rs_pop(W1)                       // W1 = value; RS: [name]
-    rs_pop(W0)                       // W0 = name;  RS: []
-    rs_push(CURRENT_SCOPE)            // RS: [global_dict]
-    rs_push(W0)                      // RS: [global_dict, name]
-    rs_push(W1)                      // RS: [global_dict, name, value]
-    jsr dict_set                     // consumes 3 args
-
-    jmp postamble
+    sec
+    lda RSP
+    sbc #2
+    sta RSP
+    bcs !+
+    dec RSP+1
+!:
+    ldy #2
+!:
+    lda (RSP),y                      // value and name move down one slot
+    dey
+    dey
+    sta (RSP),y
+    iny
+    iny
+    iny
+    cpy #6
+    bne !-
+    dey
+    lda CURRENT_SCOPE+1
+    sta (RSP),y                      // slot 2 = the scope
+    dey
+    lda CURRENT_SCOPE
+    sta (RSP),y
+    jmp dict_set                     // consumes 3

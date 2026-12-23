@@ -801,7 +801,6 @@ _nmi_exit:
 #import "int_divmod.asm"
 #import "int_mod.asm"
 #import "int_sgn.asm"
-#import "int_cmp.asm"
 #import "float.asm"
 #import "str_to_float.asm"
 #import "val.asm"

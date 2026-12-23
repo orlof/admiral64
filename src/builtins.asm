@@ -217,7 +217,7 @@ _br_loop:
     lda B5
     sta W0+1
     rs_push(W0)
-    jsr int_add                  // consumes 2; RV = new int
+    jsr int_add_f                // consumes 2; RV = new int (B0..B6 live)
     lda RV
     sta B0
     lda RV+1
@@ -363,13 +363,14 @@ _bint_from_str:
     beq _bint_value_error            // empty string
 
     lda #0
-    sta B2                           // B2 = sign flag
+    sta B6                           // B6 = sign flag (int_parse_dec works
+                                     // in B0..B5 / W2 / W3)
 
     ldy #0
     lda (W2),y
     cmp #'-'
     bne _bint_str_no_sign
-    inc B2
+    inc B6
     inc W2
     bne !+
     inc W2+1
@@ -396,7 +397,7 @@ _bint_str_no_sign:
     lda B1
     jsr int_parse_dec                // RV = positive int
 
-    lda B2
+    lda B6
     beq _bint_str_done
     rs_push(RV)
     jsr int_negate                   // RV = negated
@@ -1039,13 +1040,13 @@ _brnd_common:
 
     // -------- INT: start + rand31 % (end - start) --------
     jsr _brnd_push_end_start          // RS: [args, start, end, end, start]
-    jsr int_sub                       // RV = diff
+    jsr int_sub_f                     // RV = diff (framed: W3 = the args)
     rs_push(RV)                       // RS: [args, start, end, diff]
     jsr _brnd_alloc_rand              // RV = rand31
     jsr _brnd_push_rv_diff            // RS: [.., diff, rand, diff]
-    jsr int_mod                       // RV = rand % diff; RS: [.., diff]
+    jsr int_mod_f                     // RV = rand % diff; RS: [.., diff]
     jsr _brnd_push_start_rv           // RS: [.., diff, start, mod]
-    jsr int_add
+    jsr int_add_f
     jmp postamble
 
 _brnd_float:
@@ -1228,9 +1229,11 @@ builtin_cmp:
     jmp postamble_set_rv_int_b0        // signed byte → inline int (-1/0/1)
 
 // =============================================================================
-// builtin_hex(x) — render INT/BOOL as a hex string. Format: "0xDD…" for
-// non-negative values, "-0xDD…" for negatives. Two hex chars per significant
-// magnitude byte (leading all-zero bytes trimmed; minimum one byte → "0x00").
+// builtin_hex(x) — render INT/BOOL as a hex string. Format: "0XDD…" for
+// non-negative values, "-0XDD…" for negatives. Two hex chars per significant
+// magnitude byte (leading all-zero bytes trimmed; minimum one byte → "0X00").
+// Upper case throughout: a lower-case letter is a graphics character on the
+// C64 screen, and the lexer reads `0XBEEF` back as it does `0xbeef`.
 //
 // Shares int_to_str's machinery: digits go LSB-first onto the FS byte-stack
 // (count B4, sign B5) and int_to_str_finish prepends '-', allocates the
@@ -1284,8 +1287,8 @@ _bhex_byte:
     ora B1
     ora B2
     bne _bhex_byte
-    lda #$78                             // 'x'
-    jsr _bhex_push
+    lda #$58                             // 'X': upper case, as every
+    jsr _bhex_push                       // letter the C64 screen shows
     lda #$30                             // '0'
     jsr _bhex_push
     jmp int_to_str_finish
@@ -1293,7 +1296,7 @@ _bhex_byte:
 _bhex_digit:
     cmp #10
     bcc _bhex_num
-    adc #($61 - 10 - 1)                  // C=1: 10..15 → 'a'..'f'
+    adc #($41 - 10 - 1)                  // C=1: 10..15 → 'A'..'F'
     bne _bhex_push                       // always
 _bhex_num:
     adc #$30                             // C=0: 0..9 → '0'..'9'
@@ -3192,32 +3195,33 @@ builtin_dict_create:
     jmp postamble_peek_rv             // RV = new (slot 0)
 
 // =============================================================================
-// try_builtin_lookup — name → impl-address lookup for free-function builtins
-// over the flat `builtin_names` table (tools/build_tst.py): entries sorted by
-// name length, each `.byte len, chars, <impl, >impl`, terminated by len 0.
-// Equal-length entries are compared byte by byte; the first longer entry
-// ends the scan (miss), so the empty name misses at the first entry.
+// Static name lookup: the keywords, the builtin functions and the methods.
+// One table format (tools/build_tst.py → tst_builtins.asm), one scan.
 //
-// Functions are not first-class values in admiral, so we don't materialize a
-// handle on hit — the impl address is delivered straight to the caller in W3
-// for direct dispatch through `_call_dispatch`.
+// A table is bucketed by first letter. A bucket is a run of records
+//     .byte len, chars 1 .. len-1, payload
+// ended by a 0: the first letter chose the bucket, so the length byte stands
+// in its place, record[y] lines up with name[y] and the payload starts at
+// record[len]. Skipping a record is one add.
 //
-//   in:  RS top = name handle (TYPE_STR). NOT consumed unless we hit.
+// Functions are not first-class values in admiral, so a hit materializes no
+// handle: the impl address goes straight to the caller in W3 for
+// `_call_dispatch`.
+// =============================================================================
+
+// -----------------------------------------------------------------------------
+// try_builtin_lookup — a lazy name on RS as a builtin (`(LEN)(X)`).
+//   in:  RS top = name handle (TYPE_STR / TYPE_NAME). NOT consumed unless hit.
 //   out: A = 1 on hit  → name popped from RS, W3 = impl_addr.
 //        A = 0 on miss → RS unchanged, W3 unspecified.
-//   clobbers: A, X, Y, W0, W2.
-//
-// Leaf routine (no preamble): only ZP scratch is touched. W0 is reused as
-// the table cursor once the name is dereferenced (X keeps the length).
-// =============================================================================
+//   clobbers: A, X, Y, W0, W2. Leaf.
+// -----------------------------------------------------------------------------
 try_builtin_lookup:
-    jsr rs0_deref_w2  // W2 = name payload, A = name length
-    tax                          // X = name length
-    lda #<builtin_names
-    sta W0
-    lda #>builtin_names
-    sta W0+1
-    jsr name_lookup
+    jsr rs0_deref_w2             // W2 = name payload, A:X = its length
+    cpx #0
+    bne _bl_miss                 // 256 chars or more
+    tax
+    jsr builtin_lookup
     beq !+
     rs_pop(W0)                   // caller's contract: pop name on hit
     lda #1
@@ -3225,59 +3229,103 @@ try_builtin_lookup:
     rts
 
 // -----------------------------------------------------------------------------
-// name_lookup — find a name in a flat name table (tools/build_tst.py: entries
-// sorted by length, each `len, chars, <impl, >impl`; 0 ends the table). The
-// builtin functions and each type's methods use the same format.
-//   in:  W0 = table, W2 = the name's bytes, X = its length
+// builtin_lookup — a name as a builtin function.
+//   in:  W2 = the name's bytes (the source text will do), X = its length
 //   out: A = 1 (Z clear), W3 = impl address; or A = 0 (Z set) on a miss.
-//   clobbers: A, Y, W0, W3. X kept.
+//   clobbers: A, Y, NAME_TAB. X, W2 and the rest of the W/B file are kept.
+//
+// method_lookup — the same over one bucket of whole names (str_methods,
+// list_methods, dict_methods: too small for an index). Such a record holds
+// len + 1 and every char, so the scan is handed the name one byte early and
+// one byte longer: its first char is then compared like any other.
+//   in:  NAME_TAB = the table, W2 = the name's bytes - 1, X = its length + 1
+//   out, clobbers: as builtin_lookup.
 // -----------------------------------------------------------------------------
-name_lookup:
-_tbl_entry:
+builtin_lookup:
     ldy #0
-    lda (W0),y                   // entry length (0 = end of table)
-    beq _tbl_miss
-    stx W3                       // scratch: name length for the compare
-    cmp W3
-    beq _tbl_cmp
-    bcs _tbl_miss                // sorted: entry longer than the name → miss
-_tbl_skip:
-    // A = entry length; advance W0 by len + 3 (len byte + 2 impl bytes).
-    clc
-    adc #3
-    adc W0
-    sta W0
-    bcc _tbl_entry
-    inc W0+1
-    bne _tbl_entry               // always (table is below $FFFF)
-_tbl_cmp:
-    // Y = len..1 over the entry chars, Y-1 over the name.
+    lda (W2),y
+    sec
+    sbc #$41                     // 'A' -> 0
+    cmp #builtin_idx_hi - builtin_idx_lo
+    bcs _bl_miss                 // no letter, or one past the last bucket
     tay
-!:
-    lda (W0),y
-    dey
-    cmp (W2),y
-    bne _tbl_next
-    cpy #0
-    bne !-
-    // Hit: impl word follows the chars at offsets len+1, len+2.
-    txa
-    tay
-    iny
-    lda (W0),y
-    pha
-    iny
-    lda (W0),y
+    lda builtin_idx_lo,y
+    sta NAME_TAB
+    lda builtin_idx_hi,y
+    beq _bl_rts                  // no builtin starts with this letter
+    sta NAME_TAB+1
+method_lookup:
+    ldy #W2
+    jsr name_scan2               // A = >impl (never 0), Y = its place
+    beq _bl_rts
     sta W3+1
-    pla
+    iny
+    lda (NAME_TAB),y
     sta W3
     lda #1
+_bl_rts:
     rts
-_tbl_next:
-    txa                          // entry length == name length
-    jmp _tbl_skip
-_tbl_miss:
+_bl_miss:
     lda #0
+    rts
+
+// -----------------------------------------------------------------------------
+// name_scan1 / name_scan2 — find a name among the records of one bucket; the
+// payload of a record is 1 / 2 bytes.
+//   in:  NAME_TAB = the first record
+//        X = the name's length (1..255)
+//        Y = the zero-page address of the pointer to the name's bytes
+//   out: hit:  A = the first payload byte, Z clear — it must not be 0 (a token
+//              kind; the high byte of an address). Y = its index, NAME_TAB =
+//              the record: a second payload byte is at (NAME_TAB),y+1.
+//        miss: A = 0, Z set.
+//   clobbers: A, Y, NAME_TAB. X is kept.
+//
+// Leaf, and no register of the W/B file: the three inputs are patched into
+// the operands below (there is no yield point in here, so tasks cannot
+// collide). The name's byte 0 is never read — it chose the bucket.
+// The chars are compared from the last one down: names of one bucket and one
+// length tend to share their beginning.
+// -----------------------------------------------------------------------------
+name_scan1:
+    lda #1
+    .byte $2C                    // skip the lda
+name_scan2:
+    lda #2
+    sta _ns_pay + 1
+    stx _ns_len + 1
+    sty _ns_cmp + 1
+_ns_rec:
+    ldy #0
+    lda (NAME_TAB),y             // the record's length; 0 ends the bucket
+    beq _ns_rts
+_ns_len:
+    cmp #$00                     // (patched) the name's length
+    bne _ns_skip
+    tay
+_ns_char:
+    dey
+    beq _ns_hit                  // chars len-1 .. 1 are equal
+    lda (NAME_TAB),y
+_ns_cmp:
+    cmp ($00),y                  // (patched) the name
+    beq _ns_char
+    ldy #0
+    lda (NAME_TAB),y
+_ns_skip:
+    // A = the record's length: NAME_TAB += length + payload size.
+    clc
+_ns_pay:
+    adc #$00                     // (patched) 1 or 2; leaves C clear
+    adc NAME_TAB
+    sta NAME_TAB
+    bcc _ns_rec
+    inc NAME_TAB+1
+    bne _ns_rec                  // always
+_ns_hit:
+    ldy _ns_len + 1              // the payload follows the chars
+    lda (NAME_TAB),y
+_ns_rts:
     rts
 
 #import "tst_builtins.asm"

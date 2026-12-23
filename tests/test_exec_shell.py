@@ -200,9 +200,21 @@ def test_shell_history_survives_a_panic_restart(hd, shell_record):
     # HIST is a global: the restarted shell appends to the same list, so the
     # third line sees all three. (The GETIN stub wraps its queue, so the
     # count keeps growing; a shell that rebuilt HIST on restart would see 1.)
-    _run_shell(hd, shell_record, b"V = 8\rFOO\rIF LEN(HIST) > 2: PRINT 9\r",
-               steps=60_000_000)
-    flat = bytes(h for r in range(25) for h in _screen_text(hd, r))
+    # The queue wraps for ever and HIST grows with it, so the run stops as
+    # soon as the 9 is on the screen: left running, the history fills the
+    # heap (after ~340 rounds) and every line ends in ERR_OOM.
+    hd.kernal_mock.files[b"SH"] = shell_record
+    _stub_getin_queue(hd, b"V = 8\rFOO\rIF LEN(HIST) > 2: PRINT 9\r")
+    hd.mpu.pc = hd.sym["shell_main"]
+    flat = b""
+    for _ in range(60):
+        for _ in range(1_000_000):
+            if hd.kernal_mock.step_hook():
+                continue
+            hd.mpu.step()
+        flat = bytes(h for r in range(25) for h in _screen_text(hd, r))
+        if 0x39 in flat:
+            break
     assert 0x3F in flat                       # '?' of ?ERR
     assert 0x39 in flat                       # '9'
 

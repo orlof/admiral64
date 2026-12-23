@@ -18,7 +18,7 @@
 // int_lshift — a << n.
 // =============================================================================
 int_lshift:
-    jsr int_enter2               // V4\' frame; a → B0..B3, b → B4..B7
+    jsr int_enter2               // a → B0..B3, b → B4..B7; both off RS
 
     lda B5
     ora B6
@@ -34,20 +34,20 @@ _ls_loop:
     dex
     bne _ls_loop
 _ls_done:
-    jmp int_post_b0              // RV = the INT in B0..B3; return
+    jmp alloc_int_b0             // RV = the INT in B0..B3
 _ls_zero:
     lda #0
     sta B0
     sta B1
     sta B2
     sta B3
-    jmp int_post_b0              // RV = the INT in B0..B3; return
+    jmp alloc_int_b0             // RV = the INT in B0..B3
 
 // =============================================================================
 // int_rshift — a >> n (arithmetic right shift, sign-preserving).
 // =============================================================================
 int_rshift:
-    jsr int_enter2               // V4\' frame; a → B0..B3, b → B4..B7
+    jsr int_enter2               // a → B0..B3, b → B4..B7; both off RS
 
     lda B5
     ora B6
@@ -68,7 +68,7 @@ _rs_loop:
     dex
     bne _rs_loop
 _rs_done:
-    jmp int_post_b0              // RV = the INT in B0..B3; return
+    jmp alloc_int_b0             // RV = the INT in B0..B3
 _rs_full:
     // Saturate: 0 if a >= 0, else -1 (all $FF).
     lda B3
@@ -82,4 +82,4 @@ _rs_fill:
     sta B1
     sta B2
     sta B3
-    jmp int_post_b0              // RV = the INT in B0..B3; return
+    jmp alloc_int_b0             // RV = the INT in B0..B3

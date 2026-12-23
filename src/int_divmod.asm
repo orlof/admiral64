@@ -29,7 +29,7 @@
 // the same routine under a second name.
 int_div:
 int_divmod:
-    jsr int_enter2               // V4\' frame; a → B0..B3, b → B4..B7
+    jsr int_enter2               // a → B0..B3, b → B4..B7; both off RS
 
     // Divisor zero?
     lda B4
@@ -117,22 +117,15 @@ _dm_r_pos:
 
     // Alloc the quotient, root it, then alloc the remainder. The remainder
     // in W0:W1 survives the first allocation: it is a raw value (nothing for
-    // GC to move) and alloc_inline_int's postamble restores the W file.
+    // GC to move) and the allocators leave the W file alone.
     jsr alloc_int_b0             // RV = quotient (from B0..B3)
     rs_push(RV)                  // root quotient across the remainder alloc
-    lda W0
-    sta W2
-    lda W0+1
-    sta W2+1
-    lda W1
-    sta W3
-    lda W1+1
-    sta W3+1
-    jsr alloc_inline_int         // RV = remainder (from W2:W3)
+    ldx #W0
+    jsr alloc_int_x              // RV = remainder (from W0:W1)
 
     // Harvest: RV2 = remainder, RV = quotient (popped from RS).
     lda RV
     sta RV2
     lda RV+1
     sta RV2+1
-    jmp postamble_pop_rv
+    jmp rs_pop_rv

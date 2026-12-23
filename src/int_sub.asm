@@ -11,7 +11,7 @@
 #import "int_util.asm"
 
 int_sub:
-    jsr int_enter2               // V4\' frame; a → B0..B3, b → B4..B7
+    jsr int_enter2               // a → B0..B3, b → B4..B7; both off RS
     sec
     lda B0
     sbc B4
@@ -25,4 +25,4 @@ int_sub:
     lda B3
     sbc B7
     sta B3
-    jmp int_post_b0              // RV = the INT in B0..B3; return
+    jmp alloc_int_b0             // RV = the INT in B0..B3

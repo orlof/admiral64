@@ -236,6 +236,20 @@ preamble:
 _pre_overflow:
     jmp panic_stack
 
+// fs_check — ERR_STACK if FSP has gone below fs_floor. For the few places
+// that take more than a frame's worth of FS without a preamble (the HW-stack
+// spill of a function call). Clobbers A.
+fs_check:
+    lda FSP+1
+    cmp fs_floor+1
+    bcc _pre_overflow
+    bne !+
+    lda FSP
+    cmp fs_floor
+    bcc _pre_overflow
+!:
+    rts
+
 // -----------------------------------------------------------------------------
 // _preamble_call — back end for the `preamble_call(MIN, MAX)` macro.
 //

@@ -10,10 +10,15 @@
 //   - Operand A value → B0..B3 (LE 32-bit), loaded from handle in W0.
 //   - Operand B value → B4..B7 (LE 32-bit), loaded from handle in W1.
 //   - Result built in B0..B3, materialized to a fresh inline int via
-//     `alloc_int_b0` (→ RV). W0..W3 are free scratch after the loads.
+//     `alloc_int_b0` (alloc.asm → RV). W0..W3 are free scratch after the loads.
 //
-// These are leaf helpers (rts, no preamble): they run inside an op's V4'
-// frame and clobber the B/W cells the op intends to use anyway.
+// The binary operations (int_add, int_sub, int_mul, int_div, int_mod, the
+// bitwise ones and the shifts) build NO frame: they take their two operands
+// off RS and work in the register file of the caller, all of which —
+// W0..W3 and B0..B7 — they may clobber. That is what the parser's LEDs want
+// (expression context; `expression` restores its rbp in B7 after every
+// handler). A caller that keeps registers across the call uses the framed
+// twins at the end of this file: int_add_f, int_sub_f, int_mul_f, int_mod_f.
 // -----------------------------------------------------------------------------
 
 #importonce
@@ -84,13 +89,13 @@ _ilb_bool:
     rts
 .errorif (<TRUE) == (<FALSE), "int_load: TRUE / FALSE must differ in the low address byte"
 
-// int_enter2 — entry of a binary integer operation: the V4' frame for two RS
-// args (a deeper, b on top), then a → B0..B3 and b → B4..B7, type-checked.
+// int_enter2 — entry of a binary integer operation: the two RS args (a
+// deeper, b on top) are taken off RS, then a → B0..B3 and b → B4..B7,
+// type-checked. No frame. (The values are copies: the handles need no root.)
 int_enter2:
-    preamble_args(2, 0)
-    rs_peek_at(W0, 1)
+    jsr rs_peek2_w0_w1
+    jsr rs_drop2
     jsr int_load_a
-    rs_peek_at(W1, 0)
     jmp int_load_b
 
 // shl_b0 — the 32-bit value in B0..B3 shifted left by one. C = the bit shifted
@@ -102,8 +107,9 @@ shl_b0:
     rol B3
     rts
 
-// int_post_b0 — exit of an integer operation: RV = a new INT holding B0..B3,
-// then the V4' return.
+// int_post_b0 — exit of a V4' integer routine (int_negate, float_to_int, ...):
+// RV = a new INT holding B0..B3, then the V4' return. The frameless binary
+// operations end in alloc_int_b0 itself.
 int_post_b0:
     jsr alloc_int_b0
     jmp postamble
@@ -148,16 +154,24 @@ neg32_x:
 _iab_done:
     rts
 
-// alloc_int_b0 — materialize B0..B3 (LE 32-bit) as a fresh inline TYPE_INT.
-//   out: RV = new handle. Tail-calls alloc_inline_int (its postamble returns
-//        to OUR caller; RV survives).
-alloc_int_b0:
-    lda B0
-    sta W2
-    lda B1
-    sta W2+1
-    lda B2
-    sta W3
-    lda B3
-    sta W3+1
-    jmp alloc_inline_int
+// -----------------------------------------------------------------------------
+// int_add_f / int_sub_f / int_mul_f / int_mod_f — the binary operation in a
+// V4' frame of its own: W0..W3 / B0..B7 of the caller survive (RANGE, RND and
+// int_pow keep state there). Same RS contract: a, b consumed; RV = result.
+// -----------------------------------------------------------------------------
+int_add_f:
+    preamble_args(2, 0)
+    jsr int_add
+    jmp postamble
+int_sub_f:
+    preamble_args(2, 0)
+    jsr int_sub
+    jmp postamble
+int_mul_f:
+    preamble_args(2, 0)
+    jsr int_mul
+    jmp postamble
+int_mod_f:
+    preamble_args(2, 0)
+    jsr int_mod
+    jmp postamble

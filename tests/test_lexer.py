@@ -340,6 +340,14 @@ def test_str_bad_escape_panics(h):
     assert h.mpu.memory[0x27] == ERR_LEX
 
 
+@pytest.mark.parametrize("ch", ["Q", "q", "1", "A", "a", " ", "/", "@"])
+def test_str_bad_escape_panics_in_either_case(h, ch):
+    """The case fold of the escape letter lets nothing else through."""
+    _place_source(h, '"\\%s"' % ch)
+    h.call("lexer_init", expect_panic=True)
+    assert h.mpu.memory[0x27] == ERR_LEX
+
+
 def test_str_bad_hex_panics(h):
     """`\\xZZ` — invalid hex digit."""
     _place_source(h, '"\\xGG"')
@@ -544,6 +552,13 @@ def test_get_token_as_string_str_decodes_escape(h):
     (r'"\xAB"', b"\xab"),
     (r'"\x41B"', b"AB"),       # \x41 = 'A', then literal 'B'
     (r'"a\nb\tc"', b"a\nb\tc"),
+    # Upper case: what an unshifted C64 keyboard types.
+    (r'"\N"', b"\n"),
+    (r'"\T"', b"\t"),
+    (r'"\R"', b"\r"),
+    (r'"\X4A"', b"J"),
+    (r'"\X4a\x4A"', b"JJ"),
+    (r'"A\NB\TC"', b"A\nB\tC"),
 ])
 def test_get_token_as_string_decodes_all_escapes(h, src, expected):
     _init_and_run(h, src)

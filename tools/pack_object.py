@@ -61,7 +61,10 @@ def pack(prg: Path, vs: Path, src: Path, save_name: str,
     if not m:
         sys.exit(f"{src}: must end with `RETURN <var>` (last 80 chars: {source[-80:]!r})")
     var = m.group(1)
-    rewritten = source[: m.start()] + f'\nSAVE("{save_name}", {var})\n'
+    # Upper case, as pack_str_record.py stores a source: the function bodies
+    # in the dict are strings the user will open in EDIT, where a lower-case
+    # letter (a comment, an escape letter kept as text) is a graphics character.
+    rewritten = (source[: m.start()] + f'\nSAVE("{save_name}", {var})\n').upper()
 
     payload = list(rewritten.encode("ascii"))
     handle = h.alloc_str(len(payload))

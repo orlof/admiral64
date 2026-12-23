@@ -7,7 +7,7 @@
 //   3. Same type → per-type body.
 //
 // Type-specific bodies:
-//   TYPE_INT  → int_cmp (signed two's-complement, variable-length)
+//   TYPE_INT  → val_cmp's frameless front (signed 32-bit, inline values)
 //   TYPE_STR  → byte-wise lexicographic (unsigned)
 //   TYPE_BOOL → byte compare (TRUE=1, FALSE=0)
 //   TYPE_NONE → always equal (only one NONE; reaches here only via two
@@ -151,19 +151,13 @@ _veq_lengths_match:
     cmp #TYPE_DICT
     beq _veq_array
 
-    // Leaf: byte-by-byte payload compare. Walk W2/W3 forward, decrement word.
-_veq_loop:
+    // Leaf: the payload bytes, both B0:B1 long.
     lda B0
-    ora B1
-    beq _veq_equal
-    ldy #0
-    lda (W2),y
-    cmp (W3),y
+    sta B2
+    lda B1
+    sta B3
+    jsr str_cmp
     bne _veq_not_equal
-    jsr inc_w2_w
-    jsr inc_w3_w
-    jsr dec_b01_w
-    jmp _veq_loop
 
 _veq_equal:
     jmp postamble_a_one
@@ -222,8 +216,57 @@ _veq_array_loop:
 // Mirrors Admiral's val_cmp dispatch order (stdlib.dasm16:158). When the two
 // arguments share a type, the type-specific comparator runs. When they don't,
 // the type-tag bytes are compared numerically.
+//
+// Two INTs — every `I < N` — are compared straight from their handles (the
+// value is inline, H_PTR + H_SIZE): no frame, no register of the W/B file;
+// RV and GC_DEST are the two pointers. Everything else takes the V4' body.
 // =============================================================================
 val_cmp:
+    ldy #0
+    lda (RSP),y
+    sta GC_DEST
+    iny
+    lda (RSP),y
+    sta GC_DEST+1                // GC_DEST = b
+    iny
+    lda (RSP),y
+    sta RV
+    iny
+    lda (RSP),y
+    sta RV+1                     // RV = a
+    ldy #H_TYPE
+    lda (RV),y
+    cmp #TYPE_INT
+    bne _vc_framed
+    cmp (GC_DEST),y
+    bne _vc_framed
+    jsr rs_drop2                 // both consumed
+    // Signed 32-bit: differing sign bits decide; else unsigned from the top.
+    ldy #3
+    lda (RV),y
+    eor (GC_DEST),y
+    bpl _vci_bytes
+    lda (GC_DEST),y
+    bmi _vci_gt                  // b negative, a not: a > b
+    bpl _vci_lt
+_vci_bytes:
+    lda (RV),y
+    cmp (GC_DEST),y
+    bne _vci_diff
+    dey
+    bpl _vci_bytes
+    lda #0
+    rts
+_vci_diff:
+    bcs _vci_gt
+_vci_lt:
+    lda #$FF
+    rts
+_vci_gt:
+    lda #1
+    rts
+
+_vc_framed:
     preamble_args(2, 0)
 
     jsr rs_peek2_w0_w1
@@ -260,9 +303,8 @@ _vc_diff_handles:
     jmp postamble_a_ff
 
 _vc_same_type:
-    // 3. Same type. Dispatch to per-type comparator. A still holds the type tag.
-    cmp #TYPE_INT
-    beq _vc_int
+    // 3. Same type. Dispatch to per-type comparator. A still holds the type
+    // tag. (Never TYPE_INT: the front above took that pair.)
     cmp #TYPE_BOOL
     beq _vc_bool                 // bool is still boxed (payload byte 0/1)
     cmp #TYPE_STR
@@ -285,14 +327,6 @@ _vc_same_type:
 _vc_pos:
     jmp postamble_a_one
 
-// --- TYPE_INT / TYPE_BOOL ---------------------------------------------------
-// int_cmp's preamble pops two handles from RS — exactly our args. Both
-// routines have the same target_RSP, so int_cmp's postamble lands RSP at
-// the right place for our postamble too.
-_vc_int:
-    jsr int_cmp                  // result in A: $FF / $00 / $01
-    jmp postamble
-
 // --- TYPE_BOOL — compare the boxed payload byte (0/1) ----------------------
 _vc_bool:
     jsr deref_W0_to_W2           // W2 = a payload
@@ -314,48 +348,14 @@ _vc_float:
     jsr float_cmp
     jmp postamble
 
-// --- TYPE_STR — byte-wise lexicographic, unsigned ---------------------------
-// 16-bit lengths: B0:B1 = a remaining, B2:B3 = b remaining. Walk W2/W3
-// forward; first end terminates with the shorter-as-less rule.
+// --- TYPE_STR / TYPE_NAME / TYPE_CODE — byte-wise, unsigned ------------------
 _vc_str:
-    jsr deref_W0_len_b0
-    jsr deref_W1_to_W3           // W3 = b payload, A:X = b length
+    jsr deref_W0_len_b0          // W2 = a's bytes, B0:B1 = its length
+    jsr deref_W1_to_W3           // W3 = b's bytes, A:X = its length
     sta B2
     stx B3
-
-_vc_str_loop:
-    lda B0
-    ora B1
-    beq _vc_str_a_end
-    lda B2
-    ora B3
-    beq _vc_str_b_end
-    ldy #0
-    lda (W2),y
-    cmp (W3),y
-    bne _vc_str_byte_diff
-    jsr inc_w2_w
-    jsr inc_w3_w
-    jsr dec_b01_w
-    lda B2
-    bne !+
-    dec B3
-!:
-    dec B2
-    jmp _vc_str_loop
-
-_vc_str_byte_diff:
-    bcs _vc_pos
-    jmp postamble_a_ff
-
-_vc_str_a_end:
-    lda B2
-    ora B3
-    beq _vc_zero                 // both ended together → equal
-    jmp postamble_a_ff           // a shorter — a < b
-
-_vc_str_b_end:
-    jmp postamble_a_one          // b shorter — a > b
+    jsr str_cmp
+    jmp postamble
 
 _vc_zero:
     jmp postamble_a_zero
@@ -432,3 +432,70 @@ _vc_array_a_end:
 
 _vc_array_b_end:
     jmp postamble_a_one
+
+// -----------------------------------------------------------------------------
+// str_cmp — compare two byte strings: unsigned bytes, and on a common prefix
+// the shorter one is the smaller. This is the order of TYPE_STR / TYPE_NAME /
+// TYPE_CODE in val_cmp and so of the string keys of a dict (dict_find).
+//   in:  W2 = a's bytes, B0:B1 = a's length
+//        W3 = b's bytes, B2:B3 = b's length
+//   out: A = $FF (a < b) / $00 (equal) / $01 (a > b); N and Z follow A.
+//   clobbers: X, Y. W2+1 and W3+1 are stepped once for every whole page that
+//   was compared (only when both strings are 256 bytes or longer); the
+//   lengths are kept.
+// Leaf: no frame, no other register. The byte count of the last page is
+// patched into the loop (no yield point in here, so tasks cannot collide).
+// -----------------------------------------------------------------------------
+str_cmp:
+    // X pages, then Y bytes: the shorter of the two lengths.
+    ldx B1
+    ldy B0                       // a is the shorter, unless ...
+    lda B0
+    cmp B2
+    lda B1
+    sbc B3
+    bcc !+
+    ldx B3                       // ... b is not longer
+    ldy B2
+!:
+    sty _scmp_n + 1
+    ldy #0
+    txa
+    beq _scmp_tail
+_scmp_page:
+    lda (W2),y
+    cmp (W3),y
+    bne _scmp_diff
+    iny
+    bne _scmp_page
+    inc W2+1
+    inc W3+1
+    dex
+    bne _scmp_page
+_scmp_tail:
+_scmp_n:
+    cpy #$00                     // (patched) bytes in the last page
+    beq _scmp_len
+    lda (W2),y
+    cmp (W3),y
+    bne _scmp_diff
+    iny
+    bne _scmp_tail               // always: Y < n <= 255
+_scmp_len:
+    // The common prefix is equal: the lengths decide.
+    lda B1
+    cmp B3
+    bne _scmp_diff
+    lda B0
+    cmp B2
+    beq _scmp_eq
+_scmp_diff:
+    bcs _scmp_gt
+    lda #$FF
+    rts
+_scmp_gt:
+    lda #1
+    rts
+_scmp_eq:
+    lda #0
+    rts

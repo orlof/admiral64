@@ -11,12 +11,18 @@
 //     gc_sweep and gc_compact both walk this list in O(N).
 //   - FREE_HEAD list — chained via H_NEXT, LIFO. Unallocated handles.
 //
-// Calling convention (V4'):
+// Calling convention:
 //   - Caller presets ALLOC_SIZE (word) and ALLOC_TYPE (byte) in ZP, then JSRs
 //     alloc. No register args. Write ALLOC_SIZE/ALLOC_TYPE immediately before
 //     the JSR — an intervening JSR could overwrite them via its own alloc.
 //   - Returns new handle address in RV. ALWAYS a valid handle — OOM is a
 //     fatal panic, not a soft failure, so callers can assume success.
+//   - No V4' frame: alloc, alloc_str and the INT allocators work in A, X, Y,
+//     RV and the allocator's own zero page, so the caller's W0..W3 / B0..B7
+//     come back untouched — as they did when every allocation built a frame
+//     (760 cycles of the ~1 000 an allocation cost). Only the two paths that
+//     run the collector, which uses the W/B file, build one: the periodic
+//     mark + sweep (_alloc_tick) and the out-of-memory retry (_alloc_retry).
 //
 // OOM-triggered GC retry: on the first failed OOM check within a single alloc
 // call, we invoke gc_collect once and re-run the check. If the second check
@@ -74,209 +80,71 @@ alloc_str:
 // alloc — allocate a heap object + handle.
 //   in:  ALLOC_SIZE (word), ALLOC_TYPE (byte) — preset in ZP by caller
 //   out: RV = handle address. OOM is a fatal panic, not a return value.
+//   clobbers: A, X, Y.
+//
+// No frame: the allocators work in A/X/Y, RV and the allocator's own cells,
+// so W0..W3 / B0..B7 come back untouched, as they did when a V4' frame saved
+// them. The collector does use the register file; its two calls — the
+// periodic mark+sweep and the gc_collect of an OOM retry — are the only
+// frames (_alloc_tick, _alloc_retry), once in 256 allocations.
 // -----------------------------------------------------------------------------
 alloc:
-    preamble_args(0, 0)
-    lda #0
-    sta ALLOC_GC_TRIED            // reset per-call retry marker
-
-    // Periodic GC: every 256th alloc, run mark+sweep (skip compact — that's
-    // reserved for OOM and `mem()`). Keeps the handle peak close to live-set
-    // size. Mirrors DCPU's heap_counter trigger (memory.dasm16:118).
-    dec GC_COUNTER
-    bne alloc_check
-    jsr gc_mark
-    jsr gc_sweep
-
-alloc_check:
-    // 0a. W1 = need_data = ALLOC_SIZE + O_HEADER.
-    clc
-    lda ALLOC_SIZE
-    adc #O_HEADER
-    sta W1
-    lda ALLOC_SIZE+1
-    adc #0
-    sta W1+1
-    bcs alloc_oom                 // need_data overflows 16 bits
-
-    // 0b. If the free list is empty, add SIZEOF_HANDLE to need.
-    lda FREE_HEAD
-    ora FREE_HEAD+1
-    bne alloc_need_ready
-    clc
-    lda W1
-    adc #SIZEOF_HANDLE
-    sta W1
-    lda W1+1
-    adc #0
-    sta W1+1
-    bcs alloc_oom
-alloc_need_ready:
-
-    // 0c. W0 = gap = NEXT_HANDLE - NEXT_DATA (invariant: NEXT_HANDLE >= NEXT_DATA).
-    sec
-    lda NEXT_HANDLE
-    sbc NEXT_DATA
-    sta W0
-    lda NEXT_HANDLE+1
-    sbc NEXT_DATA+1
-    sta W0+1
-
-    // 0d. OOM if gap < need.
-    sec
-    lda W0
-    sbc W1
-    lda W0+1
-    sbc W1+1
-    bcs alloc_ok
-
-alloc_oom:
-    // First OOM within this call → try a GC pass and re-check. Second time
-    // through, we give up and surface the failure.
-    lda ALLOC_GC_TRIED
-    bne alloc_really_oom
-    inc ALLOC_GC_TRIED
-    jsr gc_collect
-    jmp alloc_check
-
-alloc_really_oom:
-    jmp panic_oom
-
-alloc_ok:
-    // 1. Acquire handle: reuse from free list, or carve from NEXT_HANDLE.
-    lda FREE_HEAD
-    ora FREE_HEAD+1
-    beq alloc_carve_new
-
-    // Reuse: W0 = FREE_HEAD; FREE_HEAD = (W0).H_NEXT.
-    lda FREE_HEAD
-    sta W0
-    lda FREE_HEAD+1
-    sta W0+1
-    ldy #H_NEXT
-    lda (W0),y
-    sta FREE_HEAD
-    iny
-    lda (W0),y
-    sta FREE_HEAD+1
-    jmp alloc_populate
-
-alloc_carve_new:
-    sec
-    lda NEXT_HANDLE
-    sbc #SIZEOF_HANDLE
-    sta NEXT_HANDLE
-    sta W0
-    lda NEXT_HANDLE+1
-    sbc #0
-    sta NEXT_HANDLE+1
-    sta W0+1
-
-alloc_populate:
-    // 2a. H_PTR = NEXT_DATA
-    ldy #H_PTR
-    lda NEXT_DATA
-    sta (W0),y
-    iny
-    lda NEXT_DATA+1
-    sta (W0),y
-
-    // 2b. H_SIZE = ALLOC_SIZE + O_HEADER (16-bit)
-    lda ALLOC_SIZE
-    clc
-    adc #O_HEADER
-    ldy #H_SIZE
-    sta (W0),y
-    iny
-    lda ALLOC_SIZE+1
-    adc #0
-    sta (W0),y
-
-    // 2c. H_NEXT = 0 (clean slate; leave no stale free-list linkage)
-    lda #0
-    ldy #H_NEXT
-    sta (W0),y
-    iny
-    sta (W0),y
-
-    // 2d. H_TYPE
-    lda ALLOC_TYPE
-    ldy #H_TYPE
-    sta (W0),y
-
-    // 2e. H_FLAGS = 0
-    ldy #H_FLAGS
-    lda #0
-    sta (W0),y
-
-    // 3. Write O_LEN (word) header at NEXT_DATA.
-    ldy #O_LEN
-    lda ALLOC_SIZE
-    sta (NEXT_DATA),y
-    iny
-    lda ALLOC_SIZE+1
-    sta (NEXT_DATA),y
-
-    // 4. Return new handle in RV.
-    lda W0
-    sta RV
-    lda W0+1
-    sta RV+1
-
-    // 5. Bump NEXT_DATA by ALLOC_SIZE + O_HEADER (16-bit).
-    clc
-    lda NEXT_DATA
-    adc ALLOC_SIZE
-    sta NEXT_DATA
-    lda NEXT_DATA+1
-    adc ALLOC_SIZE+1
-    sta NEXT_DATA+1
-    clc
-    lda NEXT_DATA
-    adc #O_HEADER
-    sta NEXT_DATA
-    bcc !+
-    inc NEXT_DATA+1
+    jsr _alloc_tick
+_al_check:
+    // need = ALLOC_SIZE + O_HEADER, plus a handle slot if none is free.
+    ldx #O_HEADER
+    lda FREE_HEAD+1               // (no handle lives in page 0)
+    bne !+
+    ldx #O_HEADER + SIZEOF_HANDLE
 !:
+    txa
+    clc
+    adc ALLOC_SIZE
+    tax
+    lda ALLOC_SIZE+1
+    adc #0
+    bcs _al_oom                   // wider than the address space
+    tay
+    jsr _heap_gap_ge              // C = 1: NEXT_HANDLE - NEXT_DATA >= Y:X
+    bcs _al_ok
+_al_oom:
+    jsr _alloc_retry              // gc_collect, once per call; then ERR_OOM
+    jmp _al_check
 
-    // 6. Append W0 (new handle) to the reserved list. H_NEXT was already 0'd
-    //    in step 2c, so the new entry is a valid tail.
-    jsr _reserved_append
-    jmp postamble
-
-// -----------------------------------------------------------------------------
-// _reserved_append — append the handle in W0 to the tail of the RESERVED list.
-// W0.H_NEXT must already be 0. Empty-list case sets both HEAD and TAIL;
-// otherwise patches the old tail's H_NEXT. Shared by alloc and alloc_inline_int.
-//   clobbers: A, Y, W1.
-// -----------------------------------------------------------------------------
-_reserved_append:
-    lda RESERVED_TAIL
-    ora RESERVED_TAIL+1
-    bne _ra_link
-    // Empty list: RESERVED_HEAD = W0.
-    lda W0
-    sta RESERVED_HEAD
-    lda W0+1
-    sta RESERVED_HEAD+1
-    jmp _ra_set_tail
-_ra_link:
-    // old_tail.H_NEXT = W0
-    lda RESERVED_TAIL
-    sta W1
-    lda RESERVED_TAIL+1
-    sta W1+1
-    ldy #H_NEXT
-    lda W0
-    sta (W1),y
+_al_ok:
+    jsr _handle_take              // RV = the handle: on RESERVED, H_NEXT = H_FLAGS = 0
+    ldy #O_LEN+1                  // the object's O_LEN word
+    lda ALLOC_SIZE+1
+    sta (NEXT_DATA),y
+    dey
+    lda ALLOC_SIZE
+    sta (NEXT_DATA),y
+    .errorif H_PTR != 0 || O_LEN != 0, "alloc: H_PTR and O_LEN are both expected at offset 0"
+    lda NEXT_DATA                 // H_PTR = NEXT_DATA
+    sta (RV),y
     iny
-    lda W0+1
-    sta (W1),y
-_ra_set_tail:
-    lda W0
-    sta RESERVED_TAIL
-    lda W0+1
-    sta RESERVED_TAIL+1
+    lda NEXT_DATA+1
+    sta (RV),y
+    ldy #H_TYPE
+    lda ALLOC_TYPE
+    sta (RV),y
+    ldy #H_SIZE                   // H_SIZE = ALLOC_SIZE + O_HEADER
+    clc
+    lda ALLOC_SIZE
+    adc #O_HEADER
+    sta (RV),y
+    tax
+    iny
+    lda ALLOC_SIZE+1
+    adc #0                        // (no carry out: _al_check added more)
+    sta (RV),y
+    tay
+    txa                           // NEXT_DATA += ALLOC_SIZE + O_HEADER
+    adc NEXT_DATA
+    sta NEXT_DATA
+    tya
+    adc NEXT_DATA+1
+    sta NEXT_DATA+1
     rts
 
 // -----------------------------------------------------------------------------
@@ -284,125 +152,153 @@ _ra_set_tail:
 // in H_PTR (low 16 bits) + H_SIZE (high 16 bits). No data-heap payload is
 // carved and no O_LEN header is written, so NEXT_DATA is untouched.
 //
-//   in:  W2 = value low 16 bits, W3 = value high 16 bits
+//   in:  W2 = value low 16 bits, W3 = value high 16 bits (alloc_inline_int)
+//        B0..B3 = the value, little-endian                (alloc_int_b0)
+//        X = the ZP address of the four value bytes       (alloc_int_x)
 //   out: RV = new handle. OOM is a fatal panic, not a return value.
+//   clobbers: A, X, Y. No frame (see alloc): the value stays where it is.
 //
 // Only a handle slot is needed: reuse from FREE_HEAD, or carve SIZEOF_HANDLE
 // from NEXT_HANDLE if the free list is empty. gc_sweep reclaims it like any
 // handle (H_NEXT/H_FLAGS only); gc_compact skips TYPE_INT (no payload to move).
 // -----------------------------------------------------------------------------
+alloc_int_b0:
+    ldx #B0
+    .byte $2C                     // BIT abs: skip the ldx
 alloc_inline_int:
-    preamble_args(0, 0)
-    // Stash the value on FS: gc_mark/gc_sweep/gc_collect are not V4' and clobber
-    // W0-W3, so the value cannot ride in W2:W3 across a GC. FS is untouched by
-    // GC (it lives below $8400; GC works the heap at $8800+). Popped back into
-    // W2:W3 at aii_populate, after all GC paths. Balanced → postamble-clean.
-    fs_push(W2)
-    fs_push(W3)
+    ldx #W2
+alloc_int_x:
+    stx _aii_src+1                // where the four value bytes are
+    jsr _alloc_tick
+_aii_check:
+    lda FREE_HEAD+1
+    bne _aii_ok                   // a free handle: nothing to carve
+    ldx #SIZEOF_HANDLE
+    ldy #0
+    jsr _heap_gap_ge
+    bcs _aii_ok
+    jsr _alloc_retry
+    jmp _aii_check
+_aii_ok:
+    jsr _handle_take              // RV = the handle
+    .errorif H_PTR != 0 || H_SIZE != 2, "alloc_inline_int: the value is H_PTR + H_SIZE"
+    ldy #3
+_aii_src:
+    lda $0014,y                   // (patched: W2 or B0)
+    sta (RV),y
+    dey
+    bpl _aii_src
+    lda #TYPE_INT
+    ldy #H_TYPE
+    sta (RV),y
+    rts
+
+// -----------------------------------------------------------------------------
+// _alloc_tick — what every allocation starts with: the retry marker cleared,
+// and on every 256th call a mark+sweep (no compact — that is for OOM and
+// `MEM()`), which keeps the handle peak close to the live set. The collector
+// clobbers W0..W3, B0, B6, B7, hence the frame around it.
+// _alloc_retry — an allocation did not fit: gc_collect and return for one
+// more try, or ERR_OOM if this call has collected already.
+// -----------------------------------------------------------------------------
+_alloc_tick:
     lda #0
     sta ALLOC_GC_TRIED
-
-    // Periodic GC parity with alloc: every 256th alloc, mark+sweep.
     dec GC_COUNTER
-    bne aii_check
+    bne _at_rts
+    preamble_args(0, 0)
     jsr gc_mark
     jsr gc_sweep
+    jmp postamble
 
-aii_check:
-    // A handle slot is only needed if the free list is empty.
-    lda FREE_HEAD
-    ora FREE_HEAD+1
-    bne aii_acquire               // reusable handle → always fits
-    // Carve path: need gap (NEXT_HANDLE - NEXT_DATA) >= SIZEOF_HANDLE.
+_alloc_retry:
+    lda ALLOC_GC_TRIED
+    beq !+
+    jmp panic_oom
+!:
+    inc ALLOC_GC_TRIED
+    preamble_args(0, 0)
+    jsr gc_collect
+    jmp postamble
+
+// -----------------------------------------------------------------------------
+// _heap_gap_ge — is the free gap NEXT_HANDLE - NEXT_DATA at least X (lo) : Y
+// (hi) bytes?  out: C = 1 yes, C = 0 no.  clobbers: A, X, Y, RV.
+// -----------------------------------------------------------------------------
+_heap_gap_ge:
+    stx RV
+    sty RV+1
     sec
     lda NEXT_HANDLE
     sbc NEXT_DATA
-    sta W0
+    tax
     lda NEXT_HANDLE+1
     sbc NEXT_DATA+1
-    sta W0+1
-    lda W0+1
-    bne aii_acquire               // gap >= 256 → plenty
-    lda W0
-    cmp #SIZEOF_HANDLE
-    bcs aii_acquire
+    cpx RV
+    sbc RV+1
+_at_rts:
+    rts
 
-aii_oom:
-    lda ALLOC_GC_TRIED
-    bne aii_really_oom
-    inc ALLOC_GC_TRIED
-    jsr gc_collect
-    jmp aii_check
-aii_really_oom:
-    jmp panic_oom
-
-aii_acquire:
-    // Acquire handle into W0: reuse FREE_HEAD or carve from NEXT_HANDLE.
-    lda FREE_HEAD
-    ora FREE_HEAD+1
-    beq aii_carve
-    lda FREE_HEAD
-    sta W0
+// -----------------------------------------------------------------------------
+// _handle_take — a handle for a new object: the head of the free list, or a
+// slot carved from NEXT_HANDLE when the list is empty (the caller has checked
+// the room). It is appended to the RESERVED list — whose order is the order
+// of allocation, i.e. H_PTR ascending — with H_NEXT = 0 and H_FLAGS = 0.
+//   out: RV = the handle. H_PTR / H_SIZE / H_TYPE are the caller's to fill.
+//   clobbers: A, Y.
+// The list cells are zero-page words, so the links go through them directly.
+// -----------------------------------------------------------------------------
+_handle_take:
     lda FREE_HEAD+1
-    sta W0+1
-    ldy #H_NEXT
-    lda (W0),y
+    beq _ht_carve
+    sta RV+1
+    lda FREE_HEAD
+    sta RV
+    ldy #H_NEXT                   // FREE_HEAD = its H_NEXT
+    lda (RV),y
     sta FREE_HEAD
     iny
-    lda (W0),y
+    lda (RV),y
     sta FREE_HEAD+1
-    jmp aii_populate
-aii_carve:
+    jmp _ht_init
+_ht_carve:
     sec
     lda NEXT_HANDLE
     sbc #SIZEOF_HANDLE
     sta NEXT_HANDLE
-    sta W0
+    sta RV
     lda NEXT_HANDLE+1
     sbc #0
     sta NEXT_HANDLE+1
-    sta W0+1
-
-aii_populate:
-    // Restore the stashed value (LIFO: W3 was pushed last).
-    fs_pop(W3)
-    fs_pop(W2)
-    // H_PTR = value low 16 (W2).
-    ldy #H_PTR
-    lda W2
-    sta (W0),y
-    iny
-    lda W2+1
-    sta (W0),y
-    // H_SIZE = value high 16 (W3).
-    ldy #H_SIZE
-    lda W3
-    sta (W0),y
-    iny
-    lda W3+1
-    sta (W0),y
-    // H_NEXT = 0.
-    lda #0
-    ldy #H_NEXT
-    sta (W0),y
-    iny
-    sta (W0),y
-    // H_TYPE = TYPE_INT.
-    lda #TYPE_INT
-    ldy #H_TYPE
-    sta (W0),y
-    // H_FLAGS = 0.
+    sta RV+1
+_ht_init:
     lda #0
     ldy #H_FLAGS
-    sta (W0),y
-    // RV = W0.
-    lda W0
-    sta RV
-    lda W0+1
-    sta RV+1
-    // Append to reserved list (H_NEXT already 0).
-    jsr _reserved_append
-    jmp postamble
+    sta (RV),y
+    ldy #H_NEXT
+    sta (RV),y
+    iny
+    sta (RV),y
+    lda RESERVED_TAIL+1
+    bne _ht_link
+    lda RV                        // an empty list: this is its head too
+    sta RESERVED_HEAD
+    lda RV+1
+    sta RESERVED_HEAD+1
+    bne _ht_tail                  // always
+_ht_link:
+    dey                           // Y = H_NEXT: old tail → the new handle
+    lda RV
+    sta (RESERVED_TAIL),y
+    iny
+    lda RV+1
+    sta (RESERVED_TAIL),y
+_ht_tail:
+    lda RV
+    sta RESERVED_TAIL
+    lda RV+1
+    sta RESERVED_TAIL+1
+    rts
 
 // -----------------------------------------------------------------------------
 // _heap_carve_try — try to bump NEXT_DATA by ALLOC_SIZE + O_HEADER without

@@ -12,7 +12,7 @@
 // FP workspace begins:
 //
 //   $00-$01   CPU port / bank config — never used for data.
-//   $02-$56   OURS ($02-$54 in use). Register file, allocator and GC state,
+//   $02-$56   OURS (all in use). Register file, allocator and GC state,
 //             lexer, scopes, consoles, task and plugin scratch.
 //   $57-$8F   RESERVED for BASIC FP workspace + CHRGET routine at $73-$8A.
 //             BASIC's FP routines (FAC1 @ $61-$66, FAC2 @ $69-$6E, temporaries
@@ -97,6 +97,14 @@
 // is held by the caller (e.g. parser) on RS so GC can't reclaim it; if a GC
 // compact moves the payload mid-lex, we re-deref via _lexer_rebase
 // (lexer.asm) which converts saved offsets back to absolute pointers.
+// The HW stack ($0100-$01FF). The expression parser nests on it (expr_a), so
+// it has two limits: expr_a panics with ERR_STACK below HW_STACK_MIN — what
+// is left belongs to the deepest leaf chain (a builtin, the KERNAL, an IRQ) —
+// and a function call moves the stack to FS when S is below HW_SPILL
+// (_llp_str_call), so a recursion never gets near the first limit.
+.const HW_STACK_MIN     = $40
+.const HW_SPILL         = $C0
+
 .const LEX_SRC_HANDLE   = $35   // word: source TYPE_STR handle (kept on RS as a GC root)
 .const LEX_PTR          = $37   // word: current scan cursor (absolute ptr into payload)
 .const LEX_END          = $39   // word: one-past-last absolute ptr (LEX_PTR == LEX_END → EOF)
@@ -109,7 +117,7 @@
 // --- Runtime scope (Stage 9) ------------------------------------------------
 // Two scope pointers:
 //   CURRENT_SCOPE  — the *current* scope (changes on function entry/exit).
-//                   Reads/writes by scope_get/scope_set go through here.
+//                   Reads/writes by scope_find/scope_set go through here.
 //   ROOT_SCOPE    — the program's top-level scope (set once at parser_eval
 //                   start, never changes). Used as the parent-link target
 //                   when a function call allocates a new local scope, so
@@ -173,6 +181,11 @@
 .const PIC_TGT    = $51   // word
 .const PIC_BASE   = $53   // word
 
+// name_scan's table cursor (builtins.asm): the record being compared. Transient
+// like the pointers above — the scan has no yield point — and outside the
+// W/B file, so the lexer's keyword lookup may use it.
+.const NAME_TAB   = $55   // word
+
 // $02D0-$02D7 (unused KERNAL workspace) hold the kernel root slots KROOTS
 // (sys.inc, ABI): 4 handle words the GC marks; slot 0 = SYS.
 
@@ -190,7 +203,7 @@
 .const ERR_STACK    = $0A  // Frame stack overflow — FP ran below the task block's FS floor (preamble guard)
 .const ERR_INDEX    = $0C  // Subscript out of range — L[i] / S[i] / DEL L[i] with i outside -len..len-1;
                            // POP from an empty list; DEL D[k] with no such key
-.const ERR_NAME     = $0B  // Name not bound — scope_get miss, or DEL of an unbound name
+.const ERR_NAME     = $0B  // Name not bound — scope_find miss, or DEL of an unbound name
 // error_handler entry modes (eh_mode, admiral.asm). EH_KILL is also KILL's
 // extra bit in t_brk ($80 | EH_KILL): the break ends the task, shell or not.
 .const EH_EXIT      = $01  // EXIT(): leave silently, no shell restart
@@ -265,14 +278,14 @@
 // and TYPE_SUB; GC traces them like tuples. eval() resolves these into a
 // concrete value; assign() consumes them as targets.
 .const TYPE_REF   = $2A    // `obj.attr` lazy: payload = (receiver, name_str).
-                           // eval → dict_get_proto(receiver, name).
+                           // eval → sub_read(receiver, name).
                            // assign → dict_set(receiver, name, value).
 .const TYPE_SUB   = $2B    // `obj[i]` lazy: payload = (container, index).
                            // eval → list/dict get; assign → list/dict set.
 .const TYPE_NAME  = $2C    // bare name reference. Same heap layout as TYPE_STR
-                           // (raw byte payload). nud_name allocates a TYPE_STR
-                           // and mutates H_TYPE to this so eval() routes to
-                           // scope_get instead of returning the bytes.
+                           // (raw byte payload). nud_name makes one only for
+                           // a name that may be an assignment target; eval()
+                           // routes it to scope_find, assign to scope_set.
 .const TYPE_CODE  = $2D    // position-independent 6510 machine code, callable.
                            // Same heap layout as TYPE_STR (raw byte payload =
                            // opcodes); type tag distinguishes so `f(args)`

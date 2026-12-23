@@ -8,9 +8,8 @@
 //   exp == 0 → INT_1
 //   else: p=base, r=1; while exp: if exp&1: r*=p; p*=p; exp>>=1
 //
-// exp's 32-bit magnitude lives in B0..B3 throughout. int_mul preserves the
-// caller's B regs across the call (V4' preamble/postamble), so the running
-// exponent survives each multiply.
+// exp's 32-bit magnitude lives in B0..B3 throughout: the multiplies go
+// through int_mul_f, the framed twin, so the running exponent survives.
 // -----------------------------------------------------------------------------
 
 #importonce
@@ -51,7 +50,7 @@ _ipow_loop:
     // r = r * p
     jsr rs_over  // r
     jsr rs_over  // p
-    jsr int_mul                  // RV = r*p
+    jsr int_mul_f                // RV = r*p
     ldy #2                       // overwrite r slot (depth 1 from RSP)
     lda RV
     sta (RSP),y
@@ -62,7 +61,7 @@ _ipow_skip:
     // p = p * p
     jsr rs_dup
     rs_push(W0)
-    jsr int_mul                  // RV = p*p
+    jsr int_mul_f                // RV = p*p
     ldy #0                       // overwrite p slot (top)
     lda RV
     sta (RSP),y

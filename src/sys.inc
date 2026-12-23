@@ -67,7 +67,7 @@
 .const SYS_RS_POP_RV            = SYS_TAB + 3*16
 .const SYS_RS_POP_W0            = SYS_TAB + 3*17
 .const SYS_RS_PEEK_W0           = SYS_TAB + 3*18
-.const SYS_VAL_CMP              = SYS_TAB + 3*19  // val.asm
+.const SYS_VAL_CMP              = SYS_TAB + 3*19  // val.asm: RS a, b → A = $FF / 0 / 1. RV is not kept
 .const SYS_VAL_TRUTHY           = SYS_TAB + 3*20
 .const SYS_ARRAY_REPEAT         = SYS_TAB + 3*21  // GATE: array.asm
 .const SYS_SCREEN_CLEAR         = SYS_TAB + 3*22  // screen.asm (the task's output console)

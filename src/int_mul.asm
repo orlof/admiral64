@@ -16,7 +16,7 @@
 #import "int_util.asm"
 
 int_mul:
-    jsr int_enter2               // V4\' frame; a → B0..B3, b → B4..B7
+    jsr int_enter2               // a → B0..B3, b → B4..B7; both off RS
 
     // result = 0  (W0:W1 = $10..$13)
     lda #0
@@ -60,4 +60,4 @@ _mul_noadd:
     sta B2
     lda W1+1
     sta B3
-    jmp int_post_b0              // RV = the INT in B0..B3; return
+    jmp alloc_int_b0             // RV = the INT in B0..B3

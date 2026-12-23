@@ -11,7 +11,7 @@
 #import "int_util.asm"
 
 int_add:
-    jsr int_enter2               // V4\' frame; a → B0..B3, b → B4..B7
+    jsr int_enter2               // a → B0..B3, b → B4..B7; both off RS
     clc
     lda B0
     adc B4
@@ -25,4 +25,4 @@ int_add:
     lda B3
     adc B7
     sta B3
-    jmp int_post_b0              // RV = the INT in B0..B3; return
+    jmp alloc_int_b0             // RV = the INT in B0..B3

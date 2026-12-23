@@ -1,7 +1,45 @@
 # Staattiset nimihaut: alkukirjainlohkot avainsanoille, builtineille ja metodeille
 
-Tila: **suunnitelma 2026-12-23**, toteutus seuraa.
+Tila: **toteutettu 2026-12-23** (ks. "Toteutus" alla). Loppuosa on alkuperäinen suunnitelma.
 Lähtötila: ydin 26 228 tavua, `kernel_end` = `$6E73`, keko alkaa `$6F00` (sivurajaan 141 tavua).
+
+## Toteutus (2026-12-23)
+
+Lopputila: ydin **26 301 tavua (+73)**, keko alkaa yhä `$6F00` (sivurajaan 68 tavua), 2 316 testiä (134 uutta, `tests/test_names.py`). Toteutus vastaa suunnitelmaa.
+
+`make profile` (syklit, muutos lähtötilaan):
+
+| Ohjelma | Ennen | Nyt | Muutos |
+|---|---|---|---|
+| loop | 4 805 816 | 4 764 401 | −0,9 % |
+| vars | 7 904 399 | 7 862 361 | −0,5 % |
+| func | 5 433 214 | 5 432 291 | −0,0 % |
+| attr | 3 580 226 | 3 549 880 | −0,8 % |
+| sub | 3 760 594 | 3 731 345 | −0,8 % |
+| call0 | 3 001 317 | 2 988 403 | −0,4 % |
+| call2 | 4 628 910 | 4 612 596 | −0,4 % |
+| names (uusi) | 6 217 452 | 5 833 486 | −6,2 % |
+
+Staattisten hakujen osuus ajoajasta viidessä mittausohjelmassa (avainsanat + builtinit + metodit):
+
+| Ohjelma | Ennen | Nyt |
+|---|---|---|
+| pitkät nimet, funktio + builtin | 11,5 % | 3,8 % |
+| pitkät nimet, vain aritmetiikkaa | 8,3 % | 3,8 % |
+| yksikirjaimiset nimet | 2,8 % | 2,0 % |
+| paljon builtin-kutsuja | 11,6 % | 4,8 % |
+| metodikutsuja | 9,9 % | 4,9 % |
+
+Yksittäiset haut:
+
+| Haku | Ennen | Nyt |
+|---|---|---|
+| Avainsanatarkistus per tunniste (≥ 2 merkkiä) | 340–370 | noin 150 |
+| Builtin, osuma | 96–1 794 | 147–375 |
+| Builtin, huti | 28–1 693 | 25–283 |
+| Metodi | 115–504 | 148–385 |
+
+Avainsanatarkistus jäi arviota (noin 100) hitaammaksi: yhteinen `name_scan` maksaa kutsun ja kolme operandin paikkausta, joita erillinen lekserin silmukka ei tarvitsisi. Yhteinen rutiini pidettiin, koska ero on noin 0,5 % ajoajasta ja erillinen silmukka veisi noin 40 tavua.
 
 ## Ongelma
 

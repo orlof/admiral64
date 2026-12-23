@@ -6,7 +6,8 @@ Dispatch order (matches Admiral's val_cmp at stdlib.dasm16:158):
   1. Same handle → 0
   2. Different types → numeric type-tag compare
   3. Same type → per-type body
-       int / bool: int_cmp (signed, byte-by-byte from MSB)
+       int: val_cmp's frameless front (signed, byte-by-byte from MSB)
+       bool: the payload byte
        str: byte-wise lexicographic (unsigned)
        tuple / list / dict: element-wise recursion; shorter is less
        none / unknown: 0 (equal)
@@ -61,7 +62,7 @@ def test_int_lt_bool(h):
     assert run_cmp(h, i, true_addr) == -1
 
 
-# --- TYPE_INT (uses int_cmp tail-call) --------------------------------------
+# --- TYPE_INT (val_cmp's frameless front) -----------------------------------
 
 
 def test_int_eq(h):
@@ -88,7 +89,7 @@ def test_neg_int_lt_pos(h):
     assert run_cmp(h, a, b) == -1
 
 
-# --- TYPE_BOOL (routed through int_cmp) -------------------------------------
+# --- TYPE_BOOL (payload byte) -------------------------------------------------
 
 
 def test_false_lt_true(h):

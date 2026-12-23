@@ -365,6 +365,11 @@ _rs_inc_rsp:
 !:
     rts
 
+// rs_drop2 — drop two words from RS. Clobbers A only.
+rs_drop2:
+    jsr _rs_inc_rsp
+    jmp _rs_inc_rsp
+
 rs_peek_w3:
     ldy #0
     lda (RSP),y

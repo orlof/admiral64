@@ -2,9 +2,9 @@
 // assign.asm — runtime support for admiral-style deferred-eval evaluation.
 //
 // Lazy handle types (defs.asm):
-//   TYPE_NAME   — a bare name reference. eval → scope_get(name).
+//   TYPE_NAME   — a bare name reference. eval → scope_find(name).
 //   TYPE_REF    — `obj.attr`. Payload = (receiver, name_str). 2-handle array.
-//                  eval → dict_get_proto(receiver, name).
+//                  eval → sub_read(receiver, name).
 //                  assign → dict_set(receiver, name, value).
 //   TYPE_SUB    — `obj[i]`. Payload = (container, index). 2-handle array.
 //                  eval → list/dict_get(container, index).
@@ -81,8 +81,8 @@ _altgt_finish:
 //   out: RV = value handle. Arg consumed.
 //
 // Dispatch:
-//   TYPE_NAME   → scope_get(name)
-//   TYPE_REF    → dict_get_proto(receiver, name)
+//   TYPE_NAME   → scope_find(name)
+//   TYPE_REF    → sub_read(receiver, name)
 //   TYPE_SUB    → list_get / dict_get on (container, index)
 //   anything else → return as-is (no-op).
 //
@@ -91,26 +91,41 @@ _altgt_finish:
 // V4'.
 // =============================================================================
 eval:
+    // A value — everything but the four lazy types — goes straight back with
+    // no frame: every operand of every operator passes through here.
+    .errorif TYPE_SUB != TYPE_REF + 1 || TYPE_NAME != TYPE_REF + 2, "eval: REF, SUB, NAME must be consecutive"
+    .errorif TYPE_TUPLE > TYPE_REF, "eval: TYPE_TUPLE must be below TYPE_REF"
+    jsr rs_pop_rv
+// eval_rv — the same for a handle in RV (RS is not involved for a value).
+//   clobbers A, Y for a value; a lazy one goes through the V4' path below.
+eval_rv:
+    ldy #H_TYPE
+    lda (RV),y
+    cmp #TYPE_TUPLE
+    beq _ev_push
+    cmp #TYPE_REF
+    bcc _ev_value
+    cmp #TYPE_NAME + 1
+    bcc _ev_push
+_ev_value:
+    rts                              // RV = the handle
+
+_ev_push:
+    jsr rs_push_rv
+_ev_lazy:
     preamble_args(1, 0)
     jsr rs_peek_w0_type
 
     cmp #TYPE_NAME
     beq _ev_name
-    cmp #TYPE_REF
-    beq _ev_sub                      // `obj.attr` is `obj["attr"]`: same path
-    cmp #TYPE_SUB
-    beq _ev_sub
     cmp #TYPE_TUPLE
-    bne !next+
+    bne _ev_sub                      // REF (`obj.attr` is `obj["attr"]`) / SUB
     jmp _ev_tuple
-!next:
-    // Already a value — return it unchanged.
-    jmp postamble_pop_rv
 
 _ev_name:
-    // RS top = name (TYPE_NAME, raw byte payload). scope_get takes RS
-    // top = name and returns RV = value.
-    jsr scope_get                    // consumes 1
+    // The name's bytes are its payload: scope_find takes them from there.
+    jsr deref_W0_len_b0              // W2 = bytes, B0:B1 = length
+    jsr scope_find                   // RV = value (ERR_NAME if unbound)
     jmp postamble
 
 // _pair_unpack — W0 = a REF/SUB handle (a 2-slot payload).
@@ -135,34 +150,48 @@ _pair_unpack:
 _ev_sub:
     rs_pop(W0)                       // W0 = REF/SUB handle
     jsr _pair_unpack                 // W0 = container, W1 = index / key / name
+    jsr sub_read
+    jmp postamble
 
+// -----------------------------------------------------------------------------
+// sub_read — the value of `container[key]` (and of `obj.attr`: the key is the
+// name as a string).
+//   in:  W0 = container, W1 = the key / index handle.
+//   out: RV = the element; for a STR a fresh 1-char string; for a DICT the
+//        value along the prototype chain, NONE when the key is absent.
+//   panics: ERR_TYPE (no container, index not an INT), ERR_INDEX.
+//   clobbers: W0..W3, B0..B6 — never B7. No frame: led_lbrack reads through
+//   here without building a TYPE_SUB first. Only the STR path allocates,
+//   after the byte is read, so nothing needs rooting.
+// -----------------------------------------------------------------------------
+sub_read:
     ldy #H_TYPE
     lda (W0),y
     cmp #TYPE_DICT
-    beq _ev_sub_dict
+    beq _sr_dict
     cmp #TYPE_STR
-    beq _ev_sub_str
+    beq _sr_str
     cmp #TYPE_LIST
-    beq _ev_sub_arr
+    beq _sr_arr
     cmp #TYPE_TUPLE
-    beq _ev_sub_arr
+    beq _sr_arr
     jmp panic_type
 
-_ev_sub_dict:
-    rs_push(W0)
-    rs_push(W1)
-    jsr dict_get_proto               // consumes 2; RV = value or MISSING
-    jsr rv_missing_to_none           // an absent attribute/key reads as NONE
-    jmp postamble
+_sr_dict:
+    jsr dict_key
+    jsr dict_proto                   // Z set: absent
+    bne _sr_rts
+    jmp rv_none                      // an absent attribute/key reads as NONE
 
-_ev_sub_arr:
+_sr_arr:
     jsr array_index                  // A:X = index: an INT, normalised, in range
     jsr array_at_w
     sta RV
     stx RV+1
-    jmp postamble
+_sr_rts:
+    rts
 
-_ev_sub_str:
+_sr_str:
     // STR subscript: the byte at the index becomes a fresh 1-char string.
     // The byte is read before the allocation, so the container needs no
     // rooting and no second deref.
@@ -177,8 +206,7 @@ _ev_sub_str:
     ldy #0
     lda (W2),y
     sta B0
-    jsr str_alloc_1_b0               // RV = 1-char STR
-    jmp postamble
+    jmp str_alloc_1_b0               // RV = 1-char STR
 
 // _ev_tuple — force every element in-place. After this, the tuple holds value
 // handles instead of lazy ones. Idempotent (TYPE_INT etc. eval to themselves).
@@ -252,21 +280,34 @@ _ev_tup_done:
 //   TYPE_SUB             → list_set or dict_set
 //   TYPE_TUPLE           → arity-check & recurse pairwise
 //   else                 → ERR_TYPE.
-// V4'.
+// Preserves W0..W3 / B0..B7 (the name path uses none of them, the rest is
+// V4'); RV is not kept.
 // =============================================================================
 assign:
+    // A plain name, the usual target, goes straight to scope_set: no frame
+    // here (scope_set builds none either; dict_set's is the only one).
+    ldy #2
+    lda (RSP),y
+    sta RV
+    iny
+    lda (RSP),y
+    sta RV+1                         // RV = the target (RS[1])
+    ldy #H_TYPE
+    lda (RV),y
+    cmp #TYPE_NAME
+    beq _as_name
+    cmp #TYPE_STR
+    bne _as_other
+_as_name:
+    jmp scope_set                    // RS is already [name, value]
+
+_as_other:
     preamble_args(2, 0)
 
     rs_peek_at(W0, 1)
     ldy #H_TYPE
     lda (W0),y
 
-    cmp #TYPE_NAME
-    beq _as_str
-!next:
-    cmp #TYPE_STR
-    beq _as_str
-!next:
     cmp #TYPE_REF
     beq _as_sub                      // `obj.attr = v` is `obj["attr"] = v`
 !next:
@@ -278,11 +319,6 @@ assign:
     jmp _as_tuple
 !err:
     jmp panic_type
-
-_as_str:
-    // RS already in scope_set order: [name, value].
-    jsr scope_set
-    jmp postamble
 
 _as_sub:
     rs_pop(W3)                       // W3 = value

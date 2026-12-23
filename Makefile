@@ -44,7 +44,7 @@ DISK := $(BUILD)/$(TOP).d64
 GENERATED := $(SRC)/tst_builtins.asm
 SOURCES   := $(filter-out $(GENERATED),$(wildcard $(SRC)/*.asm)) $(GENERATED)
 
-.PHONY: all prg disk clean test run
+.PHONY: all prg disk clean test run profile
 
 all: $(DISK)
 
@@ -100,6 +100,12 @@ $(BUILD)/gfx:
 
 test: $(PRG)
 	.venv/bin/pytest tests/ -v
+
+# Cycle / frame / GC profile of a fixed set of small programs in py65
+# (~10 s). `make profile ARGS="--frames --routines loop"`; --save / --compare
+# keep and diff a baseline. See tools/profile.py.
+profile: $(PRG)
+	$(VENV_PY) tools/profile.py $(ARGS)
 
 # Build the disk image and boot it in VICE (true-1541 emulation, autostart).
 # Detached: stdout/stderr must be redirected or make blocks on the open pipe.

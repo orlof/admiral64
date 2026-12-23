@@ -459,6 +459,15 @@ list_append:
 array_insert:
 list_insert:
     preamble_args(2, 1)
+    fs_peek_arg(B6, 0)           // B6:B7 = the index
+    jsr _ains_core
+    jmp postamble
+
+// _ains_core — the insert itself, in the caller's frame (dict_set comes
+// straight here).
+//   in:  RS: container (1), element (0); B6:B7 = index (clipped to O_LEN).
+//   out: RS as it was. clobbers: W0..W3, B0..B7.
+_ains_core:
 ains_retry:
     rs_peek_at(W0, 1)
     jsr deref_W0_len_b0          // B0:B1 = O_LEN (= A:X)
@@ -487,8 +496,7 @@ ains_grow:
     jmp ains_retry
 ains_have_room:
     // B6:B7 = the index, clipped to O_LEN (kept in the B file: the shift
-    // call clobbers B0..B5).
-    fs_peek_arg(B6, 0)
+    // call clobbers B0..B5, and _array_grow is V4').
     sec
     lda B6
     sbc B0
@@ -509,8 +517,19 @@ ains_no_shift:
     lda B6
     ldx B7
     jsr array_set_leaf_w
-    jsr _array_inc_o_len_at_rs1
-    jmp postamble
+    // fall into _array_inc_o_len_at_rs1
+
+_array_inc_o_len_at_rs1:
+    rs_peek_at(W0, 1)
+    jsr block_w0_to_w2           // W2 = block; A = O_LEN low, Y = 0
+    clc
+    adc #1
+    sta (W2),y
+    iny
+    lda (W2),y
+    adc #0
+    sta (W2),y
+    rts
 
 // -----------------------------------------------------------------------------
 // array_del / list_del — remove element at slot `index`, shifting subsequent
@@ -567,18 +586,6 @@ adel_done:
 //   in: container at RS[1]
 //   clobbers: A, Y, W0, W2
 // -----------------------------------------------------------------------------
-_array_inc_o_len_at_rs1:
-    rs_peek_at(W0, 1)
-    jsr block_w0_to_w2           // W2 = block; A = O_LEN low, Y = 0
-    clc
-    adc #1
-    sta (W2),y
-    iny
-    lda (W2),y
-    adc #0
-    sta (W2),y
-    rts
-
 // -----------------------------------------------------------------------------
 // _array_shift_up_leaf — make room at slot `index` by sliding elements
 // [index..O_LEN-1] to [index+1..O_LEN]. Backward byte copy.

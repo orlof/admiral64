@@ -215,8 +215,20 @@ STR_CODE_OBJ:
 // Built-in functions and methods are not first-class values in admiral —
 // they're never stored, passed as arguments, or returned from expressions.
 // Resolution is purely a parse-time operation: `nud_name` and `led_dot`
-// peek for `(` after the name and dispatch directly through `_call_dispatch`
-// (parser.asm). No TYPE_BUILTIN handle ever exists at runtime.
+// see the `(` after the name and dispatch through `_call_dispatch`
+// (parser.asm).
+//
+// BUILTIN_FN — the one TYPE_BUILTIN handle. nud_name returns it for a builtin
+// name followed by `(`, with the impl address written into its H_PTR;
+// led_lparen, which `expression` runs next, takes the address and drops the
+// handle. It exists only between those two routines (no allocation, no yield
+// point, no other name in between), so one static is enough for any nesting.
+BUILTIN_FN:
+    .word 0                  // H_PTR: impl address (written by nud_name)
+    .word 0
+    .word 0
+    .byte TYPE_BUILTIN
+    .byte 0
 
 // Name strings for binding the built-ins into the global scope at
 // parser_eval start. Bytes are PETSCII uppercase ($41-$5A).
@@ -354,7 +366,7 @@ STR_QUOTE_OBJ:
     .byte $27                       // "'"
 
 // "_": the shell's last-result name (sh.admiral binds it) and the object
-// prototype link (DICT(me), dict_get_proto).
+// prototype link (DICT(me), dict_proto).
 STR_UNDERSCORE:
     .word STR_UNDERSCORE_OBJ
     .word 3                  // O_HEADER + 1
@@ -366,7 +378,7 @@ STR_UNDERSCORE_OBJ:
     .byte $5F                 // "_"
 
 // Scope parent-link key "^" (PETSCII up-arrow): a function call's scope maps
-// it to ROOT_SCOPE and scope_get walks it. Not an identifier, so no program
+// it to ROOT_SCOPE and scope_find walks it. Not an identifier, so no program
 // name can bind, read or shadow it; distinct from "_" so the REPL's last
 // result never joins the scope chain.
 STR_PARENT:
@@ -380,7 +392,7 @@ STR_PARENT_OBJ:
     .byte $5E                 // "^"
 
 // System dict name: SYS["SYS"] = SYS, so the name SYS resolves in every
-// scope through the implicit SYS lookup (scope_get).
+// scope through the implicit SYS lookup (scope_find).
 STR_SYS:
     .word STR_SYS_OBJ
     .word 5                  // O_HEADER + 3

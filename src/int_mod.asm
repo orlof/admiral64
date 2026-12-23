@@ -14,8 +14,7 @@
 #import "preamble.asm"
 
 int_mod:
-    // No frame of its own: int_divmod consumes a,b and its postamble leaves
-    // the W/B file as the caller had it.
+    // No frame, like int_divmod: a, b are consumed; W/B are clobbered.
     jsr int_divmod               // RV=q, RV2=r
     lda RV2
     sta RV

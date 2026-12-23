@@ -48,7 +48,7 @@ int_bitwise_xor:
     lda #OPC_EOR_ZPX
 _ibw_set:
     sta _ibw_op
-    jsr int_enter2               // V4\' frame; a → B0..B3, b → B4..B7
+    jsr int_enter2               // a → B0..B3, b → B4..B7; both off RS
     ldx #0
 _ibw_loop:
     lda B0,x
@@ -58,4 +58,4 @@ _ibw_op:
     inx
     cpx #4
     bne _ibw_loop
-    jmp int_post_b0              // RV = the INT in B0..B3; return
+    jmp alloc_int_b0             // RV = the INT in B0..B3

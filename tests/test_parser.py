@@ -1031,11 +1031,11 @@ def test_undefined_name_panics(h):
 
 
 # --- builtin-name table boundaries ------------------------------------------
-# try_builtin_lookup scans a length-sorted table (len, chars, impl) and
-# compares equal-length entries byte by byte. These names exercise the miss
-# paths: a prefix / suffix of a builtin (different length → skipped or the
-# scan ends at the first longer entry), a same-length name differing in one
-# char, and a single-char name shorter than every entry.
+# builtin_lookup picks a bucket by the name's first letter and compares the
+# length and then the chars of each record in it (tests/test_names.py walks
+# every table entry). These names exercise the miss paths: a prefix / suffix
+# of a builtin, a same-length name differing in one char, and a single-char
+# name.
 
 @pytest.mark.parametrize("name", [
     "ran",   # prefix of "range"
@@ -3218,19 +3218,26 @@ def test_cmp_strings(h):
 
 
 def test_hex_zero(h):
-    assert _eval_str(h, "HEX(0)") == b"0x00"
+    assert _eval_str(h, "HEX(0)") == b"0X00"
 
 
 def test_hex_small_positive(h):
-    assert _eval_str(h, "HEX(15)") == b"0x0f"
+    assert _eval_str(h, "HEX(15)") == b"0X0F"
 
 
 def test_hex_negative(h):
-    assert _eval_str(h, "HEX(-1)") == b"-0x01"
+    assert _eval_str(h, "HEX(-1)") == b"-0X01"
 
 
 def test_hex_large(h):
-    assert _eval_str(h, "HEX(256)") == b"0x0100"
+    assert _eval_str(h, "HEX(256)") == b"0X0100"
+
+
+def test_hex_round_trips_through_the_lexer(h):
+    """The output is upper case — the only letters the C64 screen shows —
+    and is itself a literal the lexer reads back."""
+    assert _eval_str(h, "HEX(48879)") == b"0XBEEF"
+    assert _eval(h, "0XBEEF") == 48879
 
 
 # --- Stage 11: augmented assignment ---------------------------------------
