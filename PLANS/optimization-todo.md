@@ -1,6 +1,6 @@
 # Optimoinnin TODO: jäljelle jääneet kohteet ja escape-merkkien isot kirjaimet
 
-Tila: **toteutettu 2026-12-23** lukuun ottamatta kohtia A5a–c, S1, E1 ja B2 (ks. "Toteutus" alla). Loppuosa tiedostosta on alkuperäinen arvio, säilytetty vertailua varten.
+Tila: **toteutettu 2026-12-23** lukuun ottamatta kohtia A5a–c, S1 ja B2 (ks. "Toteutus" alla); E1 on ratkaistu toisin (merkintä osoittimien käännöllä). Loppuosa tiedostosta on alkuperäinen arvio, säilytetty vertailua varten.
 Lähtötila: commit `3007feb` + nimihaun optimointi (ydin 26 586 tavua, `kernel_end` = `$6FD9`, 2 144 testiä).
 
 ## Toteutus (2026-12-23)
@@ -50,7 +50,7 @@ Kohdittain:
 | A5b | ei tehty | sama syy: +12…+36 tavua, hyöty nyt noin 0,5–1 % |
 | A5c | ei tehty | suuri riski (jokainen V4'-rutiini pitäisi käydä läpi), hyöty kutistui samassa suhteessa |
 | S1 | ei tehty | +21 tavua noin 1 %:n hyödystä; sivurajaan on 141 tavua ja ne kannattaa säästää |
-| E1 | ei tehty | vaatii suunnittelun. Mitattu: GC on 6–9 % sykleistä; `gc_mark` 71–77 000 sykliä per ajo (noin 5 kokonaista kierrosta varattujen listan yli). Jakson pidentäminen maksaisi kekoa (kuolleita kahvoja 8 tavua/kpl), joten oikea korjaus on merkintävaiheen kierrosmäärä, ei jaksotus |
+| E1 | tehty toisin (2026-12-23) | merkintä on nyt syvyyssuuntainen kulku osoittimien käännöllä (Deutsch–Schorr–Waite, `gc_mark_w3`): ei pinoa, ei lisämuistia, hinta O(elävät paikat). `gc_mark` 78 000 → 18 000 sykliä per ajo, ohjelmat −2,8…−5,3 %; 150 sisäkkäistä listaa 4,27 M → 0,13 M sykliä per ajo. Hinta: +125 tavua, eli sivu kekoa (keko alkaa `$6E00`; sivussa 164 tavua vapaana). Heikko kohta: noin 600 sykliä per säiliö, joten leveä, pienistä säiliöistä koostuva rakenne ei nopeutunut (120 dictiä listassa: +3 %). Jatkokeino, ei tehty: säiliö, jonka lapset ovat kaikki lehtiä, ilman laskeutumista (arvio +45 tavua). Alkuperäinen huomio: vaatii suunnittelun. Mitattu: GC on 6–9 % sykleistä; `gc_mark` 71–77 000 sykliä per ajo (noin 5 kokonaista kierrosta varattujen listan yli). Jakson pidentäminen maksaisi kekoa (kuolleita kahvoja 8 tavua/kpl), joten oikea korjaus on merkintävaiheen kierrosmäärä, ei jaksotus |
 | B2 | ei tehty | B1 poisti tarpeen kutsuissa (`heap_realloc` 101–127 → 6 kutsua); jäljelle jää listan kasvu, joka kaksinkertaistuu ja on siksi harvinainen |
 
 Sivuvaikutukset, jotka eivät olleet listalla:
@@ -304,3 +304,47 @@ Sama periaate kuin nimen luvussa: laiska olio tehdään vain, kun lauseke voi ol
 - **Vaihtoehto:** keruuväli suhteessa elävien kahvojen määrään (esimerkiksi vähintään 256 tai neljännes elävistä). Pienissä ohjelmissa ei muutosta, isoissa keruun osuus pysyy rajattuna.
 - **Koko:** +15…+25 tavua.
 - **Riski:** keski: muuttaa muistinkäytön käyttäytymistä.
+
+## G — Roskienkeruun jatkokandidaatit (kirjattu 2026-12-23, ei toteutettu)
+
+Tilanne osoittimien käännön jälkeen (`gc_mark_w3`, gc.asm). Jakaumat on mitattu py65:llä; **parannusten hyödyt ja tavumäärät ovat arvioita näistä jakaumista — yhtäkään ei ole kokeiltu.** Sivussa on 164 tavua vapaana (ydin 25 949 tavua, keko alkaa `$6E00`).
+
+| Ohjelma | Merkintä | Lakaisu | Säiliöitä käyty | Niistä vain lehtiä sisältäviä | Pituus talletettu lohkon loppuun |
+|---|---|---|---|---|---|
+| loop | 1,7 % | 3,3 % | 16 | 12 | 8 |
+| func | 1,1 % | 2,2 % | 46 | 36 | 32 |
+| attr | 0,5 % | 1,6 % | 16 | 10 | 12 |
+| 120 dictiä listassa (`<"A":I,"B":[I,I]>`) | 15,8 % | 4,1 % | 1 752 | 879 | 1 305 |
+
+Prosentit ovat osuuksia ohjelman koko ajoajasta, lukumäärät koko ajon summia (2–5 keruuta). Tavallisissa ohjelmissa merkintä on siis enää 0,5–1,7 % ja lakaisu sitä kalliimpi. Dictilistassa noin kaksi kolmasosaa merkinnän ajasta on laskeutumista ja paluuta, noin 540 sykliä per säiliö; yksi paikka maksaa noin 100 sykliä.
+
+### G1 — Lehtisäiliö ilman laskeutumista
+
+- **Havainto:** vähintään puolet käydyistä säiliöistä sisältää vain lehtiä (tyypillisesti dictin avain–arvo-pari). Niihin laskeutuminen (paikan ja `O_LEN`in lainaus, palautus) on turhaa.
+- **Idea:** ennen laskeutumista lapsen paikat käydään läpi vanhemmasta käsin ja lehdet merkitään; varsinainen laskeutuminen tehdään vasta, jos vastaan tulee merkitsemätön säiliö. Rajaus alle 128 paikan säiliöihin pitää indeksoinnin Y-rekisterissä. Tarvitsee toisen lohko-osoittimen ja lapsenlapsen kahvaosoittimen: nollasivun tila on tiukalla.
+- **Arvio:** merkintä −28 % dictilistassa (koko ohjelma noin −4 %), +45…60 tavua.
+
+### G2 — Pituuden palautus vasta kun säiliö on käyty
+
+- **Havainto:** vanhemman `O_LEN` palautetaan jokaisen säiliölapsen jälkeen ja talletetaan uudelleen seuraavan kohdalla (`_gm_cap` ja `_gm_tailp` kahdesti per lapsi). 120 lapsen lista tekee sen 120 kertaa. Pituus on talletettu lohkon loppuun 75 %:ssa laskeutumisista, eli hitaampi polku on yleisempi.
+- **Idea:** paluussa `O_LEN` jätetään rikki ja nollasivun lippu kertoo, että nykyinen säiliö on "likainen"; seuraava laskeutuminen kirjoittaa vain uuden offsetin, ja pituus palautetaan kerran, kun säiliön paikat loppuvat.
+- **Arvio:** merkintä −15…20 % dictilistassa, +15…20 tavua. Ei hyötyä säiliölle, jolla on yksi säiliölapsi.
+
+### G3 — Paikkasilmukan tiivistys
+
+- **Idea:** `_gm_visit` auki silmukkaan (aliohjelmakutsu pois; juuren käsittely kahdentuu noin 25 tavulla), offsetin alatavu Y:ssä muistipaikan `B3` sijaan.
+- **Arvio:** noin 100 → 75 sykliä per paikka. Merkitystä vain isoille lukulistoille; alle 0,5 % koko ohjelmasta.
+
+### G4 — Lakaisu ei kirjoita ehjää linkkiä uudelleen
+
+- **Havainto:** `gc_sweep` käy kaikki kahvat (myös roskat), noin 86 sykliä per kahva, ja kirjoittaa jokaisen eloonjääneen `H_NEXT`in edeltäjäänsä, vaikka linkki olisi jo oikea.
+- **Idea:** kirjoitus vain, kun edellinen kahva vapautettiin.
+- **Arvio:** lakaisu −20…25 %, alle 1 % koko ohjelmasta. Tavuja muutama.
+
+### Hylätty: keruuvälin pidentäminen
+
+Puolittaisi keruun kustannuksen, mutta kahvataulu ei kutistu koskaan: 256 ylimääräistä kuollutta kahvaa veisi pysyvästi 2 kilotavua kekoa.
+
+### Suositus
+
+Ei mitään näistä nyt: vapaat tavut ovat paremmassa käytössä `ARGS`illa ja floatin `3.0`-tulostuksella (ks. `language-inconsistencies.md`). G1 (ja sen jälkeen G2) kannattaa ottaa esiin, jos oikeat ohjelmat pitävät elossa satoja dictejä kerrallaan.

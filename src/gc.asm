@@ -10,15 +10,11 @@
 // Dead handles live on FREE_HEAD. gc_sweep moves unmarked handles from
 // RESERVED to FREE in a single pass.
 //
-// Transitive marking for containers uses a tri-color invariant:
-//   white = !MARKED            (unreachable so far)
-//   gray  =  MARKED |  GRAY    (reachable, children not yet traced)
-//   black =  MARKED & !GRAY    (reachable, children traced)
-//
-// Phase 1 turns the roots gray. Phase 2 scans the RESERVED list,
-// turning gray container handles black and pushing children gray. Phase 2
-// repeats until a full scan finds no gray — fixed-point on the GRAY bit.
-// O(N²) worst case, fine for our handle counts.
+// Marking is a depth-first walk from each root with POINTER REVERSAL
+// (Deutsch-Schorr-Waite): no stack, no worklist, no extra byte per object.
+// Every live container is entered once and every slot read once, so a run
+// costs O(live slots) whatever the shape or the allocation order of the
+// graph — garbage is never looked at.
 // -----------------------------------------------------------------------------
 
 #importonce
@@ -26,34 +22,46 @@
 #import "stacks.asm"
 
 // -----------------------------------------------------------------------------
-// gc_mark — transitive mark of every reachable handle from the RS root set.
+// gc_mark — set FLAG_MARKED on every handle reachable from the roots.
 //
-// Phase 1: walk RS, OR FLAG_MARKED|FLAG_GRAY into each root's H_FLAGS.
-// Phase 2: scan the RESERVED list. For each GRAY handle, clear GRAY (black);
-//          if it's a container, OR MARKED|GRAY into each child that isn't
-//          already MARKED. Repeat until a clean pass finds zero gray handles.
+// The walk (gc_mark_w3). A container is TUPLE / LIST / DICT / REF / SUB: a
+// block of O_LEN, then O_LEN two-byte handle slots (0 = empty). The slots of
+// the current container CUR are read from the last one down. A leaf child is
+// just marked. An unmarked container child is marked and becomes CUR; the
+// way back is kept inside the container we leave:
 //
-// At exit, every reachable handle on RESERVED has FLAG_MARKED set and
-// FLAG_GRAY clear. Static handles (off RESERVED) may retain FLAG_GRAY — that's
-// harmless because no other code reads it.
+//   the slot we leave through  <- PREV, the handle of CUR's own parent
+//   CUR's O_LEN                <- OFF, the byte offset of that slot
+//   CUR's length               -> the block's last two bytes, when the block
+//                                 has slack (H_SIZE > 2 + 2*O_LEN); bit 0 of
+//                                 the saved OFF is set then (offsets are even)
+//                              -> nowhere when the block is full: the length
+//                                 is (H_SIZE - 2) / 2
 //
-// Leaf helper contract:
-//   in:  RSP, RESERVED_HEAD, handle topology.
-//   out: All reachable RESERVED handles end up in the black state (MARKED set,
-//        GRAY clear). Other flag bits preserved.
-//   clobbers: A, X, Y, W0-W3, B0. No allocation, no V4' sub-calls.
+// (Three words a level, and only two of them are the container's own to
+// lend — the slot, whose content is in a register, and O_LEN. The third
+// comes from the capacity that H_SIZE records.) When CUR's slots run out,
+// the parent's O_LEN and slot get their values back and its scan goes on
+// one slot lower.
+//
+// While a root's walk runs, the containers on the path from the root to CUR
+// have a wrong O_LEN and one wrong slot: nothing else may read a container
+// during gc_mark (no interrupt handler does). An unused capacity slot can be
+// left holding a stale length — the bytes past O_LEN mean nothing.
+//
+// Statics are never on RESERVED; their FLAG_MARKED stays set from the first
+// run on, which is harmless (and no static is a container).
+//
+//   in:  the roots (task_gc_mark_all).
+//   out: FLAG_MARKED on every reachable handle; every block as it was.
+//   clobbers: A, X, Y, W0-W3, B0-B7, $0A/$0B, TB_PTR. No allocation, no
+//             frame; the HW stack it uses does not depend on the graph.
 // -----------------------------------------------------------------------------
 gc_mark:
-    // --- Phase 1: roots → gray. ------------------------------------
-    // Every active task's RS, channels and console buffer, plus the kernel
-    // root slots (KROOTS). Marked here, NOT at gc_mark_phase2 — phase 2
-    // re-enters that label until a clean pass, and re-graying the roots
-    // each pass would never converge.
-    jsr task_gc_mark_all
-    jmp gc_mark_phase2
+    jmp task_gc_mark_all
 
-// gc_mark_rs_range — gray every non-null handle in RS slots [W0 .. ($0A:$0B)).
-// Leaf; clobbers A, X, Y, W0, W1. (task.asm sets up W0/$0A/$0B per task.)
+// gc_mark_rs_range — mark from every handle in the RS slots [W0 .. ($0A:$0B)).
+// (task.asm sets W0 / $0A:$0B per task; gc_mark_w3 leaves them alone.)
 gc_mark_rs_range:
 _gmrr_loop:
     sec
@@ -61,165 +69,255 @@ _gmrr_loop:
     sbc $0A
     lda W0+1
     sbc $0B
-    bcs _gmrr_done                   // W0 >= end
+    bcs _gm_rts                      // W0 >= end
     ldy #0
     lda (W0),y
-    sta W1
+    sta W3
     iny
     lda (W0),y
-    sta W1+1
-    lda W1
-    ora W1+1
-    beq _gmrr_skip                   // null placeholder root
-    ldy #H_FLAGS
-    lda (W1),y
-    ora #FLAG_MARKED|FLAG_GRAY
-    sta (W1),y
-_gmrr_skip:
+    sta W3+1
+    jsr gc_mark_w3                   // (0 = an empty root slot)
     clc
     lda W0
     adc #2
     sta W0
     bcc _gmrr_loop
     inc W0+1
-    jmp _gmrr_loop
-_gmrr_done:
-    rts
+    bne _gmrr_loop                   // (always: RS is not in page 0)
 
-    // --- Phase 2: drain gray → black, propagating to children. -----
-gc_mark_phase2:
-    lda #0
-    sta B0                       // saw_gray flag for this pass
-
-    lda RESERVED_HEAD
-    sta W0
-    lda RESERVED_HEAD+1
-    sta W0+1
-
-gc_mark_p2_loop:
-    lda W0
-    ora W0+1
-    beq gc_mark_p2_pass_done
-
+// _gm_visit — mark the handle in W3 (0 = none; no handle lives in page 0).
+//   out: C clear = it was unmarked and is a container; C set = nothing more
+//        to do (none, marked before, or a leaf).
+//   clobbers: A, Y.
+_gm_visit:
+    lda W3+1
+    beq _gv_no
     ldy #H_FLAGS
-    lda (W0),y
-    and #FLAG_GRAY
-    beq gc_mark_p2_advance       // not gray → skip
-
-    inc B0                       // record that we did work
-    ldy #H_FLAGS
-    lda (W0),y
-    and #FLAG_GRAY ^ $FF         // clear GRAY (gray → black)
-    sta (W0),y
-
-    // Type dispatch: container types carry handle children. Tuples and lists
-    // share the "N consecutive 16-bit handles" payload shape, so a single
-    // tracer (`_gc_trace_array`) handles both. When TYPE_DICT lands it'll need
-    // its own tracer because of the differing layout.
-    //
-    // Leaf types (TYPE_INT, TYPE_STR, TYPE_BOOL, TYPE_NONE, TYPE_FLOAT) skip
-    // tracing — they have no child handles. The mark bit is already set above.
-    ldy #H_TYPE
-    lda (W0),y
-    cmp #TYPE_TUPLE
-    beq _gc_mark_trace_array
-    cmp #TYPE_LIST
-    beq _gc_mark_trace_array
-    cmp #TYPE_DICT
-    beq _gc_mark_trace_array
-    cmp #TYPE_REF
-    beq _gc_mark_trace_array
-    cmp #TYPE_SUB
-    bne gc_mark_p2_advance
-_gc_mark_trace_array:
-    jsr _gc_trace_array
-
-gc_mark_p2_advance:
-    ldy #H_NEXT
-    lda (W0),y
-    sta W1
-    iny
-    lda (W0),y
-    sta W0+1
-    lda W1
-    sta W0
-    jmp gc_mark_p2_loop
-
-gc_mark_p2_pass_done:
-    lda B0
-    bne gc_mark_phase2           // saw gray → repeat from top of RESERVED
+    lda (W3),y
+    bmi _gv_no                       // marked: seen before (also ends cycles)
+    ora #FLAG_MARKED
+    sta (W3),y
+    dey                              // H_TYPE
+    lda (W3),y
+    sec
+    sbc #TYPE_TUPLE
+    cmp #3
+    bcc _gv_rts                      // TUPLE, LIST, DICT
+    sbc #TYPE_REF - TYPE_TUPLE
+    cmp #2                           // REF, SUB: C clear
     rts
+_gv_no:
+    sec
+_gv_rts:
+    rts
+.errorif FLAG_MARKED != $80 || H_TYPE != H_FLAGS - 1, "_gm_visit: bmi tests FLAG_MARKED, dey goes from H_FLAGS to H_TYPE"
+.errorif TYPE_LIST != TYPE_TUPLE + 1 || TYPE_DICT != TYPE_TUPLE + 2 || TYPE_SUB != TYPE_REF + 1 || TYPE_REF < TYPE_TUPLE + 3, "_gm_visit: the container types are two ranges"
 
-// -----------------------------------------------------------------------------
-// _gc_trace_array — for each child handle in the sequence container at W0, OR
-// MARKED|GRAY into the child's H_FLAGS (unless already MARKED). Null slots
-// are skipped. Generic over TYPE_TUPLE and TYPE_LIST — they share a payload
-// shape (N consecutive 16-bit handles).
-//
-// Leaf-helper contract:
-//   in:  W0 = container handle. Caller has already cleared its GRAY bit.
-//   clobbers: A, X, Y, W2, W3 (W0 / W1 preserved).
-// -----------------------------------------------------------------------------
-_gc_trace_array:
-    jsr block_w0_to_w2           // W2 = block; A = O_LEN low, Y = 0
-    sta B6
-    iny
-    lda (W2),y
+// The walk's registers:
+//   W1      CUR   the container being scanned (handle)
+//   B6:B7   its block
+//   B2:B3   OFF   byte offset in the block of the slot being read (hi:lo);
+//                 slots are at 2, 4, .. 2*O_LEN, so 0 = all of them read
+//   W2      the block, its high byte raised by B2: (W2),y with Y = B3 is
+//           the slot (also _gm_tailp's pointer)
+//   W3      the child / the handle being visited
+//   B0:B1   PREV  CUR's parent (B1 = 0: CUR is the root)
+//   B4:B5   scratch: capacity and length
+
+// _gm_base — B6:B7 = CUR's block. Out: Y = 0.
+_gm_base:
+    ldy #H_PTR+1
+    lda (W1),y
     sta B7
-    ora B6
-    beq _gtt_done
+    dey
+    lda (W1),y
+    sta B6
+    rts
+.errorif H_PTR != 0, "_gm_base leaves Y = 0"
 
+// _gm_ptr — W2 for the slot at OFF.
+_gm_ptr:
+    lda B6
+    sta W2
+    clc
+    lda B7
+    adc B2
+    sta W2+1
+_gm_rts:
+    rts
+
+// _gm_cap — B4:B5 = (H_SIZE - 2) / 2: the slots CUR's block has room for.
+// Out: Y = 0.
+_gm_cap:
+    ldy #H_SIZE
+    clc
+    lda (W1),y
+    sbc #O_HEADER - 1
+    sta B4
+    iny
+    lda (W1),y
+    sbc #0
+    lsr
+    sta B5
+    ror B4
+    ldy #0
+    rts
+
+// _gm_tailp — W2 = block + 2 * B4:B5: the last slot the block has room for
+// (not one of CUR's when there is slack). Out: Y = 0.
+_gm_tailp:
+    lda B4
+    asl
+    sta W2
+    lda B5
+    rol
+    sta W2+1
     clc
     lda W2
-    adc #O_HEADER
+    adc B6
     sta W2
-    bcc !+
-    inc W2+1
-!:
-
-_gtt_loop:
+    lda W2+1
+    adc B7
+    sta W2+1
     ldy #0
+    rts
+.errorif O_HEADER != 2 || O_LEN != 0, "gc_mark: slot n is at offset 2n + 2, the capacity slot at 2 * capacity"
+
+// -----------------------------------------------------------------------------
+// gc_mark_w3 — mark everything reachable from the handle in W3 (0 = none).
+//   clobbers: A, Y, W1-W3, B0-B7. Preserves X, W0, $0A/$0B.
+// -----------------------------------------------------------------------------
+gc_mark_w3:
+    lda #0
+    sta B1                           // the root has no parent
+    jsr _gm_visit
+    bcs _gm_rts
+
+_gm_enter:                           // W3 = a container, just marked
+    lda W3
+    sta W1
+    lda W3+1
+    sta W1+1
+    jsr _gm_base
+    lda (B6),y
+    asl
+    sta B3
+    iny
+    lda (B6),y
+    rol
+    sta B2                           // OFF = 2 * O_LEN: the last slot
+    jsr _gm_ptr
+
+_gm_scan:
+    ldy B3
+    bne _gm_slot
+    lda B2
+    beq _gm_up                       // OFF = 0: CUR is done
+_gm_slot:
     lda (W2),y
     sta W3
     iny
     lda (W2),y
     sta W3+1
-
-    // Skip null slots.
-    lda W3
-    ora W3+1
-    beq _gtt_advance
-
-    // If already marked, leave it alone (cycle break).
-    ldy #H_FLAGS
-    lda (W3),y
-    and #FLAG_MARKED
-    bne _gtt_advance
-
-    ldy #H_FLAGS
-    lda (W3),y
-    ora #FLAG_MARKED|FLAG_GRAY
-    sta (W3),y
-
-_gtt_advance:
-    clc
-    lda W2
-    adc #2
-    sta W2
-    bcc !+
-    inc W2+1
-!:
-    // 16-bit dec on B6:B7; loop while non-zero.
-    lda B6
+    jsr _gm_visit
+    bcc _gm_down
+_gm_step:                            // OFF -= 2
+    lda B3
     bne !+
-    dec B7
+    dec B2
+    dec W2+1
 !:
-    dec B6
-    lda B6
-    ora B7
-    bne _gtt_loop
-_gtt_done:
+    dec B3
+    dec B3
+    jmp _gm_scan
+
+    // --- Down: into the container in W3. --------------------------------
+_gm_down:
+    ldy B3
+    lda B0
+    sta (W2),y
+    iny
+    lda B1
+    sta (W2),y                       // the slot keeps PREV
+    jsr _gm_cap                      // Y = 0
+    lda (B6),y
+    cmp B4
+    bne _gm_park
+    iny
+    lda (B6),y
+    dey
+    cmp B5
+    beq _gm_full                     // no slack: the length is the capacity
+_gm_park:
+    jsr _gm_tailp                    // Y = 0
+    lda (B6),y
+    sta (W2),y
+    iny
+    lda (B6),y
+    sta (W2),y                       // the unused last slot keeps the length
+    inc B3                           // … and bit 0 of the saved OFF says so
+_gm_full:
+    ldy #0
+    lda B3
+    sta (B6),y
+    iny
+    lda B2
+    sta (B6),y                       // O_LEN keeps OFF
+    lda W1
+    sta B0
+    lda W1+1
+    sta B1                           // PREV = CUR
+    bne _gm_enter                    // (always)
+
+    // --- Up: CUR is done; back to its parent, if it has one. -------------
+_gm_up:
+    lda B1
+    bne !+
     rts
+!:
+    lda W1
+    sta W3
+    lda W1+1
+    sta W3+1                         // W3 = the child we come back from
+    lda B0
+    sta W1
+    lda B1
+    sta W1+1                         // CUR = the parent
+    jsr _gm_base                     // Y = 0
+    lda (B6),y
+    sta B3
+    iny
+    lda (B6),y
+    sta B2                           // OFF, bit 0 = the length was parked
+    jsr _gm_cap                      // B4:B5 = the length of a full block; Y = 0
+    lsr B3
+    bcc !+
+    jsr _gm_tailp
+    lda (W2),y
+    sta B4
+    iny
+    lda (W2),y
+    sta B5
+    dey
+!:
+    asl B3                           // OFF without the bit
+    lda B4
+    sta (B6),y
+    iny
+    lda B5
+    sta (B6),y                       // O_LEN is the length again
+    jsr _gm_ptr
+    ldy B3
+    lda (W2),y
+    sta B0
+    lda W3
+    sta (W2),y
+    iny
+    lda (W2),y
+    sta B1                           // PREV = what the slot kept
+    lda W3+1
+    sta (W2),y                       // the slot is the child again
+    jmp _gm_step
 
 // -----------------------------------------------------------------------------
 // gc_sweep — walk the reserved list once, splitting into survivors and garbage.

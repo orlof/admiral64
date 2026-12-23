@@ -189,6 +189,10 @@ Positions given by the user on these (2026-12-23, after the commit `2fefda6`):
   text, append `.0` when there was none), so it fits in the 33 bytes left.
   Not decided to implement yet.
 
+Budget since the pointer-reversal marker (gc.asm, 2026-12-23): the kernel is
+25 949 bytes, the heap starts at `$6E00` and **164 bytes are left in the
+page** — `ARGS` (about 100) and the `3.0` rendering (about 26) both fit.
+
 Where savings might still come from (seen while reading, not measured): merging
 `_bstr_list` / `_bstr_tuple` into one table-driven opener and the hand-rolled
 element fetch in `_bstr_render_seq` (builtins.asm); the `lda / jsr

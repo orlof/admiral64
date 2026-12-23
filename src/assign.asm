@@ -13,7 +13,7 @@
 //                  tuple recursively unpacks the corresponding RHS sequence.
 //
 // GC: TYPE_REF / TYPE_SUB use the same 2-handle payload shape as a 2-tuple,
-// so gc_mark walks them via the existing tuple tracer.
+// so gc_mark walks them like any other container.
 //
 // `eval` is the universal "give me a value" call — it's idempotent on
 // already-evaluated handles (TYPE_INT, TYPE_LIST, ...) so call sites can

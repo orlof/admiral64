@@ -197,7 +197,7 @@ _aii_src:
 // _alloc_tick — what every allocation starts with: the retry marker cleared,
 // and on every 256th call a mark+sweep (no compact — that is for OOM and
 // `MEM()`), which keeps the handle peak close to the live set. The collector
-// clobbers W0..W3, B0, B6, B7, hence the frame around it.
+// clobbers W0..W3 and B0..B7, hence the frame around it.
 // _alloc_retry — an allocation did not fit: gc_collect and return for one
 // more try, or ERR_OOM if this call has collected already.
 // -----------------------------------------------------------------------------

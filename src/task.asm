@@ -601,7 +601,8 @@ _tex_pick:
 // task_gc_mark_all — mark the roots of every active task (RS, channels,
 // console buffer) and the kernel root slots. Running task uses its live
 // RSP; suspended tasks use the RSP saved in their ZP block (offset 2 =
-// where $04 lands). FS is not GC-scanned. Clobbers A,X,Y,W0,W1,$0A,$0B.
+// where $04 lands). FS is not GC-scanned. Each root goes through gc_mark_w3
+// (gc.asm), which keeps X, W0 and $0A/$0B. Clobbers A,X,Y,W0-W3,B0-B7,$0A,$0B.
 // -----------------------------------------------------------------------------
 task_gc_mark_all:
     lda #0
@@ -637,20 +638,20 @@ _tgma_walk:
     jsr gc_mark_rs_range
     ldx _tgma_i
     lda t_wait_lo,x
-    sta W1
+    sta W3
     lda t_wait_hi,x
-    sta W1+1
-    jsr _tgma_gray_w1
+    sta W3+1
+    jsr gc_mark_w3
     lda t_res_lo,x
-    sta W1
+    sta W3
     lda t_res_hi,x
-    sta W1+1
-    jsr _tgma_gray_w1
+    sta W3+1
+    jsr gc_mark_w3
     lda t_scr_lo,x
-    sta W1
+    sta W3
     lda t_scr_hi,x
-    sta W1+1
-    jsr _tgma_gray_w1                // the task's console buffer (0 = none)
+    sta W3+1
+    jsr gc_mark_w3                // the task's console buffer (0 = none)
 _tgma_next:
     inc _tgma_i
     lda _tgma_i
@@ -660,26 +661,14 @@ _tgma_next:
     ldx #2*KROOT_COUNT-2
 _tgma_kr:
     lda KROOTS,x
-    sta W1
+    sta W3
     lda KROOTS+1,x
-    sta W1+1
-    jsr _tgma_gray_w1
+    sta W3+1
+    jsr gc_mark_w3
     dex
     dex
     bpl _tgma_kr
     rts
-// _tgma_gray_w1 — gray the handle in W1 unless it is 0. Preserves X.
-_tgma_gray_w1:
-    lda W1
-    ora W1+1
-    beq _tgg_rts
-    ldy #H_FLAGS
-    lda (W1),y
-    ora #FLAG_MARKED|FLAG_GRAY
-    sta (W1),y
-_tgg_rts:
-    rts
-
 // =============================================================================
 // Builtins.
 // =============================================================================
@@ -745,7 +734,7 @@ _bsp_got:
     // put it on the list. The block STAYS on the list until the task is
     // complete (unlinked just before t_state = 1 below): the allocations in
     // between can panic with ERR_OOM, and a block taken off the list by then
-    // would be lost for good. gc_collect clobbers W0-W3; the body is rooted
+    // would be lost for good. gc_collect clobbers W0-W3 / B0-B7; the body is rooted
     // as an argument on the caller RS and saved in t_func.
     lda tb_free+1                    // (no block lives in page 0)
     bne _bsp_have_blk

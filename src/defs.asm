@@ -256,11 +256,8 @@
 
 // --- Handle flag bits --------------------------------------------------------
 .const FLAG_MARKED = $80   // GC mark bit
-.const FLAG_GRAY   = $40   // GC tri-color worklist bit — set during phase 1 of
-                           // gc_mark on roots and on newly-discovered children;
-                           // cleared in phase 2 once children traced.
-                           // $20 is free (was FLAG_PINNED: plugin payloads
-                           // no longer need pinning — see plugin_rt.asm).
+                           // $40 is free (was FLAG_GRAY: gc_mark's walk
+                           // reverses pointers and needs no worklist bit).
 .const FLAG_RENDERING = $10   // currently inside a str-render call on this
                               // container — set by builtin_str on entry to
                               // _bstr_list / _bstr_tuple / _bstr_dict, cleared

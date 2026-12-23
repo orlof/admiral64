@@ -21,7 +21,6 @@ from test_int_add import (
 from test_str import place_str
 
 FLAG_MARKED = 0x80
-FLAG_GRAY = 0x40
 
 
 def place_tuple(h, addr: int, child_handles: list[int]) -> int:
@@ -257,8 +256,8 @@ def test_partial_fill_traces_only_set_children(h):
     assert h.read_bytes(new_child_obj + O_HEADER, 2) == [0xCA, 0xFE]
 
 
-def test_no_gray_bit_remains_on_reserved_handles(h):
-    """After gc_mark, every reserved handle is black (MARKED, !GRAY)."""
+def test_only_the_mark_bit_is_set_on_reserved_handles(h):
+    """After gc_mark a reachable handle has FLAG_MARKED and nothing else."""
     child = h.alloc_str(1)
     h.rs_push(child)
     t = h.alloc_tuple(1)
@@ -269,10 +268,8 @@ def test_no_gray_bit_remains_on_reserved_handles(h):
 
     h.call("gc_mark")
 
-    assert h.mpu.memory[t + H_FLAGS] & FLAG_GRAY == 0
-    assert h.mpu.memory[child + H_FLAGS] & FLAG_GRAY == 0
-    assert h.mpu.memory[t + H_FLAGS] & FLAG_MARKED == FLAG_MARKED
-    assert h.mpu.memory[child + H_FLAGS] & FLAG_MARKED == FLAG_MARKED
+    assert h.mpu.memory[t + H_FLAGS] == FLAG_MARKED
+    assert h.mpu.memory[child + H_FLAGS] == FLAG_MARKED
 
 
 # --- val_eq on tuples --------------------------------------------------------

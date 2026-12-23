@@ -171,7 +171,7 @@ Both software stacks grow down; a push pre-decrements. There is no fixed stack r
 | 2 | `H_SIZE` | Bytes reserved for the block, header included — or the value's high 16 bits |
 | 4 | `H_NEXT` | Link in the reserved or the free list |
 | 6 | `H_TYPE` | Type tag |
-| 7 | `H_FLAGS` | `FLAG_MARKED` `$80`, `FLAG_GRAY` `$40` (GC), `FLAG_RENDERING` `$10` (cycle guard while `STR`/`PRINT` renders a container; `render_unflag_all` clears it after a panic), `FLAG_LAZY` `$20` (a tuple whose items may still be lazy targets — see "Lazy values"). The rest are free |
+| 7 | `H_FLAGS` | `FLAG_MARKED` `$80` (GC; `$40` is free), `FLAG_RENDERING` `$10` (cycle guard while `STR`/`PRINT` renders a container; `render_unflag_all` clears it after a panic), `FLAG_LAZY` `$20` (a tuple whose items may still be lazy targets — see "Lazy values"). The rest are free |
 
 **Handles never move.** Only the block a handle points at moves, and only in `gc_compact`.
 
@@ -359,9 +359,11 @@ Data is bump-allocated upward from `HEAP_BASE`; handles are carved downward from
 
 `gc_collect` = mark, sweep, compact.
 
-1. **Mark** — tri-colour, using `FLAG_MARKED` and `FLAG_GRAY`.
+1. **Mark** — a depth-first walk from every root that sets `FLAG_MARKED`, with pointer reversal (Deutsch–Schorr–Waite): no stack, no worklist, no byte added to any object.
    - *Roots* (`task_gc_mark_all`): for every active task its RS (the live `RSP` for the running task, the saved one for the others), its wait channel `t_wait`, its result channel `t_res` and its console buffer `t_scr`; then the four `KROOTS` slots. Scopes, the lexer's source string and a running task's body are roots because they sit on that task's RS.
-   - *Trace* (`gc_mark_phase2`): scan the reserved list; each gray handle turns black and grays its unmarked children if it is a container; repeat until a pass finds no gray. O(N²) worst case, acceptable at this scale.
+   - *Walk* (`gc_mark_w3`, one call per root): the slots of the current container are read from the last one down. A leaf child is just marked; an unmarked container child (`TUPLE`, `LIST`, `DICT`, `REF`, `SUB`) is marked and becomes the current one. The way back is kept in the container that is left: the slot gets the handle of that container's own parent, `O_LEN` gets the byte offset of the slot, and the length waits in the block's last two bytes when the block has slack (`H_SIZE > 2 + 2·O_LEN`; bit 0 of the saved offset says so) — a full block's length is simply `(H_SIZE − 2) / 2`. A level needs three words and a container has two to lend (the slot, whose content is in a register, and `O_LEN`); the third comes from the capacity `H_SIZE` records. When the slots run out the parent's `O_LEN` and slot are put back and its scan goes on.
+   - Every live container is entered once and every slot read once: a run costs O(live slots), whatever the depth or the allocation order, and garbage is never looked at (18 000 cycles in the profile programs; the list-scanning marker it replaced took 78 000 there and 4.3 M for 150 nested lists). The price is ~600 cycles per container entered, so a wide structure full of small containers is no faster than before.
+   - While a walk runs, the containers between the root and the current one have a wrong `O_LEN` and one wrong slot. Nothing else may read a container during `gc_mark` — no interrupt handler does — and an unused capacity slot may be left holding a stale length. The collector clobbers W0..W3 and B0..B7; every caller is framed or reloads.
 2. **Sweep** — one walk of the reserved list: survivors lose their mark and stay, the rest go to the free list.
 3. **Compact** — one walk in list order, sliding each block down to `GC_DEST` and updating `H_PTR`; `NEXT_DATA` ends at the packed top. Inline ints are skipped — they have nothing to move. No sorting: the list is already in address order.
 
@@ -594,7 +596,7 @@ A plugin is a `TYPE_CODE` object: machine code loaded from disk (`EDIT`, `SORT`,
 | `tests/test_*.py` | About 2320 tests per subsystem; `test_regressions.py` holds one per fixed bug, `test_names.py` covers name lookup, every entry of the static name tables, direct assignment, dict key order and the HW-stack limits |
 | `tools/profile.py` (`make profile`) | Cycles, frames, GC runs and handles for eight small programs in py65; `--frames` / `--routines` break them down, `--save` / `--compare` diff against a baseline |
 
-Where the bytes are (25 836 total, by the file of the routine): builtins 4.5 KB, parser 3.9 KB, array 1.5 KB, disk 1.5 KB, task 1.5 KB, lexer 1.2 KB, admiral 1.1 KB, float 1.0 KB, repl 0.9 KB, alloc 0.7 KB, val 0.7 KB, the name tables 0.7 KB, dict 0.6 KB, everything else 0.5 KB or less each.
+Where the bytes are (25 949 total, by the file of the routine): builtins 4.5 KB, parser 3.9 KB, array 1.5 KB, disk 1.5 KB, task 1.5 KB, lexer 1.2 KB, admiral 1.1 KB, float 1.0 KB, repl 0.9 KB, alloc 0.7 KB, val 0.7 KB, the name tables 0.7 KB, gc 0.7 KB, dict 0.6 KB, everything else 0.5 KB or less each.
 
 Where the time goes: `preamble` + `postamble` cost 760 cycles per V4' call. They were 37–49 % of all cycles in typical programs while every operator, literal, allocation and statement built a frame; with the allocator, the expression parser, the integer operations, name / attribute / subscript reads and stores, every statement and the builtin call's arguments frameless they are 0.3–10 %, and the same programs run in 40–50 % of the cycles (`make profile`; the December 2026 numbers are in `PLANS/optimization-todo.md`). A routine on a hot path that can do without a frame is worth far more than any amount of tightening inside a framed one. What is left: one frame per new dict entry (`dict_set`), two per call of a user function (the call, its scope dict), one per builtin call; the collector (6–9 %); and the lexer, which is paid again for every pass over a loop body.
 
