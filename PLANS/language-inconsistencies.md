@@ -177,6 +177,18 @@ Also small, but a design choice rather than a fix:
   indices; unpacking a string; a float repr that shows `3.0`; arity checks for
   string functions.
 
+Positions given by the user on these (2026-12-23, after the commit `2fefda6`):
+
+- Ordering across type classes (`1 < "A"`): probably nothing wrong with it, if
+  the language defines the order. Not a fix to make unless that changes.
+- An error for a duplicate keyword argument: not important.
+- Whole-number floats as indices: **not wanted** — `L[1.0]` is an error in
+  Python too. Not an inconsistency to fix.
+- A float that renders as `3.0`: wanted. Estimate from reading `float_to_str`
+  (float.asm): about +26 bytes (note a `.` or `E` while measuring the FOUT
+  text, append `.0` when there was none), so it fits in the 33 bytes left.
+  Not decided to implement yet.
+
 Where savings might still come from (seen while reading, not measured): merging
 `_bstr_list` / `_bstr_tuple` into one table-driven opener and the hand-rolled
 element fetch in `_bstr_render_seq` (builtins.asm); the `lda / jsr
