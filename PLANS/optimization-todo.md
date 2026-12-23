@@ -1,0 +1,306 @@
+# Optimoinnin TODO: jäljelle jääneet kohteet ja escape-merkkien isot kirjaimet
+
+Tila: **toteutettu 2026-12-23** lukuun ottamatta kohtia A5a–c, S1, E1 ja B2 (ks. "Toteutus" alla). Loppuosa tiedostosta on alkuperäinen arvio, säilytetty vertailua varten.
+Lähtötila: commit `3007feb` + nimihaun optimointi (ydin 26 586 tavua, `kernel_end` = `$6FD9`, 2 144 testiä).
+
+## Toteutus (2026-12-23)
+
+Lopputila: ydin **26 228 tavua (−358)**, `kernel_end` = `$6E73`, keko alkaa `$6F00` (ennen `$7000`: **+256 tavua kekoa**), 2 182 testiä. Mittaus: `make profile` (`tools/profile.py`).
+
+| Ohjelma | Syklit ennen | Syklit nyt | Muutos | Kehyksiä ennen → nyt |
+|---|---|---|---|---|
+| loop | 9 588 928 | 4 805 816 | −49,9 % | 6 106 → 782 |
+| vars | 15 859 542 | 7 904 399 | −50,2 % | 9 065 → 156 |
+| func | 9 768 215 | 5 433 214 | −44,4 % | 4 774 → 754 |
+| attr | 9 032 720 | 3 580 226 | −60,4 % | 5 895 → 421 |
+| sub | 9 586 362 | 3 760 594 | −60,8 % | 6 461 → 357 |
+| call0 | 7 497 127 | 3 001 317 | −60,0 % | 4 652 → 414 |
+| call2 | 10 188 629 | 4 628 910 | −54,6 % | 6 052 → 616 |
+
+Vaiheittain (kumulatiivinen muutos lähtötilaan, pienin…suurin ohjelma; ytimen koko):
+
+| Vaihe | Kohdat | Syklit | Ydin |
+|---|---|---|---|
+| 1 | A1: kehyksetön allokaattori (`alloc`, `alloc_str`, INT) | −11…−13 % | −191 |
+| 2 | A2, A4, A6: lausekekonteksti — `expr_a` ja NUD/LED-käsittelijät ilman kehystä, INT-vertailu `val_cmp`:n etuosassa, `int_cmp` pois | −24…−40 % | −589 |
+| 3 | A3: binääriset kokonaislukuoperaatiot ilman kehystä (ei yhtä vaan nolla kehystä per operaatio) | −27…−43 % | −564 |
+| 4 | C1, C2: `O.A` ja `L[I]` luetaan suoraan; builtin-kutsu ilman kehystä | attr −50 %, sub −51 % | −551 |
+| 5 | D1: `NAME = expr` / `NAME op= expr` ilman nimioliota; HW-pinon vahti ja siirto FS:lle | −27…−57 % | −326 |
+| 6 | B1: dictin alkukapasiteetti (4, scope 8); yleisimmät lauseet ilman kehystä | −41…−60 % | −348 |
+| 7 | literaalin `×10` yhdellä tavulla, `dict_set` lisää parin omassa kehyksessään, `FOR` hakee alkion ilman kehystä | −44…−61 % | −347 |
+| 8 | F1, F2, F3, T0; käyttämätön `dict_get_proto` pois | sama | −358 |
+
+Kohdittain:
+
+| # | Tila | Huomio |
+|---|---|---|
+| T0 | tehty | `tools/profile.py`, `make profile` (`--frames`, `--routines`, `--save`, `--compare`) |
+| F1 | tehty (b) | kirjaintaitto, +6 tavua; `\N \T \R \X4A` toimivat, `\Q` on virhe |
+| F2 | tehty, laajempana | myös numerot `A`–`F` isoina: `HEX(255)` = `0XFF`, ja lekseri lukee sen takaisin |
+| F3 | tehty | `pack_str_record.py` ja `pack_object.py` muuntavat lähteen isoiksi kirjaimiksi |
+| A1 | tehty | arvio 3,5–8,7 %, toteutui 11–13 % (myös `alloc`/`alloc_str` kehyksettömiksi) |
+| A2 | tehty | lisäksi `×10` yhdellä tavulla kun arvo < 26 |
+| A3 | tehty, pidemmälle | operaatiot kokonaan kehyksettömiä; kehykselliset kaksoset `int_*_f` niille kolmelle kutsujalle, jotka pitävät rekistereitä |
+| A4 | tehty | `int_cmp.asm` poistui |
+| A6 | tehty | `expression` on enää kääre `led_comma`lle |
+| B1 | tehty | arvio 7,5–11 %, toteutui noin 15 % kutsuohjelmissa |
+| C1, C2 | tehty | `dict_attr`, `sub_read`, `_want_lazy` |
+| D1 | tehty | myös lisätty sijoitus (`+=` …) |
+| A5a | ei tehty | kehyksiä on jäljellä 1,5–12 % sykleistä: hyöty olisi alle 0,5 % (arvio oli 2–3 % kun kehyksiä oli 37–49 %), eikä tavuja säästy |
+| A5b | ei tehty | sama syy: +12…+36 tavua, hyöty nyt noin 0,5–1 % |
+| A5c | ei tehty | suuri riski (jokainen V4'-rutiini pitäisi käydä läpi), hyöty kutistui samassa suhteessa |
+| S1 | ei tehty | +21 tavua noin 1 %:n hyödystä; sivurajaan on 141 tavua ja ne kannattaa säästää |
+| E1 | ei tehty | vaatii suunnittelun. Mitattu: GC on 6–9 % sykleistä; `gc_mark` 71–77 000 sykliä per ajo (noin 5 kokonaista kierrosta varattujen listan yli). Jakson pidentäminen maksaisi kekoa (kuolleita kahvoja 8 tavua/kpl), joten oikea korjaus on merkintävaiheen kierrosmäärä, ei jaksotus |
+| B2 | ei tehty | B1 poisti tarpeen kutsuissa (`heap_realloc` 101–127 → 6 kutsua); jäljelle jää listan kasvu, joka kaksinkertaistuu ja on siksi harvinainen |
+
+Sivuvaikutukset, jotka eivät olleet listalla:
+
+- **HW-pino.** Lausekkeiden sisäkkäisyys on nyt 6510:n pinossa eikä FS-kehyksissä. `expr_a` antaa `ERR_STACK`in kun S < `$40`, ja funktiokutsu siirtää pinon FS:lle kun S < `$C0` (`_llp_str_call`). Rekursio toimii syvemmälle kuin ennen (kolme testiohjelmaa: ennen 12 / 8 / 5 tasoa, nyt vähintään 12 kaikissa), ja ylivuoto päättyy aina `ERR_STACK`iin. Testit: `tests/test_names.py`.
+- **`SYS_VAL_CMP`** ei säilytä `RV`:tä kahden INTin vertailussa (SORT ei sitä tarvinnut).
+- `tests/test_exec_shell.py::test_shell_history_survives_a_panic_restart` lopettaa nyt kun tulos näkyy: kiinteällä 60 M askeleella nopeampi tulkki ehti kasvattaa historian yli tuhanteen riviin ja keko täyttyi.
+
+---
+
+Jokainen kohta on itsenäinen muutos, jonka voi toteuttaa, mitata ja hyväksyä tai hylätä erikseen. Riippuvuudet on merkitty.
+
+## Miten lukuja luetaan
+
+**Nopeus** = mitattu kutsumäärä × poistuvat syklit, osuutena ohjelman koko ajoajasta. Kutsumäärät ja nykyhinnat on mitattu py65:llä; säästö per kutsu on laskettu koodista (kehys = `preamble` + `postamble` = 760 sykliä). Toteutunut hyöty pitää mitata kohta kerrallaan.
+
+**Koko** on arvio koodin lukemisen perusteella, ei käännetty tulos.
+
+**Sivuraja ratkaisee, maksaako tavu mitään.** Keko alkaa seuraavalta sivulta ytimen jälkeen (`$7000`). Vapaata on 39 tavua.
+
+- Kasvu ≤ 39 tavua: ei vie kekoa lainkaan.
+- Kasvu 40–295 tavua: vie 256 tavua kekoa (0,8 %).
+- Pienennys ≥ 217 tavua: antaa 256 tavua kekoa takaisin.
+
+**Mittausohjelmat** (sykliä nyt):
+
+| Ohjelma | Sisältö | Syklit | Kehyksiä |
+|---|---|---|---|
+| loop | `FOR` 150 kierrosta, `IF` ja aritmetiikkaa | 9,59 M | 6 106 |
+| vars | `WHILE` 120 kierrosta, 13 muuttujaa, pitkät lausekkeet | 15,86 M | 9 065 |
+| func | sisäkkäiset funktiot, 120 kutsua | 9,77 M | 4 774 |
+| attr | `O.V + O.W`, `O.N = I`, 100 kierrosta | 9,03 M | 5 895 |
+| sub | `L[1] + D["A"]`, `L[2] = I`, 100 kierrosta | 9,59 M | 6 461 |
+| call0 | `F()` 100 kertaa, runko `RETURN 1` | 7,50 M | 4 652 |
+| call2 | `F(X=I,Y=1)` 100 kertaa | 10,19 M | 6 052 |
+
+## Yhteenveto
+
+| # | Kohde | Nopeus | Koko | Riski |
+|---|---|---|---|---|
+| T0 | Mittari repoon | – | 0 | – |
+| F1 | Escape-kirjaimet isoina (`\N \T \R \X`) | – | +2…+6 | pieni |
+| F2 | `HEX()` tulostaa `0X` | – | 0 | pieni (näkyvä muutos) |
+| F3 | Pakkaus muuntaa lähteet isoiksi kirjaimiksi | – | 0 (työkalu) | pieni |
+| B1 | Scope-dictille alkukapasiteetti | 7,5–11,4 % kutsuissa | +4…+10 | pieni |
+| A1 | Kehyksetön `alloc_inline_int` | 3,5–8,7 % | −15…−35 | pieni |
+| A2 | Kehyksetön kokonaislukuliteraali | 0,7–7,2 % | −6…−12 | pieni |
+| A3 | Yksi kehys binäärioperaatiota kohti | 3,0–6,9 % | 0…+25 | keski |
+| A4 | Kokonaislukuvertailun pikapolku | 0–2,4 % | +10…+15 | pieni |
+| A5a | `preamble`/`postamble` ilman pinokierrätystä | 2,2–3,0 % | −6…0 | keski |
+| A5b | Kopiosilmukan aukikirjoitus ×2 / ×4 | 2,3–3,2 % / 3,5–4,9 % | +12 / +36 | pieni |
+| C1 | `O.A`:n luku ilman laiskaa oliota | 13–15 % olio-ohjelmassa | +40…+70 | keski |
+| C2 | `L[I]`:n luku ilman laiskaa oliota | 9–10 % indeksointiohjelmassa | +30…+50 | keski |
+| D1 | Sijoitus ilman nimioliota | 1,8–3,8 % | +50…+90 | keski |
+| S1 | `_df_w3_ind` auki `dict_find`iin | 1–1,5 % | +21 | pieni |
+| E1 | GC:n jaksotus | ≤ 3–5 %, isoissa ohjelmissa enemmän | +15…+25 | keski, vaatii suunnittelun |
+| B2 | `_relink_to_tail` ilman listan läpikäyntiä | vain isoissa keoissa | ? | vaatii suunnittelun |
+| A5c | Pienempi tallennettava rekisterijoukko | jopa 12–15 % | +30…+60 | suuri, vaatii kokeilun |
+| A6 | `expression` ilman täyttä kehystä | 6,6–11,1 % | −10…+40 | suuri |
+
+Nopeus ohjelmittain (% ajoajasta):
+
+| # | loop | vars | func | attr | sub | call0 | call2 |
+|---|---|---|---|---|---|---|---|
+| A1 | 8,7 | 7,5 | 3,5 | 4,3 | 5,6 | 5,1 | 4,5 |
+| A2 | 7,2 | 2,4 | 0,7 | 3,5 | 6,5 | 6,1 | 4,5 |
+| A3 | 6,3 | 6,9 | 3,4 | 3,4 | 3,2 | 3,1 | 3,0 |
+| A4 | 2,4 | 0,6 | 0 | 0,9 | 0,8 | 1,0 | 0,8 |
+| A5a | 2,9 | 2,6 | 2,2 | 2,9 | 3,0 | 2,8 | 2,7 |
+| A5b ×2 | 3,1 | 2,7 | 2,3 | 3,1 | 3,2 | 3,0 | 2,9 |
+| A5b ×4 | 4,6 | 4,1 | 3,5 | 4,7 | 4,9 | 4,5 | 4,3 |
+| A6 | 7,6 | 11,1 | 6,6 | 8,5 | 10,5 | 8,2 | 8,3 |
+| B1 | 0 | 0 | 11,4 | 0 | 0 | 9,8 | 7,5 |
+| C1 | 0 | 0 | 0 | 13–15 | 0 | 0 | 0 |
+| C2 | 0 | 0 | 0 | 0 | 9–10 | 0 | 0 |
+| D1 | 2,2 | 3,3 | 1,8 | 3,1 | 3,0 | 3,8 | 2,8 |
+
+A1–A3 poistavat eri kehyksiä, joten niiden säästöt summautuvat (loop 22 %, vars 17 %, sub 15 %). A5a ja A5b nopeuttavat jäljelle jääviä kehyksiä: niiden hyöty pienenee samassa suhteessa kuin A1–A3 vähentävät kehyksiä.
+
+## Suositeltu järjestys
+
+1. **T0, F1, F2** — virheenkorjaus ja mittari, käytännössä ilmaisia.
+2. **B1, A1, A2** — paras hyöty per tavu; A1 ja A2 pienentävät ydintä.
+3. **A3, A5a, A5b ×2** — kohdat 1–3 yhteensä −35…+28 tavua, eli mahtuvat arvion mukaan nykyiseen sivuun.
+4. **C1, C2, D1** — yhdessä +120…+210 tavua, eli sivu kekoa. Hyöty riippuu siitä, kuinka oliopainotteisia oikeat ohjelmat ovat.
+5. **E1, B2, A5c, A6** — vaativat suunnittelun tai kokeilun ennen kuin niitä voi arvioida.
+
+---
+
+## T0 — Mittari repoon
+
+Profilointiskriptit (ohjelmat, syklit per rutiini, kehysten rakentajat) ovat istunnon väliaikaishakemistossa, eivät repossa. Ilman niitä tämän listan lukuja ei voi toistaa.
+
+- **Muutos:** skriptit `tools/`-hakemistoon ja `make profile`.
+- **Koko:** 0 ydintavua.
+
+## F — Escape-merkkien isot kirjaimet
+
+**Nyt (mitattu):** lekseri tunnistaa escape-kirjaimet vain pieninä (`_lex_esc_chr`: `$78 $6E $74 $72`). C64:n näppäimistö tuottaa kirjaimet koodeina `$41–$5A`, shiftillä `$C1–$DA`, joten koneella ei voi kirjoittaa yhtään kirjain-escapea: `"A\NB"`, `"\X41"`, `"A\TB"` ja `"\R"` antavat virheen 04. Luvuissa `0X1F`, `0B101` ja `1E2` toimivat jo (lekseri taittaa koon). Esimerkeissä on 186 pientä escapea (`\n` 184, `\r` 1, `\x` 1); ne tulevat levylle isäntäkoneen ASCII-tiedostoista.
+
+### F1 — Lekseri hyväksyy isot escape-kirjaimet
+
+- **a)** `ora #$20` rutiiniin `_lex_esc_find` ja taulun `\`-alkio arvoksi `$7C`: **+2 tavua**, +2 sykliä per escape. Sivuvaikutus: neljä ylimääräistä tavua kelpaa aliakseksi (`$7C` = `\`, ohjausmerkit `$02`, `$07`, `$10` = `"`, `'`, `0`).
+- **b)** Taitto vain kirjaimille (`cmp #$40 / bcc / ora #$20`): **+6 tavua**, ainoa alias `$7C`.
+- **c)** Vain isot kirjaimet: 0 tavua, mutta rikkoo esimerkkien ja testien 186+ escapea, ellei F3 muunna niitä. En suosittele.
+- **Hyväksyminen:** `\N \T \R \X4A \x4a` toimivat, `\Q` on yhä virhe; testit `tests/test_lexer.py`; README ja `ARCHITECTURE.md`:n rajoituslista (rivi "String escapes").
+
+### F2 — `HEX()` tulostaa `0X`
+
+**Nyt (mitattu):** `HEX(255)` tulostaa `x`:n koodina `$78`, joka näkyy C64:n ruudulla grafiikkamerkkinä (ruutukoodi `$58`), ei kirjaimena.
+
+- **Muutos:** `lda #$78` → `lda #$58` (`builtins.asm`). **0 tavua.**
+- **Huomio:** näkyvä muutos (`0xFF` → `0XFF`): testit ja README.
+
+### F3 — Pakkaustyökalu muuntaa lähteet isoiksi kirjaimiksi
+
+**Nyt:** `tools/pack_str_record.py` päästää pienet kirjaimet läpi sellaisinaan. Levyllä olevien esimerkkien `\n` ja kuuden tiedoston muut pienet kirjaimet (kommentteja ja `320x200`-tyyppisiä tekstejä) näkyvät EDITissä grafiikkamerkkeinä.
+
+- **Muutos:** pienet kirjaimet isoiksi pakattaessa (myös `tools/pack_object.py`). **0 ydintavua.** Vaatii F1:n.
+- **Tarkistettava:** onko jossain merkkijonossa pieni kirjain tarkoituksella dataa.
+
+### Ei kuulu tähän, havaittu samalla
+
+`REPR("A\nB")` tulostaa rivinvaihdon sellaisenaan eikä escapena, joten tulos ei ole takaisin luettavaa lähdettä.
+
+## A — Kehykset lausekkeissa
+
+**Nyt (mitattu):** kehykset vievät 37–51 % ajasta. Yksi `A+B` kokonaisluvuilla rakentaa neljä kehystä: oikean puolen `expression`, `led_plus`, `int_enter2` ja `alloc_inline_int`. Kokonaislukuliteraali rakentaa kolme (`nud_int`, `int_parse_dec`, `alloc_inline_int`) ja maksaa 3 500–4 100 sykliä, josta kehyksiä 2 280.
+
+Kehysten rakentajat (% ajoajasta): `expression` 6,6–11,1, `alloc_inline_int` 3,5–8,7, `int_enter2` 3,0–6,9, `nud_int` + `int_parse_dec` 0,7–7,2, `alloc` 1,3–6,9, `led_plus` 0,4–3,5, `dict_set` 1,8–3,8.
+
+### A1 — Kehyksetön `alloc_inline_int`
+
+- **Nyt:** 1 260–1 910 sykliä per kokonaisluku, 444–1 575 kutsua per ohjelma.
+- **Muutos:** kahva suoraan `RV`:hen (ei `W0`-apumuuttujaa), arvo pysyy `W2:W3`:ssa. Rekisterit talteen vain harvinaisella GC-polulla (joka 256. varaus).
+- **Nopeus:** ≥ 760 sykliä per kutsu → 3,5–8,7 %.
+- **Koko:** −15…−35 tavua (kehyksen kutsut ja neljä `fs_push`/`fs_pop`-makroa pois, GC-polun talletus tilalle).
+- **Riski:** pieni. Tarkistettava, mitä rekistereitä `gc_mark`/`gc_sweep`/`gc_collect` sotkevat.
+
+### A2 — Kehyksetön kokonaislukuliteraali
+
+- **Nyt:** `nud_int` 3 500–4 100 sykliä, 44–452 kutsua.
+- **Muutos:** `nud_int` kehyksettömäksi kuten `nud_name` (`expression`issa elää vain `B7`); `int_parse_dec` kutsujan kehyksessä ajettavaksi apurutiiniksi.
+- **Nopeus:** 1 520 sykliä per literaali → 0,7–7,2 %. A1:n kanssa literaali putoaa noin 1 400 sykliin.
+- **Koko:** −6…−12 tavua.
+- **Riski:** pieni. Toinen kutsuja (`INT("123")`, `builtins.asm:397`) pitää tarkistaa.
+
+### A3 — Yksi kehys binäärioperaatiota kohti
+
+- **Nyt:** LED-käsittelijällä on kehys ja sen kutsumalla kokonaislukuoperaatiolla (`int_enter2`) toinen. 301–1 441 operaatiota per ohjelma.
+- **Muutos:** kokonaislukuoperaatiot ajetaan kutsujan kehyksessä (operandit RS:ltä `B0..B7`:ään, tulos `alloc_inline_int`illä, RS:n purku käsin).
+- **Nopeus:** 760 sykliä per operaatio → 3,0–6,9 %.
+- **Koko:** 0…+25 tavua. Kutsujat, jotka tarvitsevat rekisterinsä (`int_pow`, `RND`, `builtins.asm:220`, `float.asm`in `int_post_b0`-poistumiset), tarvitsevat kehyksellisen kääreen.
+- **Riski:** keski: kymmenkunta kutsupaikkaa käytävä läpi.
+
+### A4 — Kokonaislukuvertailun pikapolku
+
+- **Nyt:** `I<120` kulkee `led_lt` → `val_cmp` (kehys, 1 956 sykliä) → `int_cmp` (kehys).
+- **Muutos:** kun molemmat puolet ovat INT, vertailu suoraan ilman `val_cmp`in kehystä. A3 poistaa jo `int_cmp`in kehyksen.
+- **Nopeus:** 760 sykliä per vertailu → 0–2,4 %.
+- **Koko:** +10…+15 tavua.
+
+### A5a — `preamble`/`postamble` ilman pinokierrätystä
+
+- **Nyt:** `postamble` työntää neljä osoitintavua laitepinoon ja vetää ne heti takaisin; `preamble` tekee saman.
+- **Muutos:** `FSP` palautetaan suoraan kehyksestä ja `FP` X-rekisterin kautta; `preamble`ssa vastaava.
+- **Nopeus:** noin 40–50 sykliä per kehys (760:stä) → 2,2–3,0 %.
+- **Koko:** −6…0 tavua.
+- **Riski:** keski: jokainen V4'-rutiini kulkee tästä. Testisarja kattaa hyvin.
+
+### A5b — Kopiosilmukan aukikirjoitus
+
+- **Nyt:** rekisterien tallennus ja palautus on 2 × 16 kierrosta × 15 sykliä, noin 480 sykliä eli 63 % kehyksen hinnasta.
+- **Muutos ×2:** kaksi tavua per kierros: −48 sykliä per kehys, **+12 tavua** → 2,3–3,2 %.
+- **Muutos ×4:** neljä tavua per kierros: −72 sykliä per kehys, **+36 tavua** → 3,5–4,9 %.
+- **Riski:** pieni.
+
+### A5c — Pienempi tallennettava rekisterijoukko (vaatii kokeilun)
+
+- **Idea:** rutiini, joka käyttää vain osaa rekistereistä, tallentaa vain ne. Rekisterikopio on 23–31 % kaikesta ajasta, joten puolittaminen antaisi 12–15 %.
+- **Hinta:** kehyksen rakenne muuttuu (osoittimet alkuun, pituus kehykseen), jokaisen V4'-rutiinin käyttämät rekisterit pitää selvittää. +30…+60 tavua.
+- **Riski:** suuri. Arvioitavissa vasta kokeilun jälkeen.
+
+### A6 — `expression` ilman täyttä kehystä
+
+- **Nyt:** 809–2 312 `expression`-kehystä per ohjelma, 6,6–11,1 % ajasta.
+- **Idea:** `expression` tallentaa vain `B7`:n; kutsujat eivät pidä rekistereitä elossa sen yli.
+- **Hinta:** noin 40 kutsupaikkaa tarkistettava. −10…+40 tavua.
+- **Riski:** suuri. Vasta A1–A5:n jälkeen.
+
+## B — Funktiokutsu
+
+**Nyt (mitattu):** `F()` rungolla `RETURN 1` maksaa 27 300 sykliä. Siitä `scope_push_child` on 15 400 (57 %).
+
+### B1 — Scope-dictille alkukapasiteetti
+
+- **Nyt:** uusi scope luodaan kapasiteetilla 0. Ensimmäinen lisäys (`^`) varaa ensin parin, jolloin dict ei enää ole keon ylin lohko, ja kasvatus menee hitaalle polulle: uusi lohko, kopiointi ja `_relink_to_tail`in listahaku. Yhteensä 7 300–8 800 sykliä per kutsu.
+- **Muutos:** scope-dict varataan suoraan neljän alkion kapasiteetilla (sama tila, jonka ensimmäinen lisäys nyt varaa).
+- **Nopeus:** func 11,4 %, call0 9,8 %, call2 7,5 %.
+- **Koko:** +4…+10 tavua.
+- **Riski:** pieni.
+- **Vaihtoehto:** sama oletus kaikille uusille dicteille (`<>`): ±0 tavua, mutta tyhjä dict vie 8 tavua kekoa.
+
+### B2 — `_relink_to_tail` ilman listan läpikäyntiä (vaatii suunnittelun)
+
+- **Nyt:** kun kasvava olio ei ole keon ylin, sen kahvan edeltäjä haetaan käymällä varattujen kahvojen lista läpi alusta: 6 000–7 900 sykliä näissä pienissä ohjelmissa, ja hinta kasvaa suoraan elävien olioiden määrän mukana.
+- **Tila:** B1 poistaa yleisimmän tapauksen. Jäljelle jäävät listat ja dictit, jotka kasvavat kapasiteettinsa yli. Kahvassa ei ole tilaa takaosoittimelle, joten ratkaisu pitää suunnitella.
+
+## C — Luku ilman laiskaa oliota
+
+Sama periaate kuin nimen luvussa: laiska olio tehdään vain, kun lauseke voi olla sijoituksen kohde.
+
+### C1 — `O.A`:n luku
+
+- **Nyt:** noin 8 500 sykliä ja kaksi varausta per luku: nimi merkkijonoksi (1 470), `TYPE_REF` (2 840), `led_dot`in muu työ ja `eval` (2 640).
+- **Muutos:** `led_dot` katsoo attribuutin jälkeisen tokenin; ellei se ole sijoitus, arvo haetaan lähdetekstin tavuista `dict_chain`illa (linkki `_`).
+- **Nopeus:** noin 5 900 sykliä per luku → attr 13 %, ja noin 1,5 % lisää harvemmista roskienkeruista.
+- **Koko:** +40…+70 tavua.
+- **Riski:** keski. "Voiko olla kohde" -testi on sama kuin `nud_name`ssa ja kannattaa jakaa.
+
+### C2 — `L[I]`:n ja `D[K]`:n luku
+
+- **Nyt:** `TYPE_SUB`-olio (2 890) ja myöhempi `eval` (2 150) per luku.
+- **Muutos:** `]`:n jälkeen sama testi; luku suoraan `array_index`illä tai dict-haulla.
+- **Nopeus:** noin 4 300 sykliä per luku → sub 9 %, plus noin 1 % roskienkeruusta.
+- **Koko:** +30…+50 tavua. C1:n kanssa yhteensä +60…+100.
+- **Riski:** keski.
+
+## D — Sijoitus
+
+### D1 — Sijoitus ilman nimioliota
+
+- **Nyt:** jokainen `X = …` varaa nimen merkkijonoksi (`_nn_lazy`, 1 280 sykliä). loop-ohjelman 158 lohkovarauksesta 151 on näitä.
+- **Muutos:** nimi pidetään lähdetekstin siirtymänä oikean puolen evaluoinnin yli ja talletetaan tavuina. Olemassa olevan muuttujan päivitys ei tarvitse nimioliota lainkaan; vain uusi nimi varataan.
+- **Nopeus:** noin 1 400 sykliä per sijoitus → 1,8–3,8 %, plus 0,6–0,9 % roskienkeruusta.
+- **Koko:** +50…+90 tavua.
+- **Riski:** keski: lähdeteksti voi siirtyä ja lekserin lähde vaihtua oikean puolen aikana (funktiokutsu), joten siirtymä pitää johtaa uudelleen.
+
+## S — Pienet
+
+### S1 — `_df_w3_ind` auki `dict_find`iin
+
+- **Nopeus:** 1–1,5 %. **Koko:** +21 tavua.
+
+## E — Roskienkeruu (uusi havainto mittauksista)
+
+### E1 — GC:n jaksotus (vaatii suunnittelun)
+
+- **Nyt (mitattu):** merkintä ja lakaisu ajetaan joka 256. varauksella riippumatta siitä, onko muisti vähissä. Yksi ajo maksaa 78 000–113 000 sykliä eli 3,1–5,4 % ajasta. Merkintä käy koko kahvalistan läpi niin monta kertaa kuin oliograafi on syvä (näissä ohjelmissa 4 kierrosta × noin 295 kahvaa × 51 sykliä), joten hinta kasvaa elävien olioiden määrän ja rakenteen syvyyden mukana.
+- **Miksi jaksotus on olemassa:** kahvataulu ei koskaan kutistu, joten harvempi keruu jättää enemmän kuolleita kahvoja pysyvästi keon tilaa viemään (8 tavua per kahva).
+- **Vaihtoehto:** keruuväli suhteessa elävien kahvojen määrään (esimerkiksi vähintään 256 tai neljännes elävistä). Pienissä ohjelmissa ei muutosta, isoissa keruun osuus pysyy rajattuna.
+- **Koko:** +15…+25 tavua.
+- **Riski:** keski: muuttaa muistinkäytön käyttäytymistä.
