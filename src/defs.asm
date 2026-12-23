@@ -118,8 +118,8 @@
 // Two scope pointers:
 //   CURRENT_SCOPE  — the *current* scope (changes on function entry/exit).
 //                   Reads/writes by scope_find/scope_set go through here.
-//   ROOT_SCOPE    — the program's top-level scope (set once at parser_eval
-//                   start, never changes). Used as the parent-link target
+//   ROOT_SCOPE    — the task's top-level scope (set by scope_new_root, never
+//                   changes while the program runs). Used as the parent-link target
 //                   when a function call allocates a new local scope, so
 //                   functions see globals + their own kwargs but NOT the
 //                   caller's locals (Python lexical scoping). Mirrors
@@ -130,6 +130,29 @@
                                 // a method-call follows (`obj.method(`).
                                 // Read+cleared by led_lparen at call time.
                                 // 0 = not a method call.
+
+// --- Builtin call arguments (preamble.asm) -----------------------------------
+// A builtin's arguments stay where the call evaluated them: on RS, the first
+// one deepest — no tuple. _preamble_call leaves W3 = (address of argument 0)
+// - ARGV_Y0, so argument i is the word at (W3), ARGV_Y0 - 2*i: a constant Y
+// for every i, whatever the count (`arg_get(i, dest)`). W3 points into RS,
+// not into the heap: no allocation and no GC can stale it, and the arguments
+// are rooted there for the whole call.
+.const ARGV_Y0 = $FE
+
+// --- Control flow (parser.asm) ----------------------------------------------
+// FLOW is what the statement that just ran asks of the code around it:
+// 0 = nothing; BREAK / CONTINUE stop the enclosing suites up to the loop,
+// which clears it (_loop_flow); RETURN — its value is in RV — stops everything
+// up to run_stmts, which clears it. It is 0 wherever a task can be switched out
+// (a statement boundary; a blocking call inside an expression — RETURN sets
+// it after its expression), so one byte serves all tasks. In the
+// datasette buffer (see the memory map in repl.asm); cleared by task_init
+// and error_handler.
+.const FLOW          = $03DB
+.const FLOW_CONTINUE = $01
+.const FLOW_BREAK    = $02
+.const FLOW_RETURN   = $80
 
 // --- GC throttle (Stage 9c) -------------------------------------------------
 // Decremented once per alloc; on Z=1 we run mark+sweep (no compact) so dead
@@ -195,6 +218,7 @@
 .const ERR_DIV_ZERO = $02  // Division by zero — divisor is exactly zero
 .const ERR_OVERFLOW = $03  // Numeric overflow (e.g., float→int out of int32 range)
 .const ERR_LEX      = $04  // Lexer panic — illegal char, unterminated string, malformed number
+                           // (what the tokens then fail to form is ERR_SYNTAX)
 .const ERR_TYPE     = $05  // Type mismatch — operator/builtin received an unsupported operand type
 .const ERR_ARITY    = $06  // Wrong number of arguments to a builtin or user function
 .const ERR_DISK     = $07  // 1541/IEC error — DOS error channel reported a non-zero code
@@ -204,6 +228,9 @@
 .const ERR_INDEX    = $0C  // Subscript out of range — L[i] / S[i] / DEL L[i] with i outside -len..len-1;
                            // POP from an empty list; DEL D[k] with no such key
 .const ERR_NAME     = $0B  // Name not bound — scope_find miss, or DEL of an unbound name
+.const ERR_SYNTAX   = $0D  // Syntax error — the tokens are fine but do not form a statement:
+                           // an unexpected or missing token, junk after a statement,
+                           // BREAK / CONTINUE outside a loop
 // error_handler entry modes (eh_mode, admiral.asm). EH_KILL is also KILL's
 // extra bit in t_brk ($80 | EH_KILL): the break ends the task, shell or not.
 .const EH_EXIT      = $01  // EXIT(): leave silently, no shell restart
@@ -240,8 +267,13 @@
                               // on exit. If set on entry the renderer emits
                               // the matching ellipsis (`<...>` etc.) and
                               // returns instead of recursing.
-                              // Bits $0F and $20 are unused and free for
-                              // future flags.
+                              // Bits $0F are unused and free for future
+                              // flags.
+.const FLAG_LAZY = $20        // a TYPE_TUPLE whose items may still be lazy
+                              // (NAME / REF / SUB): built by led_comma and
+                              // nud_lparen, cleared by eval when it forces
+                              // the items in place. A tuple without it is a
+                              // value and needs no walk.
 
 // --- Heap object header ------------------------------------------------------
 .const O_LEN    = 0        // 2 bytes — type-specific used count
@@ -266,10 +298,8 @@
 .const TYPE_FLOAT = $27    // 5-byte MS-Basic packed float. Heap object O_LEN=5;
                            // payload is BASIC ROM in-memory format. Leaf type
                            // (no GC tracing of children).
-.const TYPE_CTRL  = $28    // control-flow sentinel (break/continue/return).
-                           // Singletons in statics.asm — handle identity
-                           // distinguishes which kind. Detected by parser_suite
-                           // and the loop-statement bodies.
+                           // ($28 is free: it was TYPE_CTRL, the control-flow
+                           // sentinel — control flow is the byte FLOW now.)
 .const TYPE_BUILTIN = $29  // built-in function. Payload = 2-byte impl address.
                            // led_lparen reads the impl pointer and SMC-JSRs.
 
@@ -367,32 +397,39 @@
 .const TK_CARETEQ       = $34
 .const TK_AUGASS_LAST   = $34
 
-// Keywords
-.const TK_IF            = $35
-.const TK_ELIF          = $36
-.const TK_ELSE          = $37
-.const TK_WHILE         = $38
-.const TK_FOR           = $39
-.const TK_IN            = $3A
-.const TK_BREAK         = $3B
-.const TK_CONTINUE      = $3C
-.const TK_PASS          = $3D
-.const TK_RETURN        = $3E
+// Keywords. The order carries the parser's tables (parser.asm):
+//   TK_IN .. TK_NOT       the keyword operators: the LED tables end at TK_NOT
+//   .. TK_NONE_KW         what an expression can start with: the NUD tables
+//                         end here
+//   TK_ELIF .. TK_RAISE   no handler of their own (TRY .. RAISE are reserved)
+//   TK_IF .. TK_IMPORT    the statements (std table): the compound ones
+//                         (IF WHILE FOR) first, then the simple ones
+.const TK_IN            = $35
+.const TK_AND           = $36
+.const TK_OR            = $37
+.const TK_IS            = $38
+.const TK_NOT           = $39
+.const TK_TRUE          = $3A
+.const TK_FALSE         = $3B
+.const TK_NONE_KW       = $3C   // distinct name from TYPE_NONE
+.const TK_ELIF          = $3D
+.const TK_ELSE          = $3E
 .const TK_TRY           = $3F
 .const TK_EXCEPT        = $40
 .const TK_FINALLY       = $41
 .const TK_RAISE         = $42
-.const TK_DEL           = $43
-.const TK_AND           = $44
-.const TK_OR            = $45
-.const TK_NOT           = $46
-.const TK_IS            = $47
-.const TK_TRUE          = $48
-.const TK_FALSE         = $49
-.const TK_NONE_KW       = $4A   // distinct name from TYPE_NONE
-.const TK_PRINT         = $4B   // print statement (Stage 9b)
+.const TK_IF            = $43
+.const TK_WHILE         = $44
+.const TK_FOR           = $45
+.const TK_BREAK         = $46
+.const TK_CONTINUE      = $47
+.const TK_PASS          = $48
+.const TK_RETURN        = $49
+.const TK_DEL           = $4A
+.const TK_PRINT         = $4B   // print statement
 .const TK_CLS           = $4C   // cls statement — clears the screen
 .const TK_IMPORT        = $4D   // import statement — load a library into SYS once
+.const TK_TABLE_LAST = TK_IMPORT   // the last token kind: the size of a full table
 
 // Dict pair-tuple slots. Each dict element is a 2-tuple of [key, value].
 .const DICT_KEY   = 0

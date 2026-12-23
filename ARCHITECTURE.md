@@ -77,7 +77,7 @@ Tape is never used, so its buffer holds state that must not depend on the PRG's 
 | `$03C4-$03C7` | `tb_free` (free task blocks), `fs_floor` (frame-stack guard of the running task) |
 | `$03C8-$03DA` | The lexer's state outside zero page: `indent_stack` (16), `indent_depth`, `lex_pdepth`, `lex_dict_lvl` (per task: saved in the task block) |
 
-`task_init` clears the tables in one loop; `lexer_init` sets the lexer's bytes. `$03DB-$03FD` is free.
+`task_init` clears the tables in one loop; `lexer_init` sets the lexer's bytes. `$03DB` is `FLOW`, the parser's control-flow byte (see the parser); `$03DC-$03FD` is free (the test harness puts its `parser_eval` stub there).
 
 ### `$01` banking
 
@@ -171,7 +171,7 @@ Both software stacks grow down; a push pre-decrements. There is no fixed stack r
 | 2 | `H_SIZE` | Bytes reserved for the block, header included — or the value's high 16 bits |
 | 4 | `H_NEXT` | Link in the reserved or the free list |
 | 6 | `H_TYPE` | Type tag |
-| 7 | `H_FLAGS` | `FLAG_MARKED` `$80`, `FLAG_GRAY` `$40` (GC), `FLAG_RENDERING` `$10` (cycle guard while `STR`/`PRINT` renders a container; `render_unflag_all` clears it after a panic). The rest are free |
+| 7 | `H_FLAGS` | `FLAG_MARKED` `$80`, `FLAG_GRAY` `$40` (GC), `FLAG_RENDERING` `$10` (cycle guard while `STR`/`PRINT` renders a container; `render_unflag_all` clears it after a panic), `FLAG_LAZY` `$20` (a tuple whose items may still be lazy targets — see "Lazy values"). The rest are free |
 
 **Handles never move.** Only the block a handle points at moves, and only in `gc_compact`.
 
@@ -195,7 +195,6 @@ Both software stacks grow down; a push pre-decrements. There is no fixed stack r
 | `TYPE_LIST` | `$25` | N handle words, capacity ≥ N |
 | `TYPE_DICT` | `$26` | A list of `(key, value)` 2-tuples kept sorted by key |
 | `TYPE_FLOAT` | `$27` | 5 bytes, Microsoft BASIC packed format |
-| `TYPE_CTRL` | `$28` | Control-flow marker: `CTRL_BREAK`, `CTRL_CONTINUE`, or a `RETURN` carrying its value |
 | `TYPE_BUILTIN` | `$29` | Reserved; no such handle exists at run time (builtins resolve by name table) |
 | `TYPE_REF` | `$2A` | Lazy `obj.attr`: `(receiver, name)` |
 | `TYPE_SUB` | `$2B` | Lazy `obj[i]`: `(container, index)` |
@@ -230,7 +229,7 @@ Tuple, list and dict have the same payload — N handle words — and the same c
 | `array_slice` | 16-bit, Python clipping; also slices strings |
 | `array_merge`, `array_repeat`, `array_find` | `+`, `*`, `IN` for lists, tuples and strings |
 
-A **dict** is the same array with a binary search on top (`dict_find`, in `val_cmp`'s key order): O(log n) lookup, O(n) insert and delete. An update rewrites the entry's pair object in place; only a new key allocates a pair. `dict_get` returns `MISSING` for an absent key, so `NONE` is an ordinary storable value; `dict_attr` / `dict_proto` follow the prototype link `_` for attribute lookup (`dict_chain`, the walk scopes use for `^`); `dict_get_none` (the plugin ABI's `SYS_DICT_GET`) maps `MISSING` to `NONE`. A new dict has room for 4 entries (`DICT_CAP0` — what the first insert used to grow it to), a call's scope for 8 (`SCOPE_CAP0`), so binding the arguments and the first locals costs no `heap_realloc`; `dict_set` inserts a new pair in its own frame (`_ains_core`).
+A **dict** is the same array with a binary search on top (`dict_find`, in `val_cmp`'s key order): O(log n) lookup, O(n) insert and delete. An update writes the new value into the entry's pair object and keeps the key that is there (`D[TRUE] = X` on a dict with the key `1` changes the value of `1`); only a new key allocates a pair. `dict_get` returns `MISSING` for an absent key, so `NONE` is an ordinary storable value; `dict_attr` / `dict_proto` follow the prototype link `"^"` for attribute lookup — the key and the walk (`dict_chain`) by which a call's scope reaches the root scope: an object's prototype and a scope's parent are one mechanism, and since `^` is no identifier no assignment to a name can make a link (it used to be `_`, the name the shell binds its last result to) — `O.A` only: a subscript `D[K]` (`sub_read`) reads the dict's own entries, like `IN`, `KEYS` and `LEN`; `dict_get_none` (the plugin ABI's `SYS_DICT_GET`) maps `MISSING` to `NONE`. A new dict has room for 4 entries (`DICT_CAP0` — what the first insert used to grow it to), a call's scope for 8 (`SCOPE_CAP0`), so binding the arguments and the first locals costs no `heap_realloc`; `dict_set` inserts a new pair in its own frame (`_ains_core`).
 
 **The search has no frame.** `dict_find` is a leaf that works in the register file of the V4' body calling it. A string key — nearly every key there is: names, attributes — is given as *bytes and a length*, not as an object, and compared with the stored keys by `str_cmp`; one probe is about 300 cycles. Any other key type goes through `val_cmp`, one frame per probe. `dict_search` takes a key handle and picks the mode (`dict_key`); `dict_pair_val` fetches the value of the entry found.
 
@@ -238,17 +237,18 @@ A **dict** is the same array with a binary search on top (`dict_find`, in `val_c
 |---|---|---|
 | `dict_find` | W0 = dict; B6 = 0: W2 = key bytes, B0:B1 = length; B6 ≠ 0: W2 = key handle | Binary search. A = 1 hit / 0 miss, RV = index or insertion point, W1 = the dict's block. Keeps the key and B7 |
 | `dict_search` | W0 = dict, W1 = key handle | `dict_key` + `dict_find` |
-| `dict_chain` | A:X = dict, the key as for `dict_find`, `dict_link` = link character | `dict_find`, then the same in the dict stored under the one-character link key (`^`, `_`), for as long as that is a dict |
+| `dict_chain` | A:X = dict, the key as for `dict_find` | `dict_find`, then the same in the dict stored under the link key `"^"`, for as long as that is a dict |
 | `dict_pair`, `dict_pair_val` | RV = index, W1 = block | W3 = the entry's pair object; RV = its value |
 
 ### Equality, ordering, truth (`val.asm`)
 
-- `val_eq` — same handle → equal; different types → not equal; INT by value; containers element-wise; everything else by length and bytes (correct for floats because BASIC's zero is canonical).
-- `val_cmp` — `$FF` / `0` / `1`. Different types order by type tag. Two INTs — every `I < N` — are compared straight from their handles by a frameless front (about 200 cycles; it uses `RV` and `GC_DEST`, no W/B register); everything else takes the V4' body: BOOL by its payload byte, FLOAT through `float_cmp`, strings bytewise (`str_cmp`), containers element-wise with the shorter one first.
+- **Numbers are one class.** INT, BOOL (1 / 0) and FLOAT compare by value with each other, in both routines: `1 == 1.0`, `TRUE == 1`, `2 < 2.5`, and therefore `1.0 IN [1]` and `D[1.0]` finding the key `1`. `type_class` maps a type tag to its comparison class (`is_num_type` asks only "a number?").
+- `val_eq` — same handle → equal; different classes → not equal; numbers through `val_cmp`; containers element-wise; everything else by length and bytes.
+- `val_cmp` — `$FF` / `0` / `1`. Different classes order by class: numbers first, then the other types by tag. Two INTs — every `I < N` — are compared straight from their handles by a frameless front (about 200 cycles; it uses `RV` and `GC_DEST`, no W/B register); everything else takes the V4' body: two numbers without a FLOAT as 32-bit integers, with one through `float_cmp` (which converts an integer operand in FAC and allocates nothing), strings bytewise (`str_cmp`), containers element-wise with the shorter one first.
 - `str_cmp` — the leaf under both: two byte strings given as pointer + 16-bit length (W2 / B0:B1 and W3 / B2:B3), unsigned bytes, the shorter one first on a common prefix. No frame; about 75 cycles for a short name.
 - `val_truthy` — NONE false; INT by value; BOOL and FLOAT by their first payload byte; anything else by length.
 
-The comparison operators promote INT ↔ FLOAT first (`cast_common_number_type_optional`, `parser.asm`), so `1 < 1.5` compares numbers; `val_cmp` itself never mixes them.
+The comparison operators call `val_cmp` / `val_eq` directly — no promotion in the parser, no temporary float. (Arithmetic still promotes: `cast_common_number_type`, `parser.asm`, with a fast path for two INTs.) Dict keys are kept in `val_cmp` order, so the numeric keys of a dict are one ordered run before its strings.
 
 ## Calling convention (V4')
 
@@ -275,9 +275,9 @@ my_routine:
 
 ### Builtins and methods
 
-A builtin receives **one** RS argument: a tuple of its arguments — `(a, b)` for `F(a, b)`, `(obj, a, b)` for `obj.M(a, b)`. `preamble_call(MIN, MAX)` builds the frame, checks the count (`ERR_ARITY`) and leaves `W3` = the tuple's payload and `B7` = the count; `arg_get(i, dst)` reads an argument. `preamble_call_0_0`, `preamble_call_1_1_w0` (also returns A = the argument's type) and `preamble_call_2_2_w0_w1` cover the common shapes.
+A builtin receives its arguments **on RS**, the first one deepest — `a, b` for `F(a, b)`, `obj, a, b` for `obj.M(a, b)` — and their count in `ARGC` (an operand cell of `_preamble_call`, written by `_call_dispatch` just before it jumps to the implementation). No tuple is built. `preamble_call(MIN, MAX)` frames them as the frame's RS arguments (so `postamble` drops them), checks the count (`ERR_ARITY`; a call takes 127 arguments at most) and leaves `W3` = `RSP + 2·count − $100` and `B7` = the count; `arg_get(i, dst)` reads argument `i` at `(W3), ARGV_Y0 − 2·i` (`ARGV_Y0` = `$FE`). `preamble_call_0_0`, `preamble_call_1_1_w0` (also returns A = the argument's type) and `preamble_call_2_2_w0_w1` cover the common shapes.
 
-`W3` is a raw pointer into the heap: after any call that can allocate it is stale. Read the argument handles first, or push them on RS.
+`W3` points into RS, which never moves: it stays valid across allocations and collections, and the arguments are rooted where they lie until `postamble`. A body that reuses `W3` or `B7` reads what it needs first. Kernel code that calls an implementation directly pushes the arguments and sets `ARGC` itself (`_str_w0`, `_repr_w0`).
 
 ### Leaf helpers
 
@@ -313,8 +313,8 @@ The routines below exist so that a sequence is written once. Reach for them befo
 | `expr_sub`, `expr_sub_value`, `expr_sub_value_comma` (parser) | The same for a caller that keeps a counter or a flag in B7 |
 | `_want_lazy` (parser) | After a name, `o.a` or `c[i]`: must it stay a lazy target, or is it only read? |
 | `_name_span`, `_span_str` (parser) | The current name token as bytes + length; a span of the source as a `TYPE_STR` |
-| `sub_read` (assign) | `container[key]` without a lazy object: W0, W1 → RV |
-| `dict_attr`, `dict_proto` (dict) | A name / a key along the `_` prototype chain, no frame |
+| `sub_read` (assign) | `container[key]` without a lazy object: W0, W1 → RV (a dict's own entries; no prototype chain) |
+| `dict_attr`, `dict_proto` (dict) | A name / a key along the `"^"` prototype chain, no frame |
 | `rv_none`, `rv_true`, `rv_false`, `rv_bool_a`, `_rv_set_ax` (parser) | Set `RV` to a static / to A:X and return |
 | `fs_check` (preamble) | `ERR_STACK` when FSP is below `fs_floor`, for FS taken without a preamble |
 | `_lbp_cur` (parser) | Binding power of the current token |
@@ -323,7 +323,7 @@ The routines below exist so that a sequence is written once. Reach for them befo
 | `name_scan1`, `name_scan2` (builtins) | Find a name in one bucket of a static name table (payload of 1 / 2 bytes): the keywords, the builtins, the methods. No frame, no W/B register |
 | `builtin_lookup`, `method_lookup` (builtins) | A name's bytes + length → the impl address in W3: first-letter index + `name_scan2`; one bucket of whole names for a method table |
 | `str_cmp` (val) | Order two byte strings given as pointer + length; no frame |
-| `dict_find`, `dict_search`, `dict_chain`, `dict_pair_val` (dict) | Frameless dict search by key bytes or key handle; the `^` / `_` chain walk; the value of the entry found |
+| `dict_find`, `dict_search`, `dict_chain`, `dict_pair_val` (dict) | Frameless dict search by key bytes or key handle; the `"^"` chain walk (scopes and prototypes); the value of the entry found |
 | `_ains_core` (array) | `array_insert` without its frame, for a caller that has one (`dict_set`) |
 | `scope_find` (scope) | A name's value from its bytes: scope chain, then `SYS` |
 | `_ts_ctx` + `_ts_ctx_tab` (task) | The per-task context, defined once as a segment table and copied out / in by one loop |
@@ -375,7 +375,7 @@ A failing routine jumps to a `panic_<name>` entry — a `$2C`-skip chain that lo
 
 1. unwinds to the bases of the running task's own stacks — the same path for every task: hardware stack to `$FF`, FS to its end, RS to its end less what the task keeps rooted for good (`[root scope]` in task 0, `[body, scope]` in a spawned task);
 2. closes any disk channel, resets `CURRENT_SCOPE` to the root, clears `METHOD_RECEIVER`, the render flags and the pause state;
-3. prints `?ERR XX`;
+3. prints `?ERR XX`, and ` IN n` after it when the error is not on the first line of the source the lexer was reading — the line within the function's body, the `EXEC` string or the program (`_err_line`: it checks that the lexer's cells still describe a live string, counts the line ends up to the current token and prints the number without allocating, since this runs after `ERR_OOM` too);
 4. runs the task's shell again (`shell_run`) — or, for a spawned task without a shell of its own, sends `-code` to its result channel and ends it.
 
 `eh_mode` distinguishes a plain panic from `KILL` (report, no shell restart) and `EXIT` (silent, deliver the value).
@@ -385,7 +385,7 @@ A failing routine jumps to a `panic_<name>` entry — a `$2C`-skip chain that lo
 | `$01` | `ERR_OOM` | Allocation after a GC retry; a string result longer than 64 KB |
 | `$02` | `ERR_DIV_ZERO` | `int_divmod`; float division by zero |
 | `$03` | `ERR_OVERFLOW` | Any other BASIC ROM float error (`EXP(1000)`, `LOG(-1)`, `SQRT(-1)`); `CHR` outside 0..255. Integer arithmetic never raises it |
-| `$04` | `ERR_LEX` | Lexer and parser syntax errors |
+| `$04` | `ERR_LEX` | The lexer: an illegal character, an unterminated string, a malformed number, indentation too deep |
 | `$05` | `ERR_TYPE` | Wrong operand or argument type, unknown method, text that is not a number in `INT` / `FLOAT` |
 | `$06` | `ERR_ARITY` | Wrong number of arguments |
 | `$07` | `ERR_DISK` | Drive status, bad file name, truncated or malformed stream on `LOAD` |
@@ -394,6 +394,7 @@ A failing routine jumps to a `panic_<name>` entry — a `$2C`-skip chain that lo
 | `$0A` | `ERR_STACK` | Frame stack reached `fs_floor` |
 | `$0B` | `ERR_NAME` | Unbound name |
 | `$0C` | `ERR_INDEX` | Subscript out of range, `POP` from an empty list, `DEL` of a missing key |
+| `$0D` | `ERR_SYNTAX` | The parser: an unexpected or missing token, anything but a line end or `;` after a statement, `BREAK` / `CONTINUE` outside a loop, a positional argument to a user function |
 
 ## Interpreter
 
@@ -413,27 +414,37 @@ A pull tokenizer over a `TYPE_STR`. One current token lives in zero page as a ki
 
 ### Parser (`parser.asm`)
 
-A Pratt parser with no tree: `nud_*` (prefix) and `led_*` (infix) handlers take operands from RS and return a value in `RV`. Dispatch is by tables indexed by token kind: the prefix handlers (`nud_lo/hi`), the infix handlers, and the binding powers (`lbp_table`).
+A Pratt parser with no tree: `nud_*` (prefix) and `led_*` (infix) handlers take operands from RS and return a value in `RV`. Dispatch is by tables indexed by token kind, each only as long as the token numbering needs (`defs.asm` orders the keywords for it): the prefix handlers (`nud_lo/hi`, up to `TK_NONE_KW`), the infix handlers (`led_lo/hi`, `TK_LPAREN`..`TK_NOT`), the binding powers (`lbp_table`, every token) and the statement handlers (`std_lo/hi`, from `TK_IF`). A token with no handler is `ERR_SYNTAX`.
 
-**Expression context — no frames.** The handlers and the parser loop itself build no V4' frame; only a few cold or state-heavy ones do (`led_comma`, `nud_float`, the call of a user function or a plugin, `skip_expression`). The contract: a handler is entered with `B7` = the rbp of the expression it is in; `W0..W3` and `B0..B7` are scratch but survive no nested expression; a NUD leaves RS as it found it, a LED consumes the left operand from RS top; the result is in `RV`. The rbp waits on the HW stack (`expr_a` puts it back in `B7` before every handler), so a handler may end in any routine that clobbers the whole register file — the integer operations do. A handler that needs something across a nested expression keeps it on RS, on the HW stack, or in `B7` through `expr_sub`.
+**Expression context — no frames.** The handlers and the parser loop itself build no V4' frame; only the call of a user function or a plugin does (`_llp_framed`). The contract: a handler is entered with `B7` = the rbp of the expression it is in; `W0..W3` and `B0..B7` are scratch but survive no nested expression; a NUD leaves RS as it found it, a LED consumes the left operand from RS top; the result is in `RV`. The rbp waits on the HW stack (`expr_a` puts it back in `B7` before every handler), so a handler may end in any routine that clobbers the whole register file — the integer operations do. A handler that needs something across a nested expression keeps it on RS, on the HW stack, or in `B7` through `expr_sub`.
 
-- **`expr_a`** (A = rbp) is the parser: the NUD of the current token, then LEDs while the next token binds tighter. `expr_value` and its fixed-power entries are `expr_a` with `LBP_FORCE` set, which makes `expr_a` force a lazy result (`eval_rv`) before it returns. `expr_sub*` is the same for a caller that keeps `B7`. `expression` is a V4' frame around it for the one caller that keeps more (`led_comma`).
+- **`expr_a`** (A = rbp) is the parser: the NUD of the current token, then LEDs while the next token binds tighter. `expr_value` and its fixed-power entries are `expr_a` with `LBP_FORCE` set, which makes `expr_a` force a lazy result (`eval_rv`) before it returns. `expr_sub*` is the same for a caller that keeps `B7` — an item counter (`led_comma`, the list / tuple / argument loops through `_item_push`) or a flag.
 - **The HW stack.** Expression nesting is HW-stack nesting now — about 5 bytes per parenthesis level, 7 per operator level, more per call. Two limits keep it safe (`defs.asm`): `expr_a` panics with `ERR_STACK` when S is below `HW_STACK_MIN` ($40; the rest belongs to the deepest leaf chain, the KERNAL and an IRQ), and a call of a user function moves the whole stack to FS when S is below `HW_SPILL` ($C0) and starts the body on an empty one (`_llp_str_call`; `[bytes, n]` on FS, checked with `fs_check`, put back after the body). So recursion depth is bounded by FS alone, as it was with frames — and deeper than before, since a level costs less FS.
 - **Binding powers are even.** Bit 0 of the rbp (`LBP_FORCE`) says the caller wants a value; `expr_value` and `infix_eval` set it. An odd rbp binds exactly like the even one below it, so the loop is unchanged — the bit is read by `_want_lazy` and at the end of `expr_a`.
 - **`nud_name`** usually allocates nothing. It advances the lexer first, because what the name is depends on the next token, and `_want_lazy` decides. A name that is only read — the usual case — is looked up straight from the bytes of the source text (`scope_find`). `NAME = expr` and `NAME op= expr` are done right there as well, with no name object: the name's place waits on the HW stack as its distance from `LEX_END` (which neither a compaction nor a call in the RHS changes), the value is written into the pair of the current scope's dict (`dict_find`), and only a name that is not bound there yet gets its object and goes through `dict_set`. An item of a comma tuple, and a name that ends an expression whose caller did not set `LBP_FORCE` (an item of `(A, B)`), become a lazy `TYPE_NAME`, since either may turn out to be a target. Before `(` a builtin becomes the static marker `BUILTIN_FN` carrying the impl address for `led_lparen`, which dispatches it without a frame (`_call_dispatch`).
 - **`led_dot`, `led_lbrack`** ask `_want_lazy` too: `O.A` and `C[I]` that are only read give the value at once (`dict_attr` with the name's source bytes; `sub_read`) — no name string, no `TYPE_REF` / `TYPE_SUB`, no frame. Only a possible target is built as a lazy object.
-- **`skip_expression`** walks tokens without evaluating, for short-circuit `AND`/`OR` and the conditions of arms that can no longer run. **`skip_suite`** skips a suite: a block through the lexer's `lexer_skip_block`, an inline body token by token. Untaken `IF`/`ELIF`/`ELSE` arms and loop exits use it.
-- **Statements** — `parser_stmt` dispatches `IF`, `WHILE`, `FOR`, `BREAK`, `CONTINUE`, `PASS`, `RETURN`, `DEL`, `PRINT`, `CLS`, `IMPORT`, else an expression statement. It is also the preemption point: it checks `TASK_SWITCH_PENDING` and the break request first. The common handlers — the expression statement (which is `expr_value_0` itself), `IF`, `RETURN`, `PASS`, `BREAK`, `CONTINUE` — run with no frame ("statement context"): the callers of `parser_stmt` keep nothing in the register file across it. `parser_suite`, the loops and the rare statements keep their frames.
+- **`skip_expr_a`** (A = rbp, frameless, `B5`/`B6` only) walks tokens without evaluating, for short-circuit `AND`/`OR` and the conditions of arms that can no longer run. **`skip_suite`** skips a suite: a block through the lexer's `lexer_skip_block`, an inline body token by token. Untaken `IF`/`ELIF`/`ELSE` arms and loop exits use it.
+- **Statements** — `parser_stmt` dispatches `IF`, `WHILE`, `FOR`, `BREAK`, `CONTINUE`, `PASS`, `RETURN`, `DEL`, `PRINT`, `CLS`, `IMPORT` (one compare: the statement keywords are the last tokens), else an expression statement. It is also the preemption point: it checks `TASK_SWITCH_PENDING` and the break request first. Every statement runs with no frame ("statement context": the callers of `parser_stmt` keep nothing in the register file across it) — `parser_suite` and the loops included; a loop keeps its state on RS (`FOR`: target and container) and the HW stack (the index). Only `IMPORT`'s loader (`import_rs`) is framed.
+- **Where a statement ends.** A simple statement must be followed by a line end, the end of the source, `;` or — after an inline `IF` body — `ELIF` / `ELSE`; anything else is `ERR_SYNTAX` (`stmt_end`). `A = 1 B = 2` used to run as two statements. `;` separates statements on a line, in a block and in an inline suite (`IF X: A = 1; B = 2` — the whole rest of the line is the body). `run_stmts` is the one statement loop: `parser_exec` and a function call both use it.
+- **Assignment** is an expression of the lowest precedence whose value is used only by another assignment: the right-hand side is parsed at `LBP_RHS`, and an assignment parsed at that power returns the stored value (`A = B = 1`, `X = L[0] = 5`); anywhere else it returns `NONE`, so a statement has no value for the shell to print. A condition and `RETURN`'s value are parsed at `LBP_ASSIGN`, which makes `IF A = 1:` and `RETURN A = 5` syntax errors.
+- **`DEL target`** parses its target like the left side of an assignment and removes exactly that: a name from the current scope (`ERR_NAME`), `O.A` / `D[K]` from the dict (`ERR_INDEX`), `L[I]` from the list — also through a path (`DEL O.L[-1]`).
 - **Loops** take one lexer snapshot at the loop head and return to it (`lexer_reload`) for each iteration.
-- **Control flow** travels as `TYPE_CTRL` values in `RV` (`CTRL_BREAK`, `CTRL_CONTINUE`, a `RETURN` wrapping its value) that each enclosing suite passes upward until a loop or call consumes it.
+- **Control flow** is one byte, `FLOW` (`$03DB`): `BREAK`, `CONTINUE` and `RETURN` set it, every suite stops as soon as it is non-zero, and the loop (`_loop_flow`) or the call (`run_stmts`) it belongs to clears it. `RETURN`'s value stays in `RV`. Nothing is allocated, and a statement's result is never tested for being a control marker. `BREAK` / `CONTINUE` that reach the end of a function body or of the program are `ERR_SYNTAX`; a top-level `RETURN` ends the program. The byte is 0 whenever a task can be switched out — at a statement boundary and inside an expression — so one cell serves every task; `task_init` and `error_handler` clear it.
 - **Dict literals** are written `<k: v, ...>`. While one is open at the current nesting depth, `_lbp_cur` gives `<`, `>`, `<<`, `>>` no binding power, so the `>` closes the literal; inside parentheses or brackets they are operators again (`lex_pdepth`, `lex_dict_lvl`).
-- `TRY`, `EXCEPT`, `FINALLY` and `RAISE` are lexed as keywords but have no statement behind them.
+- `X NOT IN C` is an operator of its own (`led_not`, the comparison level); `NOT X IN C` still works.
+- Comparisons do not chain: after its right operand a comparison (`<` `<=` `>` `>=` `==` `!=`) checks the next token, and another operator of the comparison level is `ERR_SYNTAX` — `A < B < C` would otherwise compare the truth value of `A < B` with `C`.
+- After a `.` any keyword is an attribute name (`O.IN`, `O.PRINT`).
+- `TRY`, `EXCEPT`, `FINALLY` and `RAISE` are lexed as keywords but have no statement behind them (reserved: `ERR_SYNTAX`).
 
-Entry points: `parser_eval` (a fresh scope; what the tests use) and `parser_exec` (run a body in the current scope; used by the shell runner, `EXEC` and task start).
+Entry point: `parser_exec` (run a body in the current scope; used by the shell runner, `EXEC` and task start). The tests' `parser_eval` — the same in a fresh root scope — is a stub the harness writes into free RAM (`conftest._install_parser_eval`); the kernel has no such routine.
 
 ### Lazy values (`assign.asm`)
 
-`A.B`, `A[I]` and a name produce a lazy handle — `TYPE_REF`, `TYPE_SUB`, `TYPE_NAME` — only where they may be an assignment target (`_want_lazy`: before `=` / `op=`, as an item of a comma tuple, at the end of an unforced expression); anything that is only read is evaluated on the spot (see `nud_name`, `led_dot`, `led_lbrack`). `eval` forces a lazy one to a value; `assign` stores through one. That is what lets the same parse serve both sides of `=`, augmented assignment, tuple unpacking (`A, B = B, A`) and `DEL`.
+`A.B`, `A[I]` and a name produce a lazy handle — `TYPE_REF`, `TYPE_SUB`, `TYPE_NAME` — only where they may be a target that something else stores through (`_want_lazy`: before `op=`, as an item of a comma tuple, at the end of an unforced expression: `DEL`, a `FOR` target); anything that is only read is evaluated on the spot (see `nud_name`, `led_dot`, `led_lbrack`). `eval` forces a lazy one to a value — a `TYPE_REF` along the prototype chain like `O.A` itself (`led_dot` builds one for a dict only), a `TYPE_SUB` through `sub_read`; `assign` stores through one. That is what lets the same parse serve augmented assignment, tuple unpacking (`A, B = B, A`), `FOR` targets and `DEL`.
+
+A plain `=` needs no lazy object at all: `NAME = expr` is done by `nud_name`, `obj.NAME = expr` by `led_dot` (`_attr_assign`: both write into the pair `dict_find` found, or insert a new key) and `c[i] = expr` by `led_lbrack` through `sub_write` (`assign.asm`; `dict_set` or `array_index` + a store).
+
+A tuple built from an expression list may hold lazy items (`A, B = ...`), so `led_comma` / `nud_lparen` mark it `FLAG_LAZY` (`H_FLAGS`); `eval` walks only a marked tuple, replaces its items by their values and clears the mark. A tuple that is a value — from a variable, a call, a container — passes through `eval`'s frameless front untouched.
 
 Both have a frameless front: `eval` (and `eval_rv`, the same for a handle already in `RV`) hands anything that is not lazy straight back, and `assign` to a plain name goes directly to `scope_set`, which re-stacks RS in place for `dict_set`. Only the lazy types and the subscript / tuple targets take the V4' paths; `_ev_sub` reads through `sub_read`, the same routine `led_lbrack` uses directly.
 
@@ -447,11 +458,11 @@ A scope is a dict from name to value. `scope_find` searches `CURRENT_SCOPE`, the
 
 `F(...)` looks at what `F` is:
 
-- **A name that is a builtin** — `nud_name` finds it in the generated table (`builtin_lookup`) when a `(` follows and passes the implementation's address on in the static marker `BUILTIN_FN`; the arguments are evaluated into a tuple and the implementation is called. The table is consulted before the scopes, so a variable named like a builtin can be read but the call still reaches the builtin. No object represents a builtin (a lazy name reaching `led_lparen`, as in `(LEN)(X)`, is looked up there by `try_builtin_lookup`).
+- **A name that is a builtin** — `nud_name` finds it in the generated table (`builtin_lookup`) when a `(` follows and passes the implementation's address on in the static marker `BUILTIN_FN`; the arguments are evaluated onto RS and the implementation is called (`_call_dispatch`). The table is consulted before the scopes, so a variable named like a builtin can be read but the call still reaches the builtin. No object represents a builtin, and a builtin is a builtin only as a name directly before `(`: `(LEN)(X)` reads the variable `LEN`. Any other callee is an ordinary operand — `(O.F)()`, `(L[0])()` call the string they evaluate to (without `ME`: only `O.F()` binds the receiver).
 - **A string** — a function. A child scope is created, the arguments are bound **by keyword** (`F(X=2)`), the caller's lexer state is saved on FS, the body is lexed and run statement by statement until it ends or returns, and everything is restored.
 - **`TYPE_CODE`** — machine code, entered through the plugin runtime with up to six arguments in the W/B file.
 
-**Methods.** `obj.NAME` on a string, list or dict consults that type's name table (`str_methods`, `list_methods`, `dict_methods` — the record format and the scan of the builtins, through `method_lookup`); a dict looks in itself and its prototype chain first, and a function found there is called with `ME` bound to the dict. `METHOD_RECEIVER` carries the receiver from the `.` to the call.
+**Methods.** `obj.NAME` on a string, list or dict consults that type's name table (`str_methods`, `list_methods`, `dict_methods` — the record format and the scan of the builtins, through `method_lookup`); the type's method comes first, as a builtin does before a variable of its name, and a dict then looks in itself and its prototype chain: a function found there is called with `ME` bound to the dict. So `O.KEYS()` is the method whatever `O` holds under `"KEYS"`, and `O.KEYS` without the call reads the entry. `METHOD_RECEIVER` carries the receiver from the `.` to the call.
 
 **Static name tables.** `tools/build_tst.py` generates all of them into `tst_builtins.asm` — the keywords, the builtins, one method table per type — in one format, and one routine scans them (`name_scan1` / `name_scan2`, for a payload of one or two bytes). Adding a keyword, a builtin or a method is one line in the tool plus the implementation.
 
@@ -561,7 +572,7 @@ A plugin is a `TYPE_CODE` object: machine code loaded from disk (`EDIT`, `SORT`,
 | `src/str.asm` | String allocation and search |
 | `src/array.asm`, `src/list.asm`, `src/tuple.asm`, `src/dict.asm` | The container substrate, two allocators, and the dict's search layer |
 | `src/val.asm` | `val_eq`, `val_cmp`, `val_truthy` |
-| `src/statics.asm` | Static handles: `INT_0`, `INT_1`, `TRUE`, `FALSE`, `NONE`, `MISSING`, `FLOAT_ZERO`, `FLOAT_ONE`, `CTRL_*`, the strings the renderers and scopes need |
+| `src/statics.asm` | Static handles: `INT_0`, `INT_1`, `TRUE`, `FALSE`, `NONE`, `MISSING`, `FLOAT_ZERO`, `FLOAT_ONE`, the strings the renderers and scopes need |
 | `src/lexer.asm` | Tokenizer, indent tracking, block skip, snapshots |
 | `src/parser.asm` | Expressions, statements, calls, method dispatch, `IMPORT` |
 | `src/assign.asm` | `eval` and `assign` over lazy values |
@@ -583,9 +594,9 @@ A plugin is a `TYPE_CODE` object: machine code loaded from disk (`EDIT`, `SORT`,
 | `tests/test_*.py` | About 2320 tests per subsystem; `test_regressions.py` holds one per fixed bug, `test_names.py` covers name lookup, every entry of the static name tables, direct assignment, dict key order and the HW-stack limits |
 | `tools/profile.py` (`make profile`) | Cycles, frames, GC runs and handles for eight small programs in py65; `--frames` / `--routines` break them down, `--save` / `--compare` diff against a baseline |
 
-Where the bytes are (26 228 total, by the file of the routine): parser 4.6 KB, builtins 4.6 KB, array 1.5 KB, disk 1.5 KB, task 1.5 KB, lexer 1.3 KB, float 0.9 KB, admiral 0.9 KB, repl 0.9 KB, alloc 0.7 KB, val 0.6 KB, dict 0.6 KB, everything else 0.5 KB or less each.
+Where the bytes are (25 836 total, by the file of the routine): builtins 4.5 KB, parser 3.9 KB, array 1.5 KB, disk 1.5 KB, task 1.5 KB, lexer 1.2 KB, admiral 1.1 KB, float 1.0 KB, repl 0.9 KB, alloc 0.7 KB, val 0.7 KB, the name tables 0.7 KB, dict 0.6 KB, everything else 0.5 KB or less each.
 
-Where the time goes: `preamble` + `postamble` cost 760 cycles per V4' call. They were 37–49 % of all cycles in typical programs while every operator, literal, allocation and statement built a frame; with the allocator, the expression parser, the integer operations, name / attribute / subscript reads, the assignment to a name and the common statements frameless they are 1.5–12 %, and the same programs run in 40–50 % of the cycles (`make profile`; the December 2026 numbers are in `PLANS/optimization-todo.md`). A routine on a hot path that can do without a frame is worth far more than any amount of tightening inside a framed one. What is left: one frame per suite (`parser_suite`), per new dict entry (`dict_set`), per call of a user function; the collector (6–9 %); and the lexer, which is paid again for every pass over a loop body.
+Where the time goes: `preamble` + `postamble` cost 760 cycles per V4' call. They were 37–49 % of all cycles in typical programs while every operator, literal, allocation and statement built a frame; with the allocator, the expression parser, the integer operations, name / attribute / subscript reads and stores, every statement and the builtin call's arguments frameless they are 0.3–10 %, and the same programs run in 40–50 % of the cycles (`make profile`; the December 2026 numbers are in `PLANS/optimization-todo.md`). A routine on a hot path that can do without a frame is worth far more than any amount of tightening inside a framed one. What is left: one frame per new dict entry (`dict_set`), two per call of a user function (the call, its scope dict), one per builtin call; the collector (6–9 %); and the lexer, which is paid again for every pass over a loop body.
 
 ## Glossary
 

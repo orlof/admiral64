@@ -48,7 +48,7 @@
 // 194 bytes). We don't drive tape, so this RAM is otherwise idle. Reads are
 // always preceded by a write, so no init needed. The per-task tables follow
 // it at $037C (T_TABLES, task.asm), the lexer's indent state at $03C8
-// (lexer.asm); $03DB-$03FD is free.
+// (lexer.asm); $03DB is FLOW (defs.asm); $03DC-$03FD is free.
 .label repl_line_buf   = $033C       // 64 bytes  — ends at $037B
 
 // --- per-task line-editor state -------------------------------------------
@@ -569,7 +569,7 @@ _rrd_pad_done:
 // FS top (pushed by builtin_input around its _rpl_read_line call; 0 = none).
 // Re-read on every use: the key loop yields inside kbd_getchar and a GC may
 // move the list meanwhile, so no payload pointer survives across keys — only
-// the handle does (rooted by INPUT's args tuple on RS).
+// the handle does (rooted as INPUT's argument on RS).
 //   out: A:X = element count (lo:hi), W2 = slot 0 (handle pointers),
 //        W0 = list handle. A = X = 0 when there is no list.
 //   Panics ERR_TYPE if the word is not a TYPE_LIST.

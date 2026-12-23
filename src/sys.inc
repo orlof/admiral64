@@ -49,12 +49,18 @@
 // --- jump slots --------------------------------------------------------------
 .const SYS_TAB                  = $0820
 .const SYS_PREAMBLE             = SYS_TAB + 3*0   // preamble.asm: preamble
-.const SYS_PREAMBLE_CALL        = SYS_TAB + 3*1   // preamble.asm: _preamble_call
+.const SYS_PREAMBLE_CALL        = SYS_TAB + 3*1   // preamble.asm: _preamble_call — kernel
+                                                  //   builtins only (it frames the ARGC
+                                                  //   arguments _call_dispatch left on RS;
+                                                  //   a TYPE_CODE call gets its arguments
+                                                  //   in W1.. / B6, see EXTENSIONS.md)
 .const SYS_POSTAMBLE            = SYS_TAB + 3*2
 .const SYS_POSTAMBLE_PEEK_RV    = SYS_TAB + 3*3
 .const SYS_POSTAMBLE_ARG0_RV    = SYS_TAB + 3*4
 .const SYS_POSTAMBLE_RET_NONE   = SYS_TAB + 3*5
-.const SYS_ARG_GET_W0           = SYS_TAB + 3*6   // stacks.asm arg helpers
+.const SYS_ARG_GET_W0           = SYS_TAB + 3*6   // stacks.asm arg helpers: the word at
+                                                  //   (W3),Y — of use after
+                                                  //   SYS_PREAMBLE_CALL only
 .const SYS_ARG_GET_W1           = SYS_TAB + 3*7
 .const SYS_ARG_GET_RV           = SYS_TAB + 3*8
 .const SYS_ARG0_W0_DEREF        = SYS_TAB + 3*9

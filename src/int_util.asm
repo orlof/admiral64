@@ -16,7 +16,7 @@
 // bitwise ones and the shifts) build NO frame: they take their two operands
 // off RS and work in the register file of the caller, all of which —
 // W0..W3 and B0..B7 — they may clobber. That is what the parser's LEDs want
-// (expression context; `expression` restores its rbp in B7 after every
+// (expression context; expr_a restores its rbp in B7 after every
 // handler). A caller that keeps registers across the call uses the framed
 // twins at the end of this file: int_add_f, int_sub_f, int_mul_f, int_mod_f.
 // -----------------------------------------------------------------------------
@@ -107,7 +107,7 @@ shl_b0:
     rol B3
     rts
 
-// int_post_b0 — exit of a V4' integer routine (int_negate, float_to_int, ...):
+// int_post_b0 — exit of a V4' integer routine (float_to_int, ...):
 // RV = a new INT holding B0..B3, then the V4' return. The frameless binary
 // operations end in alloc_int_b0 itself.
 int_post_b0:

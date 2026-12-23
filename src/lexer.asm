@@ -133,14 +133,15 @@ lexer_init:
     beq lexer_next               // always: lex the first token
 
 // -----------------------------------------------------------------------------
-// lexer_advance — the current token must be of kind A (else ERR_LEX); then
-// lexer_next.
+// lexer_advance — the current token must be of kind A (else ERR_SYNTAX);
+// then lexer_next.
 // lexer_next — scan the next token into LEX_TOKEN_KIND / START / END.
 // Leaf. Clobbers A, X, Y; W0-W3 and B0-B7 are not touched.
 // -----------------------------------------------------------------------------
 lexer_advance:
     cmp LEX_TOKEN_KIND
-    bne _lex_panic
+    beq lexer_next
+    jmp panic_syntax             // not the token the grammar wants here
 lexer_next:
     // At the end of the source every open block closes: target depth 0.
     jsr _lex_cur
@@ -194,9 +195,9 @@ _ln_match:
     cmp #TK_PLUS
     bcs !op+
     cmp #TK_LCURLY
-    bcs _lex_emit_adv            // { } , : ; @
+    bcs _lex_emit_adv            // , : ; @
     // ( ) [ ] also keep lex_pdepth, the count of brackets open at the current
-    // token — what tells `expression` whether a `>` closes the dict literal it
+    // token — what tells expr_a whether a `>` closes the dict literal it
     // is inside or is a comparison in a bracketed sub-expression (`_lbp_cur`).
     tay
     lsr

@@ -144,28 +144,6 @@ FLOAT_ONE_OBJ:
     .word 5
     .byte $81, $00, $00, $00, $00
 
-// Control-flow sentinels for break/continue. Each is a TYPE_CTRL handle;
-// callers distinguish via handle identity (CTRL_BREAK vs CTRL_CONTINUE).
-// parser_suite detects TYPE_CTRL after each parser_stmt and propagates;
-// loop bodies (stmt_while / stmt_for) consume the sentinel and act on it.
-CTRL_BREAK:
-    .word CTRL_BREAK_OBJ
-    .word 2
-    .word 0
-    .byte TYPE_CTRL
-    .byte 0
-CTRL_BREAK_OBJ:
-    .word 0
-
-CTRL_CONTINUE:
-    .word CTRL_CONTINUE_OBJ
-    .word 2
-    .word 0
-    .byte TYPE_CTRL
-    .byte 0
-CTRL_CONTINUE_OBJ:
-    .word 0
-
 // Pre-allocated TYPE_STR singletons for print rendering of bool / None.
 // Bytes are PETSCII uppercase ($41-$5A) — matches the platform's native
 // keyboard / disk encoding.
@@ -220,7 +198,7 @@ STR_CODE_OBJ:
 //
 // BUILTIN_FN — the one TYPE_BUILTIN handle. nud_name returns it for a builtin
 // name followed by `(`, with the impl address written into its H_PTR;
-// led_lparen, which `expression` runs next, takes the address and drops the
+// led_lparen, which expr_a runs next, takes the address and drops the
 // handle. It exists only between those two routines (no allocation, no yield
 // point, no other name in between), so one static is enough for any nesting.
 BUILTIN_FN:
@@ -230,8 +208,6 @@ BUILTIN_FN:
     .byte TYPE_BUILTIN
     .byte 0
 
-// Name strings for binding the built-ins into the global scope at
-// parser_eval start. Bytes are PETSCII uppercase ($41-$5A).
 // --- punctuation singletons used by builtin_str container rendering ---------
 STR_LBRACK:
     .word STR_LBRACK_OBJ
@@ -365,22 +341,12 @@ STR_QUOTE_OBJ:
     .word 1
     .byte $27                       // "'"
 
-// "_": the shell's last-result name (sh.admiral binds it) and the object
-// prototype link (DICT(me), dict_proto).
-STR_UNDERSCORE:
-    .word STR_UNDERSCORE_OBJ
-    .word 3                  // O_HEADER + 1
-    .word 0
-    .byte TYPE_STR
-    .byte 0
-STR_UNDERSCORE_OBJ:
-    .word 1
-    .byte $5F                 // "_"
-
-// Scope parent-link key "^" (PETSCII up-arrow): a function call's scope maps
-// it to ROOT_SCOPE and scope_find walks it. Not an identifier, so no program
-// name can bind, read or shadow it; distinct from "_" so the REPL's last
-// result never joins the scope chain.
+// The link key "^" (PETSCII up-arrow): a function call's scope maps it to
+// ROOT_SCOPE and scope_find walks it; an object maps it to its prototype
+// (CREATE) and `O.A` walks it — the same walk, dict_chain, which compares
+// against this string's byte. Not an identifier, so no program name can
+// bind, read or shadow it ("_", the shell's last result, is an ordinary
+// name).
 STR_PARENT:
     .word STR_PARENT_OBJ
     .word 3                  // O_HEADER + 1

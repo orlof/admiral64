@@ -3,15 +3,15 @@
 //
 // Variables live in a scope dict held by the CURRENT_SCOPE ZP cell. The
 // dict's keys are TYPE_STR (variable names); values are arbitrary handles.
-// parser_eval allocates the root scope at start of evaluation, pushes it on
+// shell_main (scope_new_root) allocates the root scope, pushes it on
 // RS for GC rooting, and caches the handle in CURRENT_SCOPE for fast access
 // from scope_find / scope_set. Function calls swap CURRENT_SCOPE for a fresh
 // dict and restore on return; ROOT_SCOPE keeps a reference to the REPL
 // dict so error_handler can reset CURRENT_SCOPE on panic.
 //
 // A function call's scope links to ROOT_SCOPE under the key "^" (STR_PARENT),
-// which scope_find walks. ("_" is the REPL's last result and the object
-// prototype link; it is not a scope link.)
+// which scope_find walks — the link an object has to its prototype, and the
+// same walk (dict_chain). "_", the shell's last result, is an ordinary name.
 // -----------------------------------------------------------------------------
 
 #importonce
@@ -48,7 +48,7 @@ _sd_have:
 // -----------------------------------------------------------------------------
 // scope_new_root — a fresh empty root scope: CURRENT_SCOPE = ROOT_SCOPE = new
 // dict, pushed on RS (the caller's GC root for it), METHOD_RECEIVER cleared.
-// Shared by parser_eval and shell_main (SPAWN builds its scope into the new
+// Used by shell_main and the test harness (SPAWN builds its scope into the new
 // task's saved registers instead). Clobbers A, X, Y, RV.
 // -----------------------------------------------------------------------------
 scope_new_root:
@@ -102,7 +102,7 @@ scope_push_child:
 // A name bound to NONE is a hit like any other.
 //
 // No frame: both run in the register file of the calling V4' body — or of
-// `expression`, for nud_name — through dict_chain / dict_find, which compare
+// expr_a, for nud_name — through dict_chain / dict_find, which compare
 // the name's bytes with the stored keys. Nothing allocates. A read of a root-scope
 // variable is about 1 000-1 500 cycles; with the frames of scope_get,
 // dict_get, the search and one val_cmp per probe it was 5 000-10 000.
@@ -113,9 +113,7 @@ scope_get:
 scope_find:
     lda #0
     sta B6                           // dict_find: a string key, by its bytes
-    lda #$5E                         // "^": a scope's parent link
-    sta dict_link
-    lda CURRENT_SCOPE
+    lda CURRENT_SCOPE                // and up the "^" links (dict_chain)
     ldx CURRENT_SCOPE+1
     jsr dict_chain
     bne _sf_hit

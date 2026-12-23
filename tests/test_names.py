@@ -112,8 +112,35 @@ def test_name_and_string_keys_are_the_same_key(h):
 
 
 def test_prototype_chain(h):
-    assert out(h, 'A=<"V":1,"W":2>\nB=<"_":A,"W":3>\nC=<"_":B>\n'
-                  'PRINT C.V,C.W,C.Z,C["V"],B.V,A.Z\n') == ["1 3 NONE 1 1 NONE"]
+    """`O.A` reads along the `^` chain; `O["A"]` is the dict's own entry, as
+    `IN`, KEYS and LEN see it."""
+    assert out(h, 'A=<"V":1,"W":2>\nB=<"^":A,"W":3>\nC=<"^":B>\n'
+                  'PRINT C.V,C.W,C.Z,C["V"],B.V,A.Z,B["W"],"V" IN C\n') == ["1 3 NONE NONE 1 NONE 3 FALSE"]
+
+
+def test_lazy_attribute_reads_the_prototype_chain(h):
+    """A lazy `O.A` (a tuple item, the target of `op=`) is read like a plain
+    one; a lazy `O["A"]` like a plain subscript."""
+    assert out(h, 'P=<"X":1>\nO=<"^":P>\nT=O.X,O["X"]\nO.X+=1\nPRINT T,O.X,P.X\n') == ["(1,NONE) 2 1"]
+
+
+@pytest.mark.parametrize("src, want", [
+    # "_" is an ordinary key and an ordinary name: no link
+    ('P=<"X":1>\nO=<"_":P>\nPRINT O.X,O._.X\n', ["NONE 1"]),
+    # ... so what the shell binds to `_` is not a prototype of the globals
+    ('D=<"S":42>\nG=GLOBALS()\nG["_"]=D\nPRINT G.S,G["S"],"S" IN G,_.S\n', ["NONE NONE FALSE 42"]),
+    # CREATE links with "^"; the link is an entry like any other
+    ('P=<"X":1>\nO=P.CREATE()\nPRINT O.X,O["^"] IS P,O.KEYS()==["^"],"_" IN O\n', ["1 TRUE TRUE FALSE"]),
+    # a call's scope is linked to the globals the same way: its attributes
+    # read like its names
+    ('K=7\nF="X=1\\nL=LOCALS()\\nRETURN L.X+L.K"\nPRINT F()\n', ["8"]),
+    # only a dict is a link
+    ('O=<"^":5,"A":1>\nPRINT O.A,O.B\n', ["1 NONE"]),
+])
+def test_the_link_key_is_the_caret(h, src, want):
+    """An object's prototype and a scope's parent are the same link, "^" —
+    no identifier, so no assignment to a name can make one."""
+    assert out(h, src) == want
 
 
 # --- reading names ---------------------------------------------------------------
@@ -136,7 +163,11 @@ def test_unbound_name_is_err_name(h, src):
 def test_a_builtin_is_called_before_a_variable_of_the_same_name(h):
     """Builtins are not values: a variable can carry a builtin's name and is
     read as a variable, but a call still reaches the builtin."""
-    assert out(h, 'LEN=5\nPRINT LEN+1,LEN("AB"),(LEN)("ABC"),LEN\n') == ["6 2 3 5"]
+    assert out(h, 'LEN=5\nPRINT LEN+1,LEN("AB"),LEN\n') == ["6 2 5"]
+    # A builtin is a name before `(`, never a value: a parenthesised callee is
+    # read like any operand.
+    assert err(h, 'LEN=5\n(LEN)("ABC")\n') == ERR_TYPE
+    assert err(h, '(LEN)("ABC")\n') == ERR_NAME
 
 
 def test_calling_a_value(h):
@@ -226,7 +257,9 @@ def test_augmented_assignment_to_a_bound_name_allocates_nothing(h, built):
     ("X=5\nX+=2\nX*=3\nX-=1\nPRINT X\n", "20"),
     ("X=7\nX//=2\nX<<=4\nX|=1\nPRINT X\n", "49"),
     ("S=\"A\"\nS+=\"B\"\nS+=S\nPRINT S\n", "ABAB"),
-    ("A=B=3\nPRINT A,B\n", "NONE 3"),                 # `=` yields NONE
+    ("A=B=3\nPRINT A,B\n", "3 3"),                    # chained: A = (B = 3)
+    ("A=B=C=[1]\nPRINT A IS C,B\n", "TRUE [1]"),
+    ("B=1\nA=B+=2\nPRINT A,B\n", "3 3"),
     ("X=1,2\nPRINT X\n", "(1,2)"),
     ("LONGERNAME=1\nLONGERNAME+=LONGERNAME\nPRINT LONGERNAME\n", "2"),
     # the value is looked up in every scope, the store goes to the current one
@@ -535,8 +568,10 @@ def test_every_method_in_its_own_table_only(h, table):
      ["1 2 3 4 5 6 7 8"]),
     ('L=[3]\nL.APPEND(4)\nL.INSERT(0,2)\nD=<"K":1>\nPRINT L.POP(),L,"AB".UPPER(),"A,B".SPLIT(","),D.KEYS()\n',
      ["4 [2,3] AB ['A','B'] ['K']"]),
-    ('O=<"FIND":"RETURN 5","KEYS":"RETURN 6">\nPRINT O.FIND(),O.KEYS(),O.VALUES()\n',
-     ["5 6 ['RETURN 5','RETURN 6']"]),
+    # a method of the type comes before the dict's own entry of that name,
+    # as a builtin does before a variable; reading the entry is not a call
+    ('O=<"FIND":"R 5","KEYS":"R 6">\nPRINT O.KEYS(),O.KEYS,O.VALUES()\nO.FIND="RETURN 5"\nPRINT O.FIND()\n',
+     ["['FIND','KEYS'] R 6 ['R 5','R 6']", "5"]),
 ])
 def test_names_next_to_table_entries(h, src, want):
     """Variables and functions named like — but not as — a keyword or a builtin,

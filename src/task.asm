@@ -216,6 +216,7 @@ task_init:
     lda #0
     sta ts_cur
     sta TASK_SWITCH_PENDING
+    sta FLOW                         // no BREAK / CONTINUE / RETURN under way
     sta CBM_LAST
     sta STOP_LAST
     sta CON_VIS                      // console 0 (task 0's) is the shown one
@@ -703,9 +704,8 @@ builtin_spawn:
     beq !+
     jmp panic_type
 !:
-    // Optional ENV: read it now (W3 = args payload is a raw pointer that a
-    // GC below would stale); the handle itself stays valid, rooted by the
-    // args tuple on the caller RS.
+    // Optional ENV: read it now, while W3 / B7 are still preamble_call's; the
+    // handle stays valid, rooted as an argument on the caller RS.
     lda #0
     sta _bsp_env
     sta _bsp_env+1
@@ -746,7 +746,7 @@ _bsp_got:
     // complete (unlinked just before t_state = 1 below): the allocations in
     // between can panic with ERR_OOM, and a block taken off the list by then
     // would be lost for good. gc_collect clobbers W0-W3; the body is rooted
-    // via the args tuple on the caller RS and saved in t_func.
+    // as an argument on the caller RS and saved in t_func.
     lda tb_free+1                    // (no block lives in page 0)
     bne _bsp_have_blk
 _bsp_carve:
@@ -818,8 +818,8 @@ _bsp_have_blk:
     lda t_out,y
     sta t_out,x                      // prints on the parent's console until CONSOLE()
 
-    // Scope: ENV as given, else a fresh dict (may GC; body rooted via the
-    // args tuple on the caller RS).
+    // Scope: ENV as given, else a fresh dict (may GC; body rooted as an
+    // argument on the caller RS).
     lda _bsp_env
     ora _bsp_env+1
     beq _bsp_new_scope

@@ -55,11 +55,28 @@ def test_int_lt_str(h):
     assert run_cmp(h, s, i) == 1
 
 
-def test_int_lt_bool(h):
-    """TYPE_INT ($20) < TYPE_BOOL ($22)."""
-    i = place_int(h, h.scratch, [0x01])
-    true_addr = h.sym["TRUE"]
-    assert run_cmp(h, i, true_addr) == -1
+def test_int_vs_bool_by_value(h):
+    """A BOOL is the number 1 / 0 in a comparison, as it is in arithmetic."""
+    one = place_int(h, h.scratch, [0x01])
+    two = place_int(h, h.scratch + 0x500, [0x02])
+    neg = place_int(h, h.scratch + 0x600, [0xFF, 0xFF, 0xFF, 0xFF])   # -1
+    t, f = h.sym["TRUE"], h.sym["FALSE"]
+    assert run_cmp(h, one, t) == 0
+    assert run_cmp(h, t, one) == 0
+    assert run_cmp(h, two, t) == 1
+    assert run_cmp(h, t, two) == -1
+    assert run_cmp(h, neg, f) == -1
+    assert run_cmp(h, f, neg) == 1
+    assert run_cmp(h, f, t) == -1
+    assert run_cmp(h, t, t) == 0
+
+
+def test_numbers_sort_before_strings(h):
+    """Every number — INT, BOOL — is below every string: one class, so the
+    order (and a dict's key order) stays total."""
+    s = place_str(h, h.scratch, [ord("A")])
+    assert run_cmp(h, h.sym["TRUE"], s) == -1
+    assert run_cmp(h, s, h.sym["FALSE"]) == 1
 
 
 # --- TYPE_INT (val_cmp's frameless front) -----------------------------------

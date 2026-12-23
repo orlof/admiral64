@@ -1,7 +1,8 @@
 // -----------------------------------------------------------------------------
 // int_bitwise_not / _and / _or / _xor — fixed 32-bit bitwise ops.
 //
-//   not:  in 1 handle on RS;          out RV = ~x
+//   not:  in 1 handle on RS;          out RV = ~x. No frame, like int_negate:
+//         W0 and B0..B3 of the caller are clobbered.
 //   and/or/xor: in 2 handles (a deeper, b top); out RV = a OP b
 //
 // and/or/xor share one body; the SMC opcode byte of a single `ORA B4,x`
@@ -16,22 +17,16 @@
 #import "int_util.asm"
 
 int_bitwise_not:
-    preamble_args(1, 0)
-    rs_peek(W0)
+    jsr rs_pop_w0
     jsr int_load_a               // B0..B3 = x
-    lda B0
+    ldx #3
+!:
+    lda B0,x
     eor #$FF
-    sta B0
-    lda B1
-    eor #$FF
-    sta B1
-    lda B2
-    eor #$FF
-    sta B2
-    lda B3
-    eor #$FF
-    sta B3
-    jmp int_post_b0              // RV = the INT in B0..B3; return
+    sta B0,x
+    dex
+    bpl !-
+    jmp alloc_int_b0             // RV = the INT in B0..B3
 
 // zero-page,x opcodes: ORA=$15, AND=$35, EOR=$55.
 .const OPC_ORA_ZPX = $15

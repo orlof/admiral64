@@ -83,7 +83,9 @@ def run(build: Path, name: str, want_frames: bool, want_routines: bool) -> dict:
     pre = sym["preamble"]
     gcm = sym["gc_mark"]
     err = sym["error_handler"]
-    glob = sorted((a, n) for n, a in sym.items() if 0x0801 <= a < 0x8000 and not n.startswith("_"))
+    # (ARGC is an operand cell inside _preamble_call, not a routine.)
+    glob = sorted((a, n) for n, a in sym.items()
+                  if 0x0801 <= a < 0x8000 and not n.startswith("_") and n != "ARGC")
     ga = [a for a, _ in glob]
     watch = {sym[n]: n for n in ROUTINES if n in sym} if want_routines else {}
     who = collections.Counter()

@@ -250,6 +250,9 @@ panic_oom:
 panic_name:
     lda #ERR_NAME
     .byte $2C
+panic_syntax:
+    lda #ERR_SYNTAX
+    .byte $2C
 panic_lex:
     lda #ERR_LEX
     .byte $2C
@@ -287,6 +290,7 @@ error_handler:
     sta FSP+1
     sta FP+1
     lda #0
+    sta FLOW                         // no BREAK / CONTINUE / RETURN under way
     jsr _tb_end                      // W0 = this task's RS end
     ldy #2                           // task 0 keeps [root scope]
     txa
@@ -371,6 +375,7 @@ _eh_unwound:
     pla
     and #$0F
     jsr _err_nibble
+    jsr _err_line                     // " IN <line>"
 
     lda #$0D
     jsr screen_put_char
@@ -444,6 +449,124 @@ _err_nibble:
     clc
     adc #$30                          // '0'
     jmp screen_put_char
+
+// -----------------------------------------------------------------------------
+// _err_line — " IN <n>" after the error code: the line, counted from 1, of
+// the token the lexer stood at, within the source it was reading — a
+// function's body, an EXEC string, a program. Nothing for the first line (a
+// shell command is one line), and nothing when the lexer's cells do not
+// describe a live source (checked, not trusted: the handle must be a string
+// whose end is LEX_END, with the token inside it).
+// Allocates nothing — this runs after ERR_OOM too. Clobbers A, X, Y, W0..W2,
+// B0, B1.
+// -----------------------------------------------------------------------------
+_el_rts:
+    rts
+_err_line:
+    lda LEX_SRC_HANDLE
+    sta W0
+    lda LEX_SRC_HANDLE+1
+    sta W0+1
+    ora W0
+    beq _el_rts
+    ldy #H_TYPE
+    lda (W0),y
+    cmp #TYPE_STR
+    bne _el_rts
+    jsr deref_W0_to_W2                // W2 = the text, A:X = its length
+    clc
+    adc W2
+    tay
+    txa
+    adc W2+1
+    cmp LEX_END+1
+    bne _el_rts
+    cpy LEX_END
+    bne _el_rts                       // not the lexer's source any more
+    lda LEX_END
+    cmp LEX_TOKEN_START
+    lda LEX_END+1
+    sbc LEX_TOKEN_START+1
+    bcc _el_rts                       // the token lies beyond the end
+    // W1 = the line ends in [text, token).
+    ldy #0
+    sty W1
+    sty W1+1
+_el_scan:
+    lda W2
+    cmp LEX_TOKEN_START
+    lda W2+1
+    sbc LEX_TOKEN_START+1
+    bcs _el_done
+    lda (W2),y
+    cmp #$0A
+    beq !+
+    cmp #$0D
+    bne _el_next
+!:
+    inc W1
+    bne _el_next
+    inc W1+1
+_el_next:
+    inc W2
+    bne _el_scan
+    inc W2+1
+    bne _el_scan                      // always
+_el_done:
+    lda W1
+    ora W1+1
+    beq _el_rts                       // the first line
+    inc W1
+    bne !+
+    inc W1+1
+!:
+    lda #$20
+    jsr screen_put_char
+    lda #$49                          // 'I'
+    jsr screen_put_char
+    lda #$4E                          // 'N'
+    jsr screen_put_char
+    lda #$20
+    jsr screen_put_char
+    // W1 in decimal, no leading zeros: one digit per power of ten.
+    lda #3
+    sta B0                            // B0 = the power's index
+    lda #0
+    sta B1                            // B1 != 0: a digit is out
+_el_pow:
+    ldy #$30 - 1
+    ldx B0
+_el_sub:
+    iny                               // Y = the digit, as a character
+    sec
+    lda W1
+    sbc _el_pow_lo,x
+    pha
+    lda W1+1
+    sbc _el_pow_hi,x
+    bcc _el_digit
+    sta W1+1
+    pla
+    sta W1
+    bcs _el_sub                       // always
+_el_digit:
+    pla
+    cpy #$30
+    bne !+
+    lda B1
+    beq _el_skip                      // a leading zero
+!:
+    sty B1
+    tya
+    jsr screen_put_char
+_el_skip:
+    dec B0
+    bpl _el_pow
+    lda W1
+    ora #$30
+    jmp screen_put_char               // the ones
+_el_pow_lo: .byte <10, <100, <1000, <10000
+_el_pow_hi: .byte >10, >100, >1000, >10000
 
 // -----------------------------------------------------------------------------
 // Heap-config cells + selector. `cold` sets GFX_CONFIG=0 (text); BITMAP(bool)

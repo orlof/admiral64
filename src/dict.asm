@@ -67,7 +67,7 @@ dict_alloc_a:
 //        B6 and B7 come back unchanged.
 //
 // Neither builds a frame: they work in the register file of the V4' body
-// that calls them (nud_name runs in `expression`'s, whose only live register
+// that calls them (nud_name runs in expr_a's, whose only live register
 // is B7), and RS and FS are left alone. Nothing allocates, so every pointer
 // stays valid.
 //
@@ -294,10 +294,14 @@ _dg_miss:
 // dict_attr  — the value of a name along the prototype chain: `O.A`.
 //   in:  W0 = dict, W2 = the name's bytes (the source text will do),
 //        B0:B1 = their length.
-// A dict storing `_` → other_dict makes that other dict its prototype: a
+// A dict storing `^` → other_dict makes that other dict its prototype: a
 // miss looks the key up there, and so on along the chain. A NONE value stops
-// the walk like any hit. Used by attribute access, subscripts (sub_read) and
-// method dispatch on TYPE_DICT.
+// the walk like any hit. Used by attribute access and method dispatch on
+// TYPE_DICT; a subscript (sub_read) reads the dict's own entries.
+// It is the link a call's scope has to the root scope, and the same walk:
+// an object's prototype and a scope's parent are one thing. "^" is no
+// identifier, so no assignment to a name makes a link by accident (the
+// link used to be "_", which the shell also binds its last result to).
 // dict_proto — the same for a key set up by dict_key (W2 / B0:B1 / B6).
 //   out: Z clear and RV = the value on a hit; Z set on a miss.
 //   clobbers: as dict_chain. No frame, no allocation.
@@ -306,8 +310,6 @@ dict_attr:
     lda #0
     sta B6
 dict_proto:
-    lda #$5F                     // "_": the prototype link
-    sta dict_link
     lda W0
     ldx W0+1
     jsr dict_chain
@@ -318,25 +320,22 @@ dict_proto:
 
 // -----------------------------------------------------------------------------
 // dict_chain — dict_find in the dict A:X and then in every dict linked from
-// it: the value of the one-character key in `dict_link` ("^" for a scope's
-// parent, "_" for a prototype), followed while it is a dict.
-//   in:  A:X = dict handle; the key as for dict_find (W2, B0:B1, B6);
-//        dict_link = the link character.
+// it: the value of the key "^" (a scope's parent, an object's prototype),
+// followed while it is a dict.
+//   in:  A:X = dict handle; the key as for dict_find (W2, B0:B1, B6).
 //   out: Z clear on a hit — W1 / RV as dict_find leaves them, so
 //        dict_pair_val gives the value — or Z set at the end of the chain.
 //   clobbers: A, X, Y, W0, W1, W3, B2..B5, RV, RV2. The key is kept.
 // No frame (see dict_find). A link that leads back into the chain loops, as
 // it always did.
 // -----------------------------------------------------------------------------
-dict_link:
-    .byte $5E
-
 dict_chain:
     sta RV2
     stx RV2+1                    // RV2 = the dict being searched
     jsr _dc_find
     bne _dc_rts
-    // Not here: the link — same dict, the one-byte string key at dict_link.
+    // Not here: the link — same dict, the one-byte string key "^" (the
+    // bytes of the static STR_PARENT).
     // The caller's key waits on the HW stack meanwhile.
     lda W2
     pha
@@ -348,9 +347,9 @@ dict_chain:
     pha
     lda B6
     pha
-    lda #<dict_link
+    lda #<(STR_PARENT_OBJ + O_HEADER)
     sta W2
-    lda #>dict_link
+    lda #>(STR_PARENT_OBJ + O_HEADER)
     sta W2+1
     ldx #1
     stx B0
@@ -429,14 +428,13 @@ dict_set:
     rs_peek_at(W1, 1)            // key
     jsr dict_search              // A = hit; RV = index; W1 = the dict's block
     beq _ds_new
-    // Hit: the entry keeps its pair object; key and value are replaced in it
-    // (the common case — an assignment to a bound name — allocates nothing).
+    // Hit: the entry keeps its pair object and its key — `D[TRUE] = X` on a
+    // dict that has the key 1 changes the value of 1, as nud_name's own
+    // store does — and only the value is replaced (so an assignment to a
+    // bound name allocates nothing).
     jsr dict_pair                // W3 = the pair object
     rs_peek(W0)                  // value
     ldy #O_HEADER + 2*DICT_VAL
-    jsr _ds_put
-    rs_peek_at(W0, 1)            // key
-    ldy #O_HEADER + 2*DICT_KEY
     jsr _ds_put
     jmp postamble
 _ds_put:

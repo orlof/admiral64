@@ -1,39 +1,28 @@
 // -----------------------------------------------------------------------------
 // Built-in functions.
 //
-// Calling convention (v2 — args tuple):
-//   - Each builtin receives one RS arg = a TYPE_TUPLE of positional args.
-//     Function call f(a, b)   → tuple = (a, b)
-//     Method call obj.m(a, b) → tuple = (obj, a, b)   (receiver is slot 0)
+// Calling convention (v3 — arguments on RS):
+//   - The call (`_call_dispatch`, parser.asm) evaluates the positional
+//     arguments onto RS, sets ARGC and jumps to the implementation. No tuple
+//     is built.
+//     Function call f(a, b)   → RS: [a, b]
+//     Method call obj.m(a, b) → RS: [obj, a, b]   (receiver is argument 0)
 //   - Each builtin uses `preamble_call(MIN, MAX)` from preamble.asm:
-//       in:  RS top = args tuple
-//       out: W3 = tuple payload pointer (callee-saved by the V4' frame),
-//            B7 = arg count.
+//       out: a V4' frame whose RS args are the arguments (postamble takes
+//            them off), W3 = the argument base, B7 = arg count.
 //       Panics ERR_ARITY if count not in [MIN, MAX].
 //   - Args are read via `arg_get(i, dst)` (mandatory) or
 //     `arg_get_or(i, fallback_const, dst)` (optional with default).
+//     W3 points into RS (see ARGV_Y0, defs.asm): it stays valid through any
+//     allocation, and the arguments are rooted for the whole call. A body
+//     that needs W3 for something else reads its arguments first.
+//   - Kernel code calls a builtin the same way: push the arguments, set
+//     ARGC, jsr (`_str_w0` / `_repr_w0` below).
 //
-// Each built-in is:
-//   1. A V4'-wrapped implementation (e.g., `builtin_len`).
-//   2. A static TYPE_BUILTIN handle whose 2-byte payload IS the impl
-//      address (read by `led_lparen` and JSR'd via SMC).
-//   3. A static TYPE_STR holding the name; `parser_eval` binds the
-//      builtin into the root scope at start so `range` / `len` resolve
-//      via normal scope lookup.
-//
-// To add a new built-in:
-//   a) Write the impl: V4', `preamble_call(MIN, MAX)`, body, `postamble`.
-//   b) Add `BUILTIN_<NAME>:` static + `STR_NAME_<NAME>:` static.
-//   c) Add a binding line in parser_eval's init.
-//
-// GC re-deref rule: any sub-call that may allocate (alloc, alloc_inline_int,
-// jsr to another builtin, etc.) can move tuple payload via gc_compact. After such a
-// call, W3 is stale. To re-read further args, either: (a) cache the arg
-// handles into ZP regs at the start (W0..W3 are saved/restored by all V4'
-// sub-calls), or (b) re-deref the args tuple via the RS root and refresh W3.
-// Many migrated builtins simply push needed arg handles onto RS as separate
-// roots at entry, mirroring the old "args on RS" layout for the rest of the
-// body.
+// A builtin is its V4' implementation (e.g., `builtin_len`) and a line in
+// tools/build_tst.py's BUILTINS (or METHODS): the generated name tables map
+// the name to the address. Builtins are not values — `nud_name` resolves the
+// name when a `(` follows it.
 //
 // Note on `range`: returns a Python-2-style list, not an iterator. Works
 // directly with our existing for-loop indexed iteration. Caps at N=255 for
@@ -48,7 +37,7 @@
 
 // =============================================================================
 // builtin_len(x) — element count for STR / LIST / TUPLE / DICT.
-//   in:   args tuple = (x,)
+//   in:   args = (x)
 //   out:  RV = TYPE_INT handle holding len.
 // =============================================================================
 builtin_len:
@@ -179,7 +168,7 @@ _br_neg_step:
     // --- Allocate empty list and enter the main loop ---
     lda #0
     jsr list_alloc               // RV = empty list
-    rs_push(RV)                  // RS: [args_tuple, list]
+    rs_push(RV)                  // RS: [args.., list]
 
 _br_loop:
     // val_cmp(current, end) → A
@@ -263,8 +252,7 @@ builtin_abs:
     jmp panic_type
 
 _babs_int:
-    ldy #0
-    jsr arg_get_w0               // W0 = arg0 handle
+    arg_get(0, W0)               // W0 = arg0 handle
     ldy #3
     lda (W0),y                   // high byte of inline int (bit 31 = sign)
     bpl _babs_passthrough
@@ -602,7 +590,7 @@ _bstr_none:
     ldx #>STR_NONE
     jmp postamble_set_rv_ax
 
-// Containers: push container as a fresh root above the args tuple, then push
+// Containers: push container as a fresh root above the args, then push
 // open/close, then call the renderer. Rendering helpers read container at RS
 // depth 1 (after their own internal pushes), as before.
 //
@@ -629,11 +617,11 @@ _acc_cat:
 // Common entry for the three container str()-paths. Loads W0 from arg 0,
 // XOR-toggles FLAG_RENDERING, and returns with A = post-AND result so the
 // caller's beq routes recursion (FLAG was set → A=0 → Z=1) vs render
-// (FLAG was clear → A=FLAG_RENDERING → Z=0). Caller is responsible for
-// pushing the container handle (lo/hi) on the HW stack for
-// _bstr_container_finish; ferry Z across the PHAs via tay/tya.
+// (FLAG was clear → A=FLAG_RENDERING → Z=0). The container handle waits on
+// FS for _bstr_container_finish (the render in between clobbers W0..W3).
 _bstr_seq_setup:
     arg_get(0, W0)
+    jsr fs_push_w0                    // for _bstr_container_finish
     ldy #H_FLAGS
     lda (W0),y
     eor #FLAG_RENDERING
@@ -643,12 +631,6 @@ _bstr_seq_setup:
 
 _bstr_list:
     jsr _bstr_seq_setup
-    tay
-    lda W0+1
-    pha
-    lda W0
-    pha
-    tya
     beq _bstr_list_recursion
     rs_push(W0)
     rs_push_const(STR_LBRACK)
@@ -657,19 +639,11 @@ _bstr_list:
     jmp _bstr_container_finish
 _bstr_list_recursion:
     lda #<STR_LIST_ELLIPSIS
-    sta RV
-    lda #>STR_LIST_ELLIPSIS
-    sta RV+1
-    jmp _bstr_container_finish
+    ldx #>STR_LIST_ELLIPSIS
+    bne _bstr_rv_finish               // always: a static's high byte
 
 _bstr_tuple:
     jsr _bstr_seq_setup
-    tay
-    lda W0+1
-    pha
-    lda W0
-    pha
-    tya
     beq _bstr_tuple_recursion
     rs_push(W0)
     rs_push_const(STR_LPAREN)
@@ -678,36 +652,26 @@ _bstr_tuple:
     jmp _bstr_container_finish
 _bstr_tuple_recursion:
     lda #<STR_TUPLE_ELLIPSIS
-    sta RV
-    lda #>STR_TUPLE_ELLIPSIS
-    sta RV+1
-    jmp _bstr_container_finish
+    ldx #>STR_TUPLE_ELLIPSIS
+    bne _bstr_rv_finish               // always
 
 _bstr_dict:
     jsr _bstr_seq_setup
-    tay
-    lda W0+1
-    pha
-    lda W0
-    pha
-    tya
     beq _bstr_dict_recursion
     rs_push(W0)
     jsr _bstr_render_dict
     jmp _bstr_container_finish
 _bstr_dict_recursion:
     lda #<STR_DICT_ELLIPSIS
+    ldx #>STR_DICT_ELLIPSIS
+_bstr_rv_finish:
     sta RV
-    lda #>STR_DICT_ELLIPSIS
-    sta RV+1
+    stx RV+1
     // fall through
 
 _bstr_container_finish:
-    // Restore container handle from HW stack, toggle FLAG_RENDERING back.
-    pla
-    sta W0
-    pla
-    sta W0+1
+    // The container handle back from FS; toggle FLAG_RENDERING back.
+    fs_pop(W0)
     ldy #H_FLAGS
     lda (W0),y
     eor #FLAG_RENDERING
@@ -715,44 +679,24 @@ _bstr_container_finish:
     jmp postamble
 
 // -----------------------------------------------------------------------------
-// _repr_w0 / _str_w0 — internal "call repr/str on a single handle" helpers.
-//
-// Under the v2 args-tuple convention every builtin receives one RS arg = a
-// TYPE_TUPLE. When builtin code wants to recursively invoke builtin_repr or
-// builtin_str on a child value (e.g., the rendering helpers below, or
-// builtin_repr's non-string passthrough), it can't just `rs_push(value); jsr
-// builtin_repr` — it must wrap the value in a 1-tuple first.
-//
-// These helpers do exactly that: they take the value handle in W0, allocate a
-// 1-tuple, store the value in slot 0, push the tuple on RS, and jsr the
-// target builtin. RV holds the result on return; RS is restored to its
-// pre-call state (the tuple is consumed by the target builtin's postamble).
+// _repr_w0 / _str_w0 — repr / str of one handle, for kernel code: the
+// renderers below, builtin_repr's non-string passthrough, `+` on a string,
+// print_value. A builtin call like any other: the argument on RS, ARGC = 1.
 //
 //   in:  W0 = value handle
 //   out: RV = result string. RS unchanged net.
-//   clobbers: A, X, Y, W0..W2. B0..B7 preserved (nested calls are V4').
-//   GC-safe: the input is rooted on RS across tuple_alloc.
+//   clobbers: A, X, Y. W0..W3 / B0..B7 preserved (the builtin is V4').
 // -----------------------------------------------------------------------------
 _repr_w0:
-    rs_push(W0)
+    jsr rs_push_w0
     lda #1
-    jsr tuple_alloc                    // RV = empty 1-tuple. Preserves W/B.
-    rs_pop(W1)                          // W1 = original value (was W0)
-    jsr rv_to_w0
-    lda #0
-    jsr tuple_set_leaf                  // tuple[0] = W1
-    rs_push(RV)                         // root tuple as the args arg
-    jmp builtin_repr                    // consumes tuple, RV = repr
+    sta ARGC
+    jmp builtin_repr                    // consumes the argument, RV = repr
 
 _str_w0:
-    rs_push(W0)
+    jsr rs_push_w0
     lda #1
-    jsr tuple_alloc
-    rs_pop(W1)
-    jsr rv_to_w0
-    lda #0
-    jsr tuple_set_leaf
-    rs_push(RV)
+    sta ARGC
     jmp builtin_str
 
 // -----------------------------------------------------------------------------
@@ -851,15 +795,25 @@ _brs_no_sep:
     jmp _brs_loop
 
 _brs_close:
-    // Final: accum ++ close.
-    rs_peek(W3)
-    rs_push(W3)
+    // A tuple of one element is `(x,)`: without the comma it would read back
+    // as x itself.
+    .errorif (STR_RPAREN & $FF) == (STR_RBRACK & $FF), "_brs_close tells the tuple by the low byte of its closer"
     lda B6
-    sta W3
-    lda B7
-    sta W3+1
-    rs_push(W3)
-    jmp array_merge                   // RV = final string
+    cmp #<STR_RPAREN
+    bne !+
+    ldx B0
+    dex
+    bne !+
+    lda B1
+    bne !+
+    lda #<STR_COMMA_SPACE
+    ldx #>STR_COMMA_SPACE
+    jsr _acc_cat_ax
+!:
+    // Final: accum ++ close. RV = the string (RS is the frame's to clean).
+    lda B6
+    ldx B7
+    jmp _acc_cat_ax
 
 // -----------------------------------------------------------------------------
 // _bstr_render_dict — render a TYPE_DICT as "{k0: v0, k1: v1, ...}".
@@ -1029,8 +983,7 @@ _brnd_bounded:
     jmp _brnd_common
 _brnd_two:
     jsr _brnd_push_arg0
-    ldy #2
-    jsr arg_get_w0
+    arg_get(1, W0)
     jsr _brnd_push_num
 _brnd_common:
     jsr cast_common_number_type       // both INT or both FLOAT
@@ -1064,8 +1017,7 @@ _brnd_float:
 // _brnd_push_arg0 / _brnd_push_num — push args[0] / W0 after checking it is
 // INT or FLOAT (anything else, BOOL included, is ERR_TYPE).
 _brnd_push_arg0:
-    ldy #0
-    jsr arg_get_w0
+    arg_get(0, W0)
 _brnd_push_num:
     ldy #H_TYPE
     lda (W0),y
@@ -1128,12 +1080,12 @@ builtin_repr:
 
 _brepr_quote:
     // Build "'" ++ me ++ "'" via two array_merge calls. W0 already holds me.
-    rs_push_const(STR_QUOTE)         // RS: [args_tuple, "'"]
-    rs_push(W0)                      // RS: [args_tuple, "'", me]
-    jsr array_merge                  // RV = "'me"; RS: [args_tuple]
-    rs_push(RV)                      // RS: [args_tuple, "'me"]
-    rs_push_const(STR_QUOTE)         // RS: [args_tuple, "'me", "'"]
-    jsr array_merge                  // RV = "'me'"; RS: [args_tuple]
+    rs_push_const(STR_QUOTE)         // RS: [args.., "'"]
+    rs_push(W0)                      // RS: [args.., "'", me]
+    jsr array_merge                  // RV = "'me"; RS: [args..]
+    rs_push(RV)                      // RS: [args.., "'me"]
+    rs_push_const(STR_QUOTE)         // RS: [args.., "'me", "'"]
+    jsr array_merge                  // RV = "'me'"; RS: [args..]
     jmp postamble
 
 // =============================================================================
@@ -1162,7 +1114,7 @@ builtin_id:
 
 // =============================================================================
 // builtin_globals() / builtin_locals() — return a scope dict.
-//   globals() = ROOT_SCOPE (program-level, set once at parser_eval start)
+//   globals() = ROOT_SCOPE (the task's top-level scope)
 //   locals()  = CURRENT_SCOPE (current; differs from ROOT_SCOPE only inside a
 //              string-call lambda where led_lparen swaps to a per-call scope)
 //
@@ -2014,10 +1966,10 @@ _bin_copy_done:
     jmp postamble_pop_rv             // RV = result
 
 // =============================================================================
-// Method-style builtins. Receiver is tuple slot 0 — `led_dot` stages
-// METHOD_RECEIVER which `led_lparen` prepends to the args tuple as element 0
-// before calling. For an N-arg method like obj.m(a, b), the args tuple is
-// (obj, a, b) and the impl reads obj via `arg_get(0, ...)`.
+// Method-style builtins. The receiver is argument 0 — `led_dot` stages
+// METHOD_RECEIVER, which `_call_dispatch` pushes on RS before the arguments.
+// For an N-arg method like obj.m(a, b) the arguments are (obj, a, b) and the
+// impl reads obj via `arg_get(0, ...)`.
 // =============================================================================
 
 // --- str.upper() — return a new TYPE_STR with ASCII letters folded UP -------
@@ -2099,17 +2051,18 @@ builtin_str_find:
     stx B1                            // B0:B1 = me_len
 
     // Default range: full string. start=0:0; end_excl=$FFFF (sentinel).
+    // B7 — the arg count — becomes part of end_excl: the count waits on the
+    // HW stack.
+    lda B7
+    pha                               // save count
     lda #0
     sta B4
     sta B5
     lda #$FF
     sta B6
     sta B7
-
-    // Read args count from preamble's cached B7 — but we just clobbered B7
-    // setting end_excl. Re-fetch from the args tuple to know how many args.
-    jsr rs0_deref_w2  // A = args tuple element count (low byte; max ≤ 4)
-    pha                               // save count
+    pla
+    pha
     cmp #3
     bcc _bfind_args_done_pop
 
@@ -2380,7 +2333,7 @@ _bsp_sep_ok:
     lda #0
     ldx #TYPE_LIST
     jsr _array_alloc_init             // RV = list
-    rs_push(RV)                       // RS: [args_tuple, me, sep, list]
+    rs_push(RV)                       // RS: [args.., me, sep, list]
 
     rs_peek_at(W0, 2)
     rs_peek_at(W1, 1)
@@ -2457,7 +2410,7 @@ _bsp_done:
     jmp postamble_peek_rv
 
 // Helper: alloc TYPE_STR of (B4:B5)-(B6:B7) bytes, copy me[B6:B7..B4:B5]
-// into it, append to list. Caller's RS at entry: [args_tuple, me, sep, list].
+// into it, append to list. Caller's RS at entry: [args.., me, sep, list].
 // Helper must NOT change that on return.
 //
 // In:  B4:B5 = end (word), B6:B7 = start (word).
@@ -2517,7 +2470,7 @@ _bsp_cpd:
     jsr rs_over  // seg (now at slot 1 due to push)
     jsr list_append                   // consumes top 2; list grew
 
-    jmp rs_pop_w0                     // drop the seg root; RS: [args_tuple, me, sep, list]
+    jmp rs_pop_w0                     // drop the seg root; RS: [args.., me, sep, list]
 
 // --- whitespace-mode body for builtin_str_split ----------------------------
 // RS at entry: [tuple, me, me_decoy]. Allocates the result list, then
@@ -2619,7 +2572,7 @@ builtin_str_replace:
     preamble_call(3, 3)
 
     // Mirror the v1 RS layout by re-rooting each arg as its own RS slot.
-    // After this, RS: [args_tuple, me, old, new] — same depth scheme as v1's
+    // After this, RS: [args.., me, old, new] — same depth scheme as v1's
     // [me, old, new], so the rest of the body reads each slot via familiar
     // peek_at offsets without any args-tuple awareness.
     jsr arg0_w0_push
@@ -3022,8 +2975,8 @@ _bli_set:
 _bli_go:
     arg_get(2, W1)                    // item
     fs_push(B4)
-    rs_push(W0)                       // RS: [args_tuple, me]
-    rs_push(W1)                       // RS: [args_tuple, me, item]
+    rs_push(W0)                       // RS: [args.., me]
+    rs_push(W1)                       // RS: [args.., me, item]
     jsr array_insert                  // consumes 2 RS + 1 FS; mutates me
 
     jmp postamble_return_none
@@ -3169,28 +3122,28 @@ _bdb_done:
 
 // --- dict.create() — empty dict with me as prototype -----------------------
 //   in:  args = (me,)   me: TYPE_DICT
-//   out: RV = new dict, with new["_"] = me
+//   out: RV = new dict, with new["^"] = me
 //
 // Mirrors Admiral's `built_in__dict_create` (builtin.dasm16:64). The new dict
-// holds a single (`_`, me) entry so scope_get's prototype walk picks up the
-// chain.
+// holds a single ("^", me) entry — the link dict_attr's prototype walk
+// follows (DCPU Admiral called the key "_").
 // =============================================================================
 builtin_dict_create:
     jsr preamble_call_1_1_w0
 
-    // Cache me before dict_alloc so we don't depend on W3 (args tuple
-    // payload, invalidated by any GC inside dict_alloc).
-    rs_push(W0)                       // RS: [args_tuple, me]
+    // Keep me on RS across dict_alloc (it clobbers nothing of ours, but the
+    // result needs a root of its own below).
+    rs_push(W0)                       // RS: [args.., me]
 
     jsr dict_alloc                    // RV = new dict
-    rs_push(RV)                       // RS: [args_tuple, me, new]
+    rs_push(RV)                       // RS: [args.., me, new]
 
-    // Stage dict_set(new, "_", me): caller pushes (dict, key, value) on top.
+    // Stage dict_set(new, "^", me): caller pushes (dict, key, value) on top.
     rs_push(RV)                       // RS: [..., me, new, new]
-    rs_push_const(STR_UNDERSCORE)     // RS: [..., me, new, new, "_"]
+    rs_push_const(STR_PARENT)         // RS: [..., me, new, new, "^"]
     rs_peek_at(W0, 3)                 // me at depth 3
-    rs_push(W0)                       // RS: [..., me, new, new, "_", me]
-    jsr dict_set                      // consumes top 3; RS: [args_tuple, me, new]
+    rs_push(W0)                       // RS: [..., me, new, new, "^", me]
+    jsr dict_set                      // consumes top 3; RS: [args.., me, new]
 
     jmp postamble_peek_rv             // RV = new (slot 0)
 
@@ -3208,25 +3161,6 @@ builtin_dict_create:
 // handle: the impl address goes straight to the caller in W3 for
 // `_call_dispatch`.
 // =============================================================================
-
-// -----------------------------------------------------------------------------
-// try_builtin_lookup — a lazy name on RS as a builtin (`(LEN)(X)`).
-//   in:  RS top = name handle (TYPE_STR / TYPE_NAME). NOT consumed unless hit.
-//   out: A = 1 on hit  → name popped from RS, W3 = impl_addr.
-//        A = 0 on miss → RS unchanged, W3 unspecified.
-//   clobbers: A, X, Y, W0, W2. Leaf.
-// -----------------------------------------------------------------------------
-try_builtin_lookup:
-    jsr rs0_deref_w2             // W2 = name payload, A:X = its length
-    cpx #0
-    bne _bl_miss                 // 256 chars or more
-    tax
-    jsr builtin_lookup
-    beq !+
-    rs_pop(W0)                   // caller's contract: pop name on hit
-    lda #1
-!:
-    rts
 
 // -----------------------------------------------------------------------------
 // builtin_lookup — a name as a builtin function.

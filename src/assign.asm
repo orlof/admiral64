@@ -82,8 +82,9 @@ _altgt_finish:
 //
 // Dispatch:
 //   TYPE_NAME   → scope_find(name)
-//   TYPE_REF    → sub_read(receiver, name)
+//   TYPE_REF    → the attribute along the prototype chain (dict_proto)
 //   TYPE_SUB    → list_get / dict_get on (container, index)
+//   TYPE_TUPLE with FLAG_LAZY → its items are forced in place, the flag goes
 //   anything else → return as-is (no-op).
 //
 // Negative integer indices on list/tuple containers normalize to len+i,
@@ -99,16 +100,24 @@ eval:
 // eval_rv — the same for a handle in RV (RS is not involved for a value).
 //   clobbers A, Y for a value; a lazy one goes through the V4' path below.
 eval_rv:
+    .errorif H_FLAGS != H_TYPE + 1, "eval_rv: H_FLAGS follows H_TYPE"
     ldy #H_TYPE
     lda (RV),y
     cmp #TYPE_TUPLE
-    beq _ev_push
+    beq _ev_tup
     cmp #TYPE_REF
     bcc _ev_value
     cmp #TYPE_NAME + 1
     bcc _ev_push
 _ev_value:
     rts                              // RV = the handle
+_ev_tup:
+    // A tuple is a value unless the parser built it from items that may be
+    // lazy (FLAG_LAZY: led_comma, nud_lparen) and nobody has forced it yet.
+    iny
+    lda (RV),y
+    and #FLAG_LAZY
+    beq _ev_value
 
 _ev_push:
     jsr rs_push_rv
@@ -119,7 +128,7 @@ _ev_lazy:
     cmp #TYPE_NAME
     beq _ev_name
     cmp #TYPE_TUPLE
-    bne _ev_sub                      // REF (`obj.attr` is `obj["attr"]`) / SUB
+    bne _ev_sub                      // REF / SUB; A = which
     jmp _ev_tuple
 
 _ev_name:
@@ -148,17 +157,29 @@ _pair_unpack:
     rts
 
 _ev_sub:
+    pha                              // REF or SUB
     rs_pop(W0)                       // W0 = REF/SUB handle
     jsr _pair_unpack                 // W0 = container, W1 = index / key / name
+    pla
+    cmp #TYPE_REF
+    beq _ev_ref
     jsr sub_read
+_ev_post:
     jmp postamble
+_ev_ref:
+    // `obj.attr`: the value along the prototype chain, as led_dot reads it
+    // (dict_attr). led_dot builds a REF for a dict only, so no type check.
+    jsr dict_key
+    jsr dict_proto                   // Z set: absent
+    bne _ev_post
+    jmp postamble_return_none
 
 // -----------------------------------------------------------------------------
-// sub_read — the value of `container[key]` (and of `obj.attr`: the key is the
-// name as a string).
+// sub_read — the value of `container[key]`.
 //   in:  W0 = container, W1 = the key / index handle.
 //   out: RV = the element; for a STR a fresh 1-char string; for a DICT the
-//        value along the prototype chain, NONE when the key is absent.
+//        value of its own entry (no prototype chain: that is `obj.attr`,
+//        dict_attr), NONE when the key is absent.
 //   panics: ERR_TYPE (no container, index not an INT), ERR_INDEX.
 //   clobbers: W0..W3, B0..B6 — never B7. No frame: led_lbrack reads through
 //   here without building a TYPE_SUB first. Only the STR path allocates,
@@ -178,10 +199,11 @@ sub_read:
     jmp panic_type
 
 _sr_dict:
-    jsr dict_key
-    jsr dict_proto                   // Z set: absent
-    bne _sr_rts
-    jmp rv_none                      // an absent attribute/key reads as NONE
+    jsr dict_search                  // Z set: absent. The dict's own entries
+    beq !+                           // only — `IN`, KEYS and LEN see no more;
+    jmp dict_pair_val                // the prototype chain is `O.A`'s
+!:
+    jmp rv_none                      // an absent key reads as NONE
 
 _sr_arr:
     jsr array_index                  // A:X = index: an INT, normalised, in range
@@ -209,7 +231,7 @@ _sr_str:
     jmp str_alloc_1_b0               // RV = 1-char STR
 
 // _ev_tuple — force every element in-place. After this, the tuple holds value
-// handles instead of lazy ones. Idempotent (TYPE_INT etc. eval to themselves).
+// handles instead of lazy ones and FLAG_LAZY is cleared.
 //
 // Mirrors admiral's :eval_tuple at parser.dasm16's eval dispatch — see
 // stdlib.dasm16:259 in the DCPU port.
@@ -268,6 +290,11 @@ _ev_tup_loop:
     jmp _ev_tup_loop
 
 _ev_tup_done:
+    rs_peek(W0)
+    ldy #H_FLAGS
+    lda (W0),y
+    and #$FF - FLAG_LAZY               // a value from now on: no walk again
+    sta (W0),y
     jmp postamble_pop_rv               // RV = the tuple itself
 
 // =============================================================================
@@ -324,16 +351,42 @@ _as_sub:
     rs_pop(W3)                       // W3 = value
     rs_pop(W0)                       // W0 = REF/SUB target
     jsr _pair_unpack                 // W0 = container, W1 = index / key / name
+    rs_push(W0)
+    rs_push(W1)
+    rs_push(W3)
+    jsr sub_write
+    jmp postamble
 
+// -----------------------------------------------------------------------------
+// sub_write — `container[key] = value` (and `obj.attr = value`: the key is
+// the name as a string).
+//   in:  RS: [container, key, value] — all consumed.
+//   LIST: the key is an index (array_index: an INT, negative from the end,
+//   ERR_INDEX outside the list); DICT: dict_set. Anything else: ERR_TYPE.
+//   clobbers: W0..W3, B5, B6 — never B7. No frame for a list; dict_set
+//   builds its own. led_lbrack writes `c[i] = v` through here without a
+//   TYPE_SUB.
+// -----------------------------------------------------------------------------
+sub_write:
+    ldy #4
+    lda (RSP),y
+    sta W0
+    iny
+    lda (RSP),y
+    sta W0+1                         // W0 = the container
     ldy #H_TYPE
     lda (W0),y
-    cmp #TYPE_LIST
-    beq _as_sub_list
     cmp #TYPE_DICT
-    beq _as_sub_dict
+    bne !+
+    jmp dict_set                     // RS is [dict, key, value] already
+!:
+    cmp #TYPE_LIST
+    beq !+
     jmp panic_type
-
-_as_sub_list:
+!:
+    jsr rs_pop_w3                    // the value
+    jsr rs_pop_w1                    // the index
+    jsr rs_pop_w0
     jsr array_index                  // B5:B6 = index: an INT, normalised, in range
     lda W3
     sta W1
@@ -341,15 +394,7 @@ _as_sub_list:
     sta W1+1                         // W1 = value (the index handle is done with)
     lda B5
     ldx B6
-    jsr array_set_leaf_w
-    jmp postamble
-
-_as_sub_dict:
-    rs_push(W0)
-    rs_push(W1)
-    rs_push(W3)
-    jsr dict_set
-    jmp postamble
+    jmp array_set_leaf_w
 
 _as_tuple:
     rs_peek_at(W0, 0)                // value

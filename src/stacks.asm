@@ -441,14 +441,14 @@ rs_peek_at_w1:
 // return propagates to the original caller. Saves 5 bytes per use vs the
 // inline `arg_get(0, W0) ; jsr deref_W0_to_W2` pair.
 arg0_w0_deref:
-    ldy #0
+    ldy #ARGV_Y0
     jsr arg_get_w0
     jmp deref_W0_to_W2
 
 // arg0_w0_push — read arg 0 into W0 and push it onto RS. Tail-jumps to
 // rs_push_w0. Saves 5 bytes per use vs `arg_get(0, W0) ; rs_push(W0)`.
 arg0_w0_push:
-    ldy #0
+    ldy #ARGV_Y0
     jsr arg_get_w0
     jmp rs_push_w0
 

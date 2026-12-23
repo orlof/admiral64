@@ -533,9 +533,12 @@ float_random:
     jmp postamble
 
 // -----------------------------------------------------------------------------
-// float_cmp — V4' three-way compare. Computes left - right via FSUBT and
+// float_cmp — V4' three-way compare of two NUMBERS: each a FLOAT, an INT or a
+// BOOL (val_cmp sends every pair with a float in it here, so `1 < 1.5` and
+// `1 == 1.0` need no conversion object). Computes left - right via FSUBT and
 // inspects FAC1: zero exp = equal; sign-byte bit 7 set = negative result =
-// left<right; otherwise left>right.
+// left<right; otherwise left>right. A 32-bit integer is exact in the 32-bit
+// mantissa, so INT against FLOAT loses nothing.
 //
 //   in:  RS — left (deeper), right (top).
 //   out: A = $FF / $00 / $01. Args consumed. No allocation.
@@ -543,7 +546,26 @@ float_random:
 float_cmp:
     preamble_args(2, 0)
 
-    jsr _fp_load_left_right
+    jsr rs_peek2_w0_w1
+    jsr _num_w0_to_fac1         // FAC1 = left
+    ldx #5
+!:
+    lda FAC1,x                  // ... waits on the HW stack: the conversion
+    pha                         // of an integer goes through FAC2
+    dex
+    bpl !-
+    lda W1
+    sta W0
+    lda W1+1
+    sta W0+1
+    jsr _num_w0_to_fac1         // FAC1 = right
+    ldx #0
+!:
+    pla
+    sta FAC2,x                  // FAC2 = left
+    inx
+    cpx #6
+    bne !-
     basic_binop(BASIC_FSUBT)
 
     lda FAC1
@@ -559,7 +581,7 @@ _fc_neg:
     jmp postamble_a_ff
 
 // -----------------------------------------------------------------------------
-// int_to_float — V4' conversion: TYPE_INT → TYPE_FLOAT.
+// int_to_float — V4' conversion: TYPE_INT (or BOOL) → TYPE_FLOAT.
 //
 // Algorithm: get magnitude (negate if negative); for each magnitude byte from
 // MSB to LSB, FAC1 = FAC1*256 + byte; finally negate if input was negative.
@@ -573,6 +595,21 @@ int_to_float:
     preamble_args(1, 0)
 
     rs_peek_at(W0, 0)
+    jsr _int_w0_to_fac1
+    jmp _fp_alloc_pack_post
+
+// _num_w0_to_fac1 — FAC1 = the number in W0: a FLOAT, an INT or a BOOL
+// (anything else: ERR_TYPE). No allocation.
+// _int_w0_to_fac1 — the same for an INT / BOOL only.
+//   clobbers: A, X, Y, W2, B0..B7, FAC2.
+_num_w0_to_fac1:
+    ldy #H_TYPE
+    lda (W0),y
+    cmp #TYPE_FLOAT
+    bne _int_w0_to_fac1
+    jsr deref_W0_to_W2
+    jmp _fp_unpack_to_fac1
+_int_w0_to_fac1:
     jsr int_load_a              // B0..B3 = 32-bit value (LE)
 
     // Sign → B7; magnitude into B0..B3 (negate if negative).
@@ -627,10 +664,10 @@ _i2f_no_add:
     bpl _i2f_byte_loop
 
     lda B7                      // apply sign
-    bpl _i2f_pack
+    bpl _i2f_done
     basic_op(BASIC_NEGOP)
-_i2f_pack:
-    jmp _fp_alloc_pack_post
+_i2f_done:
+    rts
 
 // -----------------------------------------------------------------------------
 // float_to_int — V4' conversion: TYPE_FLOAT → TYPE_INT (truncated toward zero).

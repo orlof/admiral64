@@ -259,8 +259,9 @@ def test_tuple_keys(h):
 
 
 def test_mixed_type_keys(h):
-    """val_cmp falls back to type-tag order for cross-type keys.
-    TYPE_INT < TYPE_STR < TYPE_BOOL < TYPE_TUPLE numerically."""
+    """val_cmp orders keys of different type classes by the class tag:
+    numbers (INT, BOOL, FLOAT — by value among themselves, so TRUE = 1 comes
+    before 5) < TYPE_STR < TYPE_TUPLE."""
     d = h.alloc_dict()
     int_key = place_int(h, h.scratch, [0x05])
     str_key = place_str(h, h.scratch + 0x500, [ord("z")])
@@ -279,7 +280,7 @@ def test_mixed_type_keys(h):
     call_dict_set(h, d, bool_key, v3)
 
     keys = dict_keys_in_order(h, d)
-    assert keys == [int_key, str_key, bool_key, tup_key]
+    assert keys == [bool_key, int_key, str_key, tup_key]
 
 
 # --- dict_del ---------------------------------------------------------------

@@ -2135,17 +2135,21 @@ def test_lexical_scoping_not_dynamic(h):
     assert h.mpu.memory[0x27] == 0x0B   # ERR_NAME
 
 
-def test_return_yields_ctrl_handle(h):
-    """At parser_stmt level, `return e` produces a TYPE_CTRL handle."""
-    from conftest import RV
-    src = "RETURN 42"
+def test_return_at_top_level_ends_the_source(h):
+    """`return e` outside a function ends the source: its value is the
+    result (a plain value, no control object), nothing after it runs, and
+    FLOW is clear again."""
+    from conftest import RV, FLOW
+    src = "RETURN 42\nPRINT 7"
     payload = list(src.encode("ascii"))
     handle = place_str(h, h.scratch, payload)
     h.rs_push(handle)
     h.call("parser_eval", max_steps=2_000_000)
     rv = h.read_word(RV)
-    # H_TYPE byte at offset 6.
-    assert h.mpu.memory[rv + 6] == 0x28  # TYPE_CTRL
+    assert h.mpu.memory[rv + 6] == 0x20  # TYPE_INT
+    assert h.read_word(rv) == 42
+    assert h.mpu.memory[0x0400] != 0x37  # the PRINT 7 did not run
+    assert h.mpu.memory[FLOW] == 0
 
 
 # --- Stage 10: slice -------------------------------------------------------
@@ -3087,12 +3091,15 @@ def test_dict_iterate_via_values(h):
     assert _eval(h, src) == 60
 
 
-def test_user_dict_method_shadows_builtin_keys(h):
+def test_builtin_method_comes_before_a_dict_entry(h):
+    """`obj.KEYS()` is the method whatever obj holds under "KEYS" — a builtin
+    is not shadowed, by a variable or by an entry. An entry with any other
+    name is called as before."""
     src = (
-        'obj = <"KEYS": "RETURN 42">\n'
-        'obj.KEYS()'
+        'obj = <"KEYS": "RETURN 42", "F": "RETURN 42">\n'
+        'LEN(obj.KEYS()) * 100 + obj.F()'
     )
-    assert _eval(h, src) == 42
+    assert _eval(h, src) == 242
 
 
 def test_del_list_element(h):
@@ -3435,14 +3442,17 @@ def test_dict_create_three_level_chain(h):
     assert _eval(h, src) == 5
 
 
-def test_dict_create_subscript_inherits(h):
-    """Subscript reads (`obj["key"]`) walk prototype too."""
+def test_dict_create_subscript_does_not_inherit(h):
+    """A subscript reads the dict's own entries (like `IN`, KEYS, LEN); the
+    prototype chain is the attribute's: `obj.key`."""
     src = (
         'p = <"x": 11>\n'
         'c = p.CREATE()\n'
-        'c["x"]'
+        'A = c["x"]\n'
+        'B = "x" IN c\n'
+        'c.x * 2 + (A == NONE) + (B == FALSE)'
     )
-    assert _eval(h, src) == 11
+    assert _eval(h, src) == 24
 
 
 # --- str.isalpha / str.isdigit ----------------------------------------------
@@ -4791,9 +4801,9 @@ def test_none_local_shadows_global(h):
 
 
 def test_none_attribute_stops_prototype_walk(h):
-    src = 'P = <"A": 1>\nO = <"_": P, "A": NONE>\nO.A IS NONE'
+    src = 'P = <"A": 1>\nO = <"^": P, "A": NONE>\nO.A IS NONE'
     assert _eval_bool(h, src) is True
-    src = 'P = <"A": 1>\nO = <"_": P, "A": NONE>\nO["A"] IS NONE'
+    src = 'P = <"A": 1>\nO = <"^": P, "A": NONE>\nO["A"] IS NONE'
     assert _eval_bool(h, src) is True
 
 

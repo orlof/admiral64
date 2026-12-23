@@ -255,7 +255,7 @@ one routine per file, built by `tools/build_plugin.py`); the library source
 Two ways to invoke each operation:
 - **Wrapper method** (e.g. `H.COLOR`) — a `TYPE_STR` lambda that returns NONE
   (so the shell stays quiet). String-lambdas bind args by **keyword**:
-  `H.COLOR(FG=1, BG=6)`. Positional `H.COLOR(1, 6)` errors with ERR_LEX.
+  `H.COLOR(FG=1, BG=6)`. Positional `H.COLOR(1, 6)` errors with ERR_SYNTAX (`?ERR 0D`).
 - **Native slot** (e.g. `H._COLOR`) — the underlying `TYPE_CODE`, callable
   positionally and a touch faster: `H._COLOR(1, 6)`. Returns the 16-bit `W0`
   the routine left, which the shell will auto-print (often a stale pointer).

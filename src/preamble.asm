@@ -45,31 +45,26 @@
 }
 
 // -----------------------------------------------------------------------------
-// Calling convention v2 — args tuple
+// Calling convention v3 — a builtin's arguments on RS
 //
-// Variadic builtins (and future user functions) receive their args as a single
-// TYPE_TUPLE on RS. `preamble_call(MIN, MAX)` does the standard frame save
-// (preamble_args(1, 0)) + derefs the tuple into W3 + arity-checks against
-// [MIN, MAX], panicking ERR_ARITY on mismatch.
+// `_call_dispatch` (parser.asm) leaves a builtin's arguments on RS, the first
+// one deepest — a method's receiver is argument 0 — and their count in ARGC.
+// There is no args tuple. `preamble_call(MIN, MAX)` frames them as ARGC RS
+// args (so postamble drops them) and arity-checks against [MIN, MAX],
+// ERR_ARITY on a mismatch.
 //
 // After preamble_call:
-//   W3  = tuple payload pointer (callee-saved by the V4' frame)
-//   B7  = arg count cached for arg_get_or fallback checks
+//   W3  = RSP + 2*argc - $100: argument i is the word at (W3), ARGV_Y0 - 2*i
+//   B7  = the argument count, for arg_get_or's fallback checks
 //
 // Helpers:
-//   arg_get(i, dest)              dest = tuple[i]                    (no bounds check)
-//   arg_get_or(i, fallback, dest) dest = tuple[i] if i < count, else fallback
+//   arg_get(i, dest)              dest = argument i                  (no bounds check)
+//   arg_get_or(i, fallback, dest) dest = argument i if i < count, else fallback
 //
-// GC re-deref rule: any sub-call that may allocate (alloc, alloc_inline_int,
-// jsr to another builtin, etc.) can move the tuple's payload via gc_compact. After
-// such a call, the body must rerun the deref before another arg_get:
-//
-//     rs_peek(W0)        ; W0 = args tuple handle (still on RS top)
-//     jsr deref_W0_to_W2
-//     lda W2 ; sta W3
-//     lda W2+1 ; sta W3+1
-//
-// (Same pattern str_upper already uses for its receiver after alloc.)
+// W3 points into RS, which never moves: it stays valid across allocations and
+// collections (and every argument is rooted there until postamble). A body
+// that reuses W3 or B7 reads what it needs first. A kernel routine that calls
+// an impl directly pushes the arguments and sets ARGC itself (`_str_w0`).
 // -----------------------------------------------------------------------------
 
 .macro preamble_call(min, max) {
@@ -78,14 +73,16 @@
     jsr _preamble_call
 }
 
-// Read tuple[i] (a 2-byte handle) into `dest`. No bounds check — caller must
-// have arity-checked at preamble_call. `i` is a literal slot index 0..N-1.
+// (Where the arguments are: see ARGV_Y0 in defs.asm.)
+
+// Read argument i (a 2-byte handle) into `dest`. No bounds check — caller
+// must have arity-checked at preamble_call. `i` is a literal index 0..N-1.
 //
 // Compiles to a 5-byte sequence (LDY #imm + JSR helper) for the common ZP
 // destinations, falling back to inline for unusual targets. The shared
 // helpers live in stacks.asm so they're available wherever arg_get is used.
 .macro arg_get(i, dest) {
-    ldy #(i*2)
+    ldy #(ARGV_Y0 - i*2)
     .if (dest == W0)      { jsr arg_get_w0 }
     else .if (dest == W1) { jsr arg_get_w1 }
     else .if (dest == W2) { jsr arg_get_w2 }
@@ -99,14 +96,14 @@
     }
 }
 
-// Read tuple[i] if i < arg_count, else load constant `fallback` (a static
+// Read argument i if i < arg_count, else load constant `fallback` (a static
 // handle label). Used for optional positional args (e.g., `dict.get(key,
 // default=NONE)`).
 .macro arg_get_or(i, fallback, dest) {
     lda B7
     cmp #(i + 1)
     bcc !default+
-    ldy #(i*2)
+    ldy #(ARGV_Y0 - i*2)
     lda (W3),y
     sta dest
     iny
@@ -253,9 +250,11 @@ fs_check:
 // -----------------------------------------------------------------------------
 // _preamble_call — back end for the `preamble_call(MIN, MAX)` macro.
 //
-//   in:  X = MIN, Y = MAX. RS top = args tuple handle.
-//   out: standard V4' frame established (1 RS arg consumed at postamble);
-//        W3 = tuple payload pointer, B7 = element count.
+//   in:  X = MIN, Y = MAX. ARGC = the argument count, the arguments on RS
+//        (the first one deepest; a method's receiver is argument 0).
+//   out: standard V4' frame established (the arguments are its RS args:
+//        consumed at postamble); W3 = the argument base (arg_get / ARGV_Y0),
+//        B7 = the count.
 //        Panics ERR_ARITY if count not in [MIN, MAX].
 //   clobbers: A, X, Y, W0..W3, B7. (Only the body's view of registers matters
 //             — preamble.s frame already saved the caller's W/B.)
@@ -268,29 +267,27 @@ _preamble_call:
     stx _pcs_min_imm + 1
     sty _pcs_max_imm + 1
 
-    // Standard V4' frame save: 1 RS arg, 0 FS args.
-    ldx #1
+    // The V4' frame: the ARGC arguments on RS are its RS args, so postamble
+    // takes them off.
+_pcs_argc:
+    ldx #$00                  // SMC: ARGC ← the caller (_call_dispatch)
     ldy #0
     jsr preamble
 
-    // Read args tuple handle from RS top.
-    ldy #0
-    lda (RSP),y
-    sta W0
-    iny
-    lda (RSP),y
-    sta W0+1
-
-    // Deref → W2 = payload pointer (post-header), A = element count.
-    jsr deref_W0_to_W2
-
-    // Cache payload pointer in W3 (V4' frame keeps it across body sub-calls).
-    ldx W2
-    stx W3
-    ldx W2+1
-    stx W3+1
+    // W3 = RSP + 2*count - 2 - ARGV_Y0: argument i at (W3), ARGV_Y0 - 2*i.
+    // (ARGV_Y0 = $FE: + 2*count, then one page down.)
+    .errorif ARGV_Y0 != $FE, "_preamble_call: W3 = RSP + 2*argc - $100"
+    lda ARGC
+    asl
+    clc
+    adc RSP
+    sta W3
+    lda RSP+1
+    adc #$FF                  // + carry - 1
+    sta W3+1
 
     // Cache count in B7.
+    lda ARGC
     sta B7
 
 _pcs_min_imm:
@@ -302,6 +299,12 @@ _pcs_max_imm:
     bcs _pcs_panic            // count > max → panic
 _pcs_done:
     rts
+
+// ARGC — the argument count of the builtin call under way: written by the
+// caller just before it jumps to the implementation, read once by
+// _preamble_call. (No yield point lies between, so one cell serves all tasks;
+// a builtin entry may clobber any register before its preamble_call.)
+.label ARGC = _pcs_argc + 1
 
 _pcs_panic:
     jmp panic_arity
@@ -320,7 +323,7 @@ preamble_call_1_1_w0:
     ldx #1
     ldy #1
     jsr _preamble_call
-    ldy #0
+    ldy #ARGV_Y0
     jsr arg_get_w0
     ldy #H_TYPE                  // most callers dispatch on the type next
     lda (W0),y
@@ -330,9 +333,9 @@ preamble_call_2_2_w0_w1:
     ldx #2
     ldy #2
     jsr _preamble_call
-    ldy #0
+    ldy #ARGV_Y0
     jsr arg_get_w0
-    ldy #2
+    ldy #ARGV_Y0 - 2
     jmp arg_get_w1
 
 // -----------------------------------------------------------------------------
@@ -386,7 +389,7 @@ postamble_pop_rv:
 // postamble_arg0_rv — write the call's first arg into RV, then fall through.
 // Saves 5 bytes per use vs `arg_get(0, RV) ; jmp postamble`.
 postamble_arg0_rv:
-    ldy #0
+    ldy #ARGV_Y0
     jsr arg_get_rv          // A is left in arg-deref's terminal state, but
                             // arg0_rv callers consume RV — the byte return
                             // bag below pha's whatever lands here.

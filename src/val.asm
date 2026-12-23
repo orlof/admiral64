@@ -81,8 +81,39 @@ _vt_true:
     rts
 
 // =============================================================================
+// is_num_type — Z = 1 if the type tag in A is a number's: INT, BOOL or FLOAT.
+//   Keeps A, X, Y.
+// type_class — the type tag in A as val_cmp / val_eq order it: TYPE_NAME is
+//   TYPE_STR (a lazy name compares like the string), and the three numeric
+//   types are one class, TYPE_INT — numbers compare by value whatever their
+//   type, and sort together (so `D[1.0]` finds the key 1, and a dict's key
+//   order stays a total order). Keeps X, Y.
+// =============================================================================
+type_class:
+    cmp #TYPE_NAME
+    bne !+
+    lda #TYPE_STR
+!:
+    jsr is_num_type
+    bne !+
+    lda #TYPE_INT
+!:
+    rts
+
+is_num_type:
+    cmp #TYPE_INT
+    beq !+
+    cmp #TYPE_BOOL
+    beq !+
+    cmp #TYPE_FLOAT
+!:
+    rts
+
+// =============================================================================
 // val_eq — boolean equality. Returns A = 1 if equal, 0 otherwise.
 //   in: RS — a (deeper), b (top).
+// Numbers are equal by value across INT / BOOL / FLOAT; every other pair of
+// different types is unequal. Allocates nothing.
 // =============================================================================
 val_eq:
     preamble_args(2, 0)
@@ -98,38 +129,28 @@ val_eq:
     jmp postamble_a_one
 
 _veq_not_same_handle:
-    // Read H_TYPE from each side, normalizing TYPE_NAME → TYPE_STR so a lazy
-    // name compares equal to a materialized string with matching bytes.
+    // The two type classes (type_class: a lazy name is a string, every
+    // number is one class) must match.
     ldy #H_TYPE
     lda (W0),y
-    cmp #TYPE_NAME
-    bne !s+
-    lda #TYPE_STR
-!s:
+    jsr type_class
     sta B0
     lda (W1),y
-    cmp #TYPE_NAME
-    bne !s+
-    lda #TYPE_STR
-!s:
+    jsr type_class
     cmp B0
     beq _veq_types_match
     jmp postamble_a_zero
 
 _veq_types_match:
-    // Inline ints: compare the 4 value bytes directly (no payload to deref).
-    ldy #H_TYPE
-    lda (W0),y
+    // Numbers are equal when they compare equal: `1 == 1.0`, `TRUE == 1` —
+    // val_cmp knows how (two INTs cost no frame there).
     cmp #TYPE_INT
     bne _veq_not_int
-    ldy #0
-_veq_int_loop:
-    lda (W0),y
-    cmp (W1),y
+    rs_push(W0)
+    rs_push(W1)
+    jsr val_cmp
+    cmp #0
     bne _veq_not_equal
-    iny
-    cpy #4
-    bne _veq_int_loop
     jmp postamble_a_one
 _veq_not_int:
     jsr deref_W0_len_b0                       // B0:B1 = length of W0 (16-bit)
@@ -214,8 +235,13 @@ _veq_array_loop:
 //   in: RS — a (deeper), b (top). Both args consumed.
 //
 // Mirrors Admiral's val_cmp dispatch order (stdlib.dasm16:158). When the two
-// arguments share a type, the type-specific comparator runs. When they don't,
-// the type-tag bytes are compared numerically.
+// arguments share a type class (type_class), the class's comparator runs —
+// numbers compare by value across INT / BOOL / FLOAT. When they don't, the
+// class tags are compared numerically: every number sorts before every
+// string, and so on. This is also the key order of a dict.
+//
+// Allocates nothing (the sequence compare below, dict_search and the sort
+// hold raw pointers across it).
 //
 // Two INTs — every `I < N` — are compared straight from their handles (the
 // value is inline, H_PTR + H_SIZE): no frame, no register of the W/B file;
@@ -281,40 +307,28 @@ _vc_framed:
     jmp postamble_a_zero
 
 _vc_diff_handles:
-    // 2. Different types → compare type tags numerically. Normalize TYPE_NAME
-    // → TYPE_STR so a lazy name compares like a string with matching bytes.
-    // Load b's type first into B0, then a's type into A, so `cmp B0` computes
-    // a - b (carry set when a >= b).
+    // 2. Different type classes (type_class) → the class tags decide.
+    // b's class goes into B0, then a's into A, so `cmp B0` computes a - b
+    // (carry set when a >= b).
     ldy #H_TYPE
     lda (W1),y
-    cmp #TYPE_NAME
-    bne !s+
-    lda #TYPE_STR
-!s:
+    jsr type_class
     sta B0
     lda (W0),y
-    cmp #TYPE_NAME
-    bne !s+
-    lda #TYPE_STR
-!s:
+    jsr type_class
     cmp B0
     beq _vc_same_type
     bcs _vc_pos
     jmp postamble_a_ff
 
 _vc_same_type:
-    // 3. Same type. Dispatch to per-type comparator. A still holds the type
-    // tag. (Never TYPE_INT: the front above took that pair.)
-    cmp #TYPE_BOOL
-    beq _vc_bool                 // bool is still boxed (payload byte 0/1)
+    // 3. One class. A = the class tag.
+    cmp #TYPE_INT
+    beq _vc_num
     cmp #TYPE_STR
-    beq _vc_str
-    cmp #TYPE_NAME
-    beq _vc_str                  // names compare bytewise like strings
+    beq _vc_str                  // (names compare bytewise like strings)
     cmp #TYPE_CODE
     beq _vc_str                  // code blobs compare bytewise (same payload shape)
-    cmp #TYPE_FLOAT
-    beq _vc_float
     cmp #TYPE_TUPLE
     beq _vc_array
     cmp #TYPE_LIST
@@ -327,20 +341,39 @@ _vc_same_type:
 _vc_pos:
     jmp postamble_a_one
 
-// --- TYPE_BOOL — compare the boxed payload byte (0/1) ----------------------
-_vc_bool:
-    jsr deref_W0_to_W2           // W2 = a payload
-    jsr deref_W1_to_W3           // W3 = b payload
-    ldy #0
-    lda (W2),y
-    cmp (W3),y
-    beq _vc_bool_eq
-    bcs _vc_pos                  // a > b
-    jmp postamble_a_ff           // a < b
-_vc_bool_eq:
+// --- Numbers — by value, whatever the types --------------------------------
+// With a FLOAT on either side: float_cmp, which takes INT and BOOL too.
+// Otherwise (INT with BOOL, two BOOLs — two INTs never get here) as signed
+// 32-bit integers, a BOOL being 1 / 0.
+_vc_num:
+    lda (W0),y
+    cmp #TYPE_FLOAT
+    beq _vc_float
+    lda (W1),y
+    cmp #TYPE_FLOAT
+    beq _vc_float
+    jsr int_load_a               // B0..B3 = a
+    jsr int_load_b               // B4..B7 = b
+    lda B3
+    eor B7
+    bpl _vc_num_bytes
+    lda B7
+    bmi _vc_pos                  // b negative, a not: a > b
+    bpl _vc_neg
+_vc_num_bytes:
+    ldx #3
+!:
+    lda B0,x
+    cmp B4,x
+    bne _vc_num_diff
+    dex
+    bpl !-
     jmp postamble_a_zero
+_vc_num_diff:
+    bcs _vc_pos
+_vc_neg:
+    jmp postamble_a_ff
 
-// --- TYPE_FLOAT --------------------------------------------------------------
 // float_cmp pops two handles from RS — exactly the args still rooted at our
 // frame. Same target_RSP as our preamble, so its postamble lands us where
 // ours expects.

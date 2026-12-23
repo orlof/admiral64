@@ -59,11 +59,12 @@ def test_int_ne_str_same_bytes(h):
     assert run_val_eq(h, a, b) == 0
 
 
-def test_int_0_ne_false(h):
-    # INT_0 is TYPE_INT; FALSE is TYPE_BOOL. Both have payload [0]. Not equal.
+def test_int_0_eq_false(h):
+    # A BOOL is the number 1 / 0: FALSE == 0, FALSE != 1.
     int_0 = h.sym["INT_0"]
     false_addr = h.sym["FALSE"]
-    assert run_val_eq(h, int_0, false_addr) == 0
+    assert run_val_eq(h, int_0, false_addr) == 1
+    assert run_val_eq(h, h.sym["INT_1"], false_addr) == 0
 
 
 def test_int_0_ne_none(h):
@@ -152,11 +153,12 @@ def test_true_ne_false(h):
     assert run_val_eq(h, true_addr, false_addr) == 0
 
 
-def test_true_ne_int_1(h):
-    # Different type tags; payload byte happens to match.
+def test_true_eq_int_1(h):
+    # Numbers are equal by value: TRUE == 1, TRUE != 0.
     true_addr = h.sym["TRUE"]
     int_1 = h.sym["INT_1"]
-    assert run_val_eq(h, true_addr, int_1) == 0
+    assert run_val_eq(h, true_addr, int_1) == 1
+    assert run_val_eq(h, true_addr, h.sym["INT_0"]) == 0
 
 
 def test_static_int_payloads(h):

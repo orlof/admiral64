@@ -33,7 +33,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 from py65.devices.mpu6502 import MPU                       # noqa: E402
 from conftest import (                                     # noqa: E402
-    Harness, KernalDiskMock, _load_prg, _load_symbols,
+    Harness, KernalDiskMock, _load_prg, _load_symbols, _install_parser_eval,
 )
 
 
@@ -52,10 +52,11 @@ def pack(prg: Path, vs: Path, src: Path, save_name: str,
     h.call("task_boot0")           # task 0's block: FSP/FP/RSP
     h.call("rnd_init")
     h.call("task_init")
+    _install_parser_eval(h)        # the kernel has no parser_eval: a RAM stub
 
-    # The source defines and `RETURN`s a value; at top level RETURN doesn't
-    # terminate (it would in a function), so we strip the trailing
-    # `RETURN <var>` and substitute a SAVE call that serializes the same var.
+    # The source defines and `RETURN`s a value: the object the file is to
+    # hold. We strip the trailing `RETURN <var>` and substitute a SAVE call
+    # that serializes the same var.
     source = src.read_text()
     m = re.search(r"\n\s*RETURN\s+(\w+)\s*\n?\s*\Z", source)
     if not m:

@@ -902,10 +902,38 @@ def _boot(harness: Harness, heap_base: int | None = -1) -> None:
     # admiral.asm's boot points BASIC's error vector at the kernel (ROM FP
     # errors); mirror it, the harness does not run that code.
     harness.write_word(0x0300, harness.sym["fp_rom_error"])
+    _install_parser_eval(harness)
     harness.heap_base = harness.read_word(harness.sym["HEAP_BASE"])
     harness.handle_top = harness.read_word(NEXT_HANDLE_ZP)
     harness.fs_end = harness.read_word(FSP_ZP)
     harness.rs_end = harness.read_word(RSP_ZP)
+
+
+FLOW = 0x03DB                     # defs.asm: the control-flow byte (a .const)
+PARSER_EVAL_STUB = 0x03DC         # free RAM after FLOW, up to $03FD
+
+
+def _install_parser_eval(harness: Harness) -> None:
+    """`parser_eval` — run a source in a fresh root scope — is no kernel
+    routine: the kernel only has parser_exec, which runs in the scope its
+    caller set up. The tests' entry is this stub in free RAM:
+
+        RS: [src] -> rs_dup, scope_new_root -> [src, src, scope]
+                  -> swap the top two       -> [src, scope, src]
+                  -> parser_exec (takes 1)  -> [src, scope]
+                  -> rs_drop2               -> []
+
+    in: RS top = the source TYPE_STR. out: RV = the last statement's value
+    (a top-level RETURN ends the source and gives its value)."""
+    code = []
+    for label in ("rs_dup", "scope_new_root", "rs_pop_w0", "rs_pop_w1",
+                  "rs_push_w0", "rs_push_w1", "parser_exec", "rs_drop2"):
+        addr = harness.sym[label]
+        code += [0x20, addr & 0xFF, addr >> 8]
+    code.append(0x60)
+    assert PARSER_EVAL_STUB + len(code) <= 0x03FE
+    harness.write_bytes(PARSER_EVAL_STUB, code)
+    harness.sym["parser_eval"] = PARSER_EVAL_STUB
 
 
 _FS_PROFILE = bool(os.environ.get("ADMIRAL_FS_PROFILE"))

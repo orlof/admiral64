@@ -164,7 +164,7 @@ def test_slice_type_errors(h, src):
 ])
 def test_dict_literal_comparisons(h, src, want):
     if want is None:
-        assert err(h, src) == ERR_LEX
+        assert err(h, src) == 0x0D           # ERR_SYNTAX
     else:
         assert out(h, src) == [want]
 

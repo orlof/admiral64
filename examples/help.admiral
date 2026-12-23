@@ -8,10 +8,21 @@ BASICS
   IF / ELIF / ELSE   WHILE
   FOR I IN RANGE(N):
   # COMMENTS TO END OF LINE
+  A = 1; B = 2    ; SEPARATES
+
+GOOD TO KNOW
+  7/2 IS 3        7/2.0 IS 3.5
+  A < B < C       WRITE A<B AND B<C
+  FOR K,V IN D:   KEY AND VALUE
+  D["X"]          NONE IF NOT THERE
+  T = (9,)        TUPLE OF ONE
 
 STRINGS ARE LAMBDAS
   F = "PRINT 42"
   F()                 -> 42
+  G = "RETURN X*2"
+  G(X=21)             ARGS BY NAME
+  AN ARG NOT GIVEN READS A GLOBAL
 
 DISK
   DIR()               LIST FILES

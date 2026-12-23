@@ -764,11 +764,16 @@ def test_val_eq_different_values(hfp):
     assert run_val_eq(hfp, a, b) == 0
 
 
-def test_val_eq_int_vs_float_no_promotion(hfp):
-    """Cross-type INT vs FLOAT: not equal (no promotion in v1)."""
+def test_val_eq_int_vs_float_by_value(hfp):
+    """Numbers are equal by value across types: 1 == 1.0, 1 != 1.5."""
     i = place_int(hfp, hfp.scratch, [0x01])
     f = place_python_float(hfp, hfp.scratch + 0x500, 1.0)
-    assert run_val_eq(hfp, i, f) == 0
+    g = place_python_float(hfp, hfp.scratch + 0x600, 1.5)
+    assert run_val_eq(hfp, i, f) == 1
+    assert run_val_eq(hfp, f, i) == 1
+    assert run_val_eq(hfp, i, g) == 0
+    assert run_val_eq(hfp, hfp.sym["TRUE"], f) == 1
+    assert run_val_eq(hfp, hfp.sym["FALSE"], f) == 0
 
 
 def test_val_eq_float_zero_vs_static(hfp):
@@ -806,13 +811,24 @@ def test_val_cmp_floats_eq(hfp):
     assert run_val_cmp(hfp, a, b) == 0
 
 
-def test_val_cmp_int_vs_float_orders_by_type_tag(hfp):
-    """No cross-type promotion: TYPE_INT ($20) < TYPE_FLOAT ($27)."""
+def test_val_cmp_int_vs_float_by_value(hfp):
+    """INT against FLOAT compares the values, not the type tags — and makes
+    no object for it."""
+    from conftest import NEXT_HANDLE_ZP
     i = place_int(hfp, hfp.scratch, [0x02])
     f = place_python_float(hfp, hfp.scratch + 0x500, 1.0)
-    # i is "less" because $20 < $27.
-    assert run_val_cmp(hfp, i, f) == 0xFF
-    assert run_val_cmp(hfp, f, i) == 0x01
+    g = place_python_float(hfp, hfp.scratch + 0x600, 2.0)
+    k = place_python_float(hfp, hfp.scratch + 0x700, 2.5)
+    neg = place_int(hfp, hfp.scratch + 0x800, [0xFF, 0xFF, 0xFF, 0xFF])   # -1
+    nf = place_python_float(hfp, hfp.scratch + 0x900, -0.5)
+    top = hfp.read_word(NEXT_HANDLE_ZP)
+    assert run_val_cmp(hfp, i, f) == 0x01          # 2 > 1.0
+    assert run_val_cmp(hfp, f, i) == 0xFF
+    assert run_val_cmp(hfp, i, g) == 0x00          # 2 == 2.0
+    assert run_val_cmp(hfp, i, k) == 0xFF          # 2 < 2.5
+    assert run_val_cmp(hfp, neg, nf) == 0xFF       # -1 < -0.5
+    assert run_val_cmp(hfp, hfp.sym["TRUE"], f) == 0x00
+    assert hfp.read_word(NEXT_HANDLE_ZP) == top    # nothing allocated
 
 
 # --- GC behavior on TYPE_FLOAT (leaf type) -----------------------------------
