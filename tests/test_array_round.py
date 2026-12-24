@@ -20,7 +20,7 @@ it leaves with a Python model; a few call a routine directly or count frames
 
 import pytest
 
-from conftest import (B0, ERROR_CODE_ZP, FSP_ZP, RV, TYPE_DICT, TYPE_LIST, TYPE_STR, W0, W1, W2, W3,
+from conftest import (B0, ERROR_CODE_ZP, RV, TYPE_DICT, TYPE_LIST, TYPE_STR, W0, W1, W2, W3,
                       run_src)
 from test_int_add import H_PTR, H_SIZE, H_TYPE, O_HEADER, O_LEN, place_int
 from test_list import list_capacity, place_list, read_list
@@ -166,8 +166,7 @@ def test_array_del_past_the_end_does_nothing(h):
     lst = place_list(h, h.scratch + 0x80, kids, capacity=4)
     for index in (3, 4, 0x100, 0xFFFF):
         h.rs_push(lst)
-        h.write_word(FSP_ZP, h.read_word(FSP_ZP) - 2)
-        h.write_word(h.read_word(FSP_ZP), index)
+        h.write_word(RV, index)                # the index: a plain word in RV
         h.call("array_del")
         assert read_list(h, lst) == kids
 

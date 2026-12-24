@@ -76,7 +76,7 @@
 // V4' wrapper: the callers keep registers.
 // -----------------------------------------------------------------------------
 parser_exec:
-    preamble_args(1, 0)
+    preamble_args(1)
     jsr lexer_init                  // reads RS top = source
     lda #0
     sta METHOD_RECEIVER
@@ -257,7 +257,10 @@ stmt_del:
     cmp #TYPE_SUB
     bne _sd_type                    // `DEL L.X`
     jsr array_index                 // B5:B6 = the index (INT, in range)
-    fs_push(B5)
+    lda B5
+    sta RV
+    lda B6
+    sta RV+1                        // RV = the index, as array_del_n takes it
     jmp _sd_del
 _sd_type:
     jmp panic_type
@@ -278,13 +281,13 @@ _sd_dict:
     jmp panic_index                 // no such key
 _sd_found:
     lsr RV+1
-    ror RV                          // the entry's first slot (RV was its
-    fs_push(RV)                     //   byte offset); key and value both go
+    ror RV                          // RV = the entry's first slot (it was its
+                                    //   byte offset); key and value both go
     lda #2
     .byte $2C                       // BIT abs: skip the lda
 _sd_del:
     lda #1
-    jsr array_del_n                 // consumes the container and the index
+    jsr array_del_n                 // RV = the index; consumes the container
     jmp rv_none
 
 // -----------------------------------------------------------------------------
@@ -858,7 +861,7 @@ stmt_import:
 import_rs:
     lda #0
 _ir_in:
-    preamble_args(1, 0)             // RS: [name] (rooted across sys_dict)
+    preamble_args(1)             // RS: [name] (rooted across sys_dict)
     sta B7                          // != 0: load whatever SYS holds
     jsr sys_dict                    // W0 = SYS
     rs_pop(RV)                      // RV = name
@@ -1916,7 +1919,7 @@ led_lparen:
     jmp _call_dispatch              // METHOD_RECEIVER == 0 → free function
 
 _llp_framed:
-    preamble_args(1, 0)             // the callee on RS
+    preamble_args(1)             // the callee on RS
     jsr eval                        // consumes it; RV = its value
     jsr rs_push_rv                  // RS: [callee] — the frame's argument again
     ldy #H_TYPE
@@ -2004,11 +2007,7 @@ _llcc_args_done:
     lda B6
     asl
     tay
-    lda (RSP),y
-    sta W0
-    iny
-    lda (RSP),y
-    sta W0+1
+    jsr rs_peek_at_w0
     jsr deref_W0_to_W2              // W2 = payload base
     lda W2
     sta _llcc_jsr+1
@@ -2035,6 +2034,15 @@ _llcc_args_done:
 _llcc_sig_fail:
     jmp _llcc_bad_sig
 _llcc_sig_ok:
+    // A payload takes its locals from FS itself (pic.inc locals_alloc: up to
+    // 255 bytes, unchecked — it has no slot to check with), so the room is
+    // made sure of here: FSP two pages above fs_floor's is 257 bytes or more.
+    ldx fs_floor+1
+    inx
+    cpx FSP+1
+    bcc !+
+    jmp panic_stack
+!:
     fs_push(W0)                     // FS: [code handle]
     fs_push(LH)                     // FS: [.., caller's LH, caller's SB] — a
     fs_push(SB)                     // payload called from inside another
@@ -2274,14 +2282,7 @@ _llp_s_no_me:
     txa
     eor #$FF                        // n = $FF - S: the bytes in use
     sta B0
-    sec
-    lda FSP
-    sbc B0
-    sta FSP
-    bcs !+
-    dec FSP+1
-!:
-    jsr fs_check                    // ERR_STACK below fs_floor
+    jsr fs_carve                    // their room, or ERR_STACK (keeps X)
     ldy #0
 !:
     inx
@@ -2293,7 +2294,12 @@ _llp_s_no_me:
     txs                             // S = $FF
     lda B0
 _llp_s_nospill:
-    jsr fs_push_byte_call
+    pha
+    lda #1
+    jsr fs_carve
+    pla
+    ldy #0
+    sta (FSP),y                     // FS: [.., bytes, n]
 
     // Save outer lexer state onto FS (a LEX_SNAP_N byte snapshot).
     jsr lexer_save
@@ -2314,7 +2320,12 @@ _llp_s_done:
 
     // The spilled HW stack comes back to where it was. (FSP is left to the
     // postamble.)
-    jsr fs_pop_byte_call             // A = n
+    ldy #0
+    lda (FSP),y                      // A = n
+    inc FSP
+    bne !+
+    inc FSP+1
+!:
     tax
     beq _llp_s_unspilled
     eor #$FF
@@ -2746,11 +2757,7 @@ _nn_as_obj:
     and #$7F
     sta B7                       // the plain rbp, for _assign_rv
     ldy #2
-    lda (RSP),y
-    sta W0
-    iny
-    lda (RSP),y
-    sta W0+1                     // W0 = the dict: obj
+    jsr rs_peek_at_w0            // W0 = the dict: obj
     jsr dict_find
     beq _nn_as_attr_new
     jsr dict_put_rs

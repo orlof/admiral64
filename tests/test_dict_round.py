@@ -31,7 +31,7 @@ import random
 
 import pytest
 
-from conftest import B7, ERROR_CODE_ZP, FSP_ZP, RV, TYPE_TUPLE, W0, W1, run_src
+from conftest import B7, ERROR_CODE_ZP, RV, TYPE_TUPLE, W0, W1, run_src
 from test_array_round import ints, regs, set_regs
 from test_dict import call_dict_get, call_dict_set, dict_keys_in_order, read_dict_entry
 from test_int_add import H_PTR, H_SIZE, H_TYPE, O_HEADER, O_LEN
@@ -446,8 +446,7 @@ def test_string_keys_against_a_model(h):
 
 def _del_n(h, lst, index, n):
     h.rs_push(lst)
-    h.write_word(FSP_ZP, h.read_word(FSP_ZP) - 2)
-    h.write_word(h.read_word(FSP_ZP), index)
+    h.write_word(RV, index)                                # the index: a plain word in RV
     set_regs(h)
     want = regs(h)
     h.call("array_del_n", a=n)
@@ -473,8 +472,7 @@ def test_list_del_still_takes_one_slot(h):
     kids = [0x4000 + 2 * i for i in range(5)]
     lst = place_list(h, h.scratch + 0x80, kids)
     h.rs_push(lst)
-    h.write_word(FSP_ZP, h.read_word(FSP_ZP) - 2)
-    h.write_word(h.read_word(FSP_ZP), 1)
+    h.write_word(RV, 1)
     h.call("list_del")                                     # SYS_LIST_DEL: a plugin's
     assert read_list(h, lst) == kids[:1] + kids[2:]
 

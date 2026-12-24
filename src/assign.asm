@@ -42,7 +42,7 @@
 // V4'.
 // =============================================================================
 alloc_ref:
-    preamble_args(2, 0)
+    preamble_args(2)
     lda #2
     ldx #TYPE_REF
     jsr _array_alloc_init
@@ -55,7 +55,7 @@ alloc_ref:
 // V4'.
 // =============================================================================
 alloc_sub:
-    preamble_args(2, 0)
+    preamble_args(2)
     lda #2
     ldx #TYPE_SUB
     jsr _array_alloc_init
@@ -122,7 +122,7 @@ _ev_tup:
 _ev_push:
     jsr rs_push_rv
 _ev_lazy:
-    preamble_args(1, 0)
+    preamble_args(1)
     jsr rs_peek_w0_type
 
     cmp #TYPE_NAME
@@ -359,7 +359,7 @@ _as_name:
     jmp scope_set                    // RS is already [name, value]
 
 _as_other:
-    preamble_args(2, 0)
+    preamble_args(2)
 
     rs_peek_at(W0, 1)
     ldy #H_TYPE

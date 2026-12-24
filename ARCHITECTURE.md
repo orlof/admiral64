@@ -142,7 +142,7 @@ Three groupings matter:
 | Stack | Where | Pointer | GC-visible | Holds |
 |---|---|---|---|---|
 | HW stack | `$0100-$01FF` | S | no | Return addresses, a few `pha` scratch bytes |
-| **FS** — frame stack | task area | `FSP`, base `FP` | no | 22-byte V4' frames, non-handle arguments, lexer snapshots, plugin locals |
+| **FS** — frame stack | task area | `FSP`, base `FP` | no | 20-byte V4' frames, lexer snapshots, the HW-stack spill of a call, plugin locals, a parked word |
 | **RS** — root stack | task area | `RSP` | **yes** | Handles: arguments, intermediates, anything that must survive an allocation |
 
 Both software stacks grow down; a push pre-decrements. There is no fixed stack region — the stacks are in the **task area**, carved once at boot from the handle end of the heap (`task_boot0`: `NEXT_HANDLE -= TASK_AREA_SIZE`). The compactor never touches anything above `NEXT_HANDLE`, so the area needs no handle and no GC special case.
@@ -164,7 +164,7 @@ The context is one contiguous run inside the image, defined once by `_ts_ctx_tab
 
 There is one image, not one per task: of two tasks exactly one rests, so a switch *swaps* the live state with the image in place.
 
-Both stacks are guarded. `preamble` compares `FP` against `fs_floor` (the bottom of the running task's block) and `rs_check` — called where RS grows without a frame: an item of a sequence literal, a function call — compares `RSP` against `rs_floor` (the end of FS plus `RS_MARGIN`, 64 bytes: the pushes between two checks). Either one panics with `ERR_STACK` rather than let a stack run into its neighbour. The sizes come from measurement: the deepest test programs use 740 bytes of FS and 96 of RS; a call level costs 70–170 bytes of FS and 10–18 of RS; the one thing that fills RS is a comma tuple written out in the source (2 bytes an item, so about 200 items).
+Both stacks are guarded. FS gives out room in bulk only through `fs_carve` (a frame, a lexer snapshot — one per loop and per call —, the HW-stack spill of a call): it moves `FSP` and panics below `fs_floor` before a byte is written. `fs_floor` is `FS_MARGIN` (64 bytes) above the bottom of the running task's block — the room of the `fs_push` words nobody checks, a few per builtin call being parsed, a nesting the HW stack bounds; a TYPE_CODE payload, which carves its locals unchecked, is only called with `FSP` two pages above the floor's (257 bytes or more). `rs_check` — called where RS grows without a frame: an item of a sequence literal, a function call — compares `RSP` against `rs_floor` (the end of FS plus `RS_MARGIN`, 64 bytes: the pushes between two checks). Either one panics with `ERR_STACK` rather than let a stack run into its neighbour. The sizes come from measurement: the deepest test programs use 740 bytes of FS and 96 of RS; a call level costs 70–170 bytes of FS and 10–18 of RS; the one thing that fills RS is a comma tuple written out in the source (2 bytes an item, so about 200 items).
 
 ## Values
 
@@ -238,8 +238,8 @@ Tuple, list and dict — and the two-slot lazy targets `TYPE_REF` / `TYPE_SUB` �
 | `array_index` | The one checked subscript: an INT, negative counts from the end, `ERR_INDEX` outside the length. Read, write, `DEL` and string indexing all use it |
 | `array_at_w`, `array_set_leaf_w`, `array_slot_w` | Element access at a 16-bit index (leaves, unchecked): the slot's address straight from `H_PTR` — no deref, the length is not read, `W2` is kept. `slot_w2` is the same from a payload pointer already in `W2` |
 | `list_append` | With room: the item stored and `O_LEN` raised in A / X / Y, `RV`, `GC_DEST` and the allocator's cells — no frame, no W/B register, about 170 cycles. Full: `array_insert` at index `$FFFF` |
-| `array_insert` (`_ains_core`, `_ains_n`) | Open a gap (`mem_copy_up`) and store; clips an index past the end. V4'. `_ains_n` is the body with the gap's size in A: one slot, or two for a dict's entry |
-| `array_del`, `array_del_n` | Close the gap (`mem_copy_down`): one slot, or A slots in one move (a dict's entry is two). An index past the end does nothing. V4' |
+| `array_insert` (`_ains_core`, `_ains_n`) | Open a gap (`mem_copy_up`) and store; the index is a plain word in `RV`, one past the end is the end. V4'. `_ains_n` is the body with the gap's size in A: one slot, or two for a dict's entry |
+| `array_del`, `array_del_n` | Close the gap (`mem_copy_down`): one slot, or A slots in one move (a dict's entry is two). The index is a plain word in `RV`; one past the end does nothing. V4' |
 | `_array_grow` | Double the capacity through `heap_realloc`, at least `ARRAY_CAP0` slots; a block that cannot be doubled within 64 KB is `ERR_OOM`. No frame of its own (`heap_realloc`'s keeps the caller's registers) |
 | `array_slice`, `seq_part`, `str_part` | 16-bit, Python clipping; one body for lists, tuples and strings |
 | `array_merge`, `array_repeat`, `array_find` | `+`, `*`, `IN` for lists, tuples and strings. `*` multiplies with `mul32` and derefs its source once |
@@ -275,22 +275,24 @@ Neither comparison nor arithmetic promotes in the parser: `num_pair` only looks 
 
 ```asm
 my_routine:
-    preamble_args(H, N)       // H handle args on RS, N word args on FS
+    preamble_args(H)          // H handle args on RS
     // body: owns W0-W3 and B0-B7, pushes freely, calls anything
     jmp postamble             // result in RV and/or A
 ```
 
-### Frame (22 bytes on FS, addressed through `FP`)
+### Frame (`FRAME_SIZE` = 20 bytes on FS, found through `FP`)
 
 | Offset | Content |
 |---|---|
 | 0..15 | Caller's `W0-W3`, `B0-B7` |
 | 16..17 | `RSP` as it was before the caller pushed the handle arguments |
 | 18..19 | Caller's `FP` |
-| 20..21 | `FSP` as it was before the caller pushed the word arguments |
-| 22.. | The word arguments (`fs_peek_arg`) |
 
-**Callee pops, on both stacks.** `postamble` puts `RSP`, `FSP` and `FP` back where they were before the caller pushed anything, so the arguments and every intermediate the body pushed are swept together. The caller pushes, calls and reads `RV` — no cleanup. `RV` is not on a stack, so a result passes straight through nested returns.
+`FSP` at entry is `FP + 20`: it is not stored. `preamble` writes the frame through `FSP` while `FP` is still the caller's, so nothing but A waits on the HW stack; only `preamble` and `postamble` read through `FP`.
+
+**Arguments are handles on RS.** There are no FS arguments: a word that is not a handle travels in a register the preamble leaves alone — A, or `RV` (the index of `array_insert` / `array_del_n`).
+
+**Callee pops.** `postamble` puts `RSP` back where it was before the caller pushed its arguments, `FSP` where it was at the call and `FP` to the caller's frame, so the arguments and every intermediate the body left on either stack are swept together. The caller pushes, calls and reads `RV` — no cleanup. `RV` is not on a stack, so a result passes straight through nested returns.
 
 `postamble_return_none`, `postamble_set_rv_ax`, `postamble_peek_rv`, `postamble_pop_rv`, `postamble_a_zero` … are entries that set the result and fall into `postamble`.
 
@@ -336,7 +338,7 @@ The routines below exist so that a sequence is written once. Reach for them befo
 | `rs_dup`, `rs_over` (stacks) | Push a copy of RS top / RS[1] |
 | `rs0_deref_w2`, `rs1_deref_w2` (stacks) | W0 = RS top / RS[1], then deref to W2 |
 | `rs_peek2_w0_w1` (stacks) | The two operands of a binary routine: W0 = RS[1], W1 = RS top |
-| `rs_push_const_ax`, `_fs_push_ax` (stacks) | Push an immediate word |
+| `rs_push_const_ax` (stacks) | Push an immediate word on RS |
 | `preamble_call_0_0`, `preamble_call_1_1_w0` (preamble) | Builtin openers |
 | `args0`, `args1`, `args2`, `argc_is`, `rv_w0` (builtins) | Openers of a frameless builtin: arity check, arguments off RS; RV = W0 |
 | `alloc_int_a`, `alloc_int_ax`, `alloc_int_sa` (alloc) | A new INT from A (0..255), A:X (0..65535), a signed byte in A |
@@ -375,7 +377,7 @@ The routines below exist so that a sequence is written once. Reach for them befo
 | `sub_read` (assign) | `container[key]` without a lazy object: W0, W1 → RV (a dict's own entries; no prototype chain) |
 | `dict_attr`, `dict_proto` (dict) | A name / a key along the `"^"` prototype chain, no frame |
 | `rv_none`, `rv_true`, `rv_false`, `rv_bool_a`, `_rv_set_ax` (parser) | Set `RV` to a static / to A:X and return |
-| `fs_check` (preamble) | `ERR_STACK` when FSP is below `fs_floor`, for FS taken without a preamble |
+| `fs_carve` (preamble) | `FSP` -= A, `ERR_STACK` below `fs_floor` and nothing written: every block FS gives out — a frame, a lexer snapshot, the HW-stack spill |
 | `_lbp_cur` (parser) | Binding power of the current token |
 | `need_str_w0`, `need_str_w1`, `need_str_a` (builtins) | `ERR_TYPE` unless a string (a handle; a type tag in A) |
 | `name_scan1`, `name_scan2` (builtins) | Find a name in one bucket of a static name table (payload of 1 / 2 bytes): the keywords, the builtins, the methods. No frame, no W/B register |
@@ -637,8 +639,8 @@ A plugin is a `TYPE_CODE` object: machine code loaded from disk (`EDIT`, `SORT`,
 | `src/systab.asm`, `src/sys.inc` | The plugin jump table and its public addresses |
 | `src/pic.inc` | Macros for plugin code (`lcall`, `ljmp`, `scall`, locals) |
 | `src/plugin_rt.asm` | Plugin trampolines and the allocation gate |
-| `src/stacks.asm` | FS/RS macros and their subroutine forms; argument and peek helpers |
-| `src/preamble.asm` | `preamble`, `postamble` and their entry variants; `preamble_call` |
+| `src/stacks.asm` | FS/RS macros and their subroutine forms; peek helpers |
+| `src/preamble.asm` | `preamble`, `postamble` and their entry variants; `preamble_call` and the argument helpers; the stack guards (`fs_carve`, `fs_check`, `rs_check`) |
 | `src/handle.asm` | Handle → payload helpers |
 | `src/alloc.asm` | Allocator, `heap_realloc`, reserved-list maintenance |
 | `src/gc.asm` | Mark, sweep, compact, `mem_copy_down` |
@@ -671,7 +673,7 @@ A plugin is a `TYPE_CODE` object: machine code loaded from disk (`EDIT`, `SORT`,
 
 Where the bytes are (25 949 total, by the file of the routine): builtins 4.5 KB, parser 3.9 KB, array 1.5 KB, disk 1.5 KB, task 1.5 KB, lexer 1.2 KB, admiral 1.1 KB, float 1.0 KB, repl 0.9 KB, alloc 0.7 KB, val 0.7 KB, the name tables 0.7 KB, gc 0.7 KB, dict 0.6 KB, everything else 0.5 KB or less each.
 
-Where the time goes: `preamble` + `postamble` cost 760 cycles per V4' call. They were 37–49 % of all cycles in typical programs while every operator, literal, allocation and statement built a frame; with the allocator, the expression parser, the integer operations, name / attribute / subscript reads and stores, every statement, the builtin call's arguments and the container operations (append, slice, `+`, `*`, `IN`, a new dict) frameless they are 0.2–8 %, and the same programs run in 40–50 % of the cycles (`make profile`; the December 2026 numbers are in `PLANS/optimization-todo.md`). A routine on a hot path that can do without a frame is worth far more than any amount of tightening inside a framed one. What is left: one frame per new dict entry (`dict_set`), two per call of a user function (the call, its scope's `^` link), one per builtin call that is not a small one, two when a list or a dict has to grow; the collector (6–9 %); and the lexer, which is paid again for every pass over a loop body.
+Where the time goes: `preamble` + `postamble` cost 680 cycles per V4' call. They were 37–49 % of all cycles in typical programs while every operator, literal, allocation and statement built a frame; with the allocator, the expression parser, the integer operations, name / attribute / subscript reads and stores, every statement, the builtin call's arguments and the container operations (append, slice, `+`, `*`, `IN`, a new dict) frameless they are 0.2–8 %, and the same programs run in 40–50 % of the cycles (`make profile`; the December 2026 numbers are in `PLANS/optimization-todo.md`). A routine on a hot path that can do without a frame is worth far more than any amount of tightening inside a framed one. What is left: one frame per new dict entry (`dict_set`), two per call of a user function (the call, its scope's `^` link), one per builtin call that is not a small one, two when a list or a dict has to grow; the collector (6–9 %); and the lexer, which is paid again for every pass over a loop body.
 
 ## Glossary
 

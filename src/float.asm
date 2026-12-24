@@ -432,7 +432,7 @@ float_neg:
 // Mirrors admiral's float__random uniformity. Costs 4× rand8 + one FSUB.
 // -----------------------------------------------------------------------------
 float_random:
-    preamble_args(0, 0)
+    preamble_args(0)
 
     lda #$81
     sta FAC1                        // exp = 1 (excess-128) → value in [1.0, 2.0)
@@ -598,7 +598,7 @@ _i2f_store:
 //   out: RV = new TYPE_INT handle.
 // -----------------------------------------------------------------------------
 float_to_int:
-    preamble_args(1, 0)
+    preamble_args(1)
 
     rs_peek_at(W0, 0)
     jsr deref_W0_to_W2

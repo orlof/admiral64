@@ -71,9 +71,9 @@ ts_sp_tmp:   .byte 0
 .label ts_img_hi   = t_blk_hi + 2
 .label con_base_lo = t_blk_lo + 3
 .label con_base_hi = t_blk_hi + 3
-// The stack floors of the RUNNING task: FS may not go below fs_floor (its
-// block's base; preamble, fs_check), RS not below rs_floor (the end of FS
-// plus RS_MARGIN; rs_check). Set by task_boot0 and task_switch. rs_floor
+// The stack floors of the RUNNING task: FS may not be carved below fs_floor
+// (its block's base plus FS_MARGIN; fs_carve, fs_check), RS not below
+// rs_floor (the end of FS plus RS_MARGIN; rs_check). Set by task_boot0 and task_switch. rs_floor
 // follows fs_floor as RSP follows FSP: the two checks are one routine.
 .label fs_floor    = T_TABLES + 8
 .label rs_floor    = T_TABLES + 10
@@ -124,16 +124,19 @@ _tb_end:
 _tb_end_hi: .byte >TASK_BLOCK_SIZE, >TB_FS_SIZE
 .errorif (TASK_BLOCK_SIZE & $FF) != 0 || (TB_FS_SIZE & $FF) != 0, "_tb_end adds the high byte only"
 
-// _tb_set_floor — fs_floor / rs_floor of task X. Leaf; preserves X.
+// _tb_set_floor — fs_floor / rs_floor of task X: the block's base +
+// FS_MARGIN, and the end of its FS + RS_MARGIN. Leaf; preserves X.
+.errorif FS_MARGIN != RS_MARGIN || (TB_FS_SIZE & $FF) != 0, "_tb_set_floor: rs_floor = fs_floor + TB_FS_SIZE, high byte only"
 _tb_set_floor:
-    lda t_blk_lo,x
-    sta fs_floor
     clc
-    adc #<(TB_FS_SIZE + RS_MARGIN)
+    lda t_blk_lo,x
+    adc #FS_MARGIN
+    sta fs_floor
     sta rs_floor
     lda t_blk_hi,x
+    adc #0
     sta fs_floor+1
-    adc #>(TB_FS_SIZE + RS_MARGIN)
+    adc #>TB_FS_SIZE                 // (C = 0: the block does not wrap)
     sta rs_floor+1
     rts
 

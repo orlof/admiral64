@@ -33,7 +33,7 @@ kbd_getchar:
     lda #0
     sta t_shell_retry,x              // interactive wait reached → this task's
                                      // shell restart (if any) succeeded
-    preamble_args(0, 0)
+    preamble_args(0)
 kbd_getchar_spin:
     // A break request ends the wait (ERR_BREAK). Left unpolled here, a
     // RUN/STOP pressed at an idle prompt stayed latched and broke the NEXT

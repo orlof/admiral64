@@ -29,7 +29,7 @@ jmp panic_name                      //  4 retired (was SYS_POSTAMBLE_ARG0_RV)
 jmp postamble_return_none           //  5 SYS_POSTAMBLE_RET_NONE
 jmp arg_get_w0                      //  6 SYS_ARG_GET_W0
 jmp arg_get_w1                      //  7 SYS_ARG_GET_W1
-jmp arg_get_rv                      //  8 SYS_ARG_GET_RV
+jmp panic_name                      //  8 retired (was SYS_ARG_GET_RV)
 jmp arg0_w0_deref                   //  9 SYS_ARG0_W0_DEREF
 jmp arg0_w0_push                    // 10 SYS_ARG0_W0_PUSH
 jmp deref_W0_to_W2                  // 11 SYS_DEREF_W0_TO_W2
@@ -68,7 +68,7 @@ jmp list_del                        // 43 SYS_LIST_DEL
 jmp panic_name                      // 44 retired (was SYS_LIST_LEN)
 jmp alloc                           // 45 SYS_ALLOC
 jmp alloc_inline_int                // 46 SYS_ALLOC_INLINE_INT
-jmp _fs_push_ax                     // 47 SYS_FS_PUSH_AX
+jmp panic_name                      // 47 retired (was SYS_FS_PUSH_AX)
 jmp kbd_getchar                     // 48 SYS_KBD_GETCHAR
 jmp sys_task_cur                    // 49 SYS_TASK_CUR
 jmp con_open                        // 50 SYS_CONSOLE (an rts)

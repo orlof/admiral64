@@ -1011,13 +1011,8 @@ _lex_from_offsets:
 .label LEX_SNAP_N = LEX_ZP_N + LEX_AUX_N
 
 lexer_save:
-    sec
-    lda FSP
-    sbc #LEX_SNAP_N
-    sta FSP
-    bcs !+
-    dec FSP+1
-!:
+    lda #LEX_SNAP_N
+    jsr fs_carve                 // the block, or ERR_STACK
     jsr _lex_to_offsets
     ldy #LEX_SNAP_N - 1
 !:

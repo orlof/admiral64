@@ -437,7 +437,7 @@ _dc_find:
 // 3. Miss: key and value go into two new slots at the place (_ains_n).
 // -----------------------------------------------------------------------------
 dict_set:
-    preamble_args(3, 0)
+    preamble_args(3)
     jsr dict_set_x               // (takes the three off RS, as the frame would)
     jmp postamble
 

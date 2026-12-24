@@ -459,24 +459,28 @@ list_append:
 
 _lap_full:
     // = an insert at an index past any length, which array_insert clips to
-    // the end. The index goes on FS before the frame, as from any caller.
+    // the end.
     lda #$FF
-    tax
-    jsr _fs_push_ax
+    sta RV
+    sta RV+1
     // fall through
 
 // -----------------------------------------------------------------------------
 // array_insert — insert an item at slot `index`; the items from there on
 // move one slot up. Grows if needed.
-//   in:  RS: container (deeper), item (top). FS: index (word).
-//   out: payload[index] = item, O_LEN += 1. Args consumed.
+//   in:  RS: container (deeper), item (top). RV = the index (a plain word,
+//        not a handle: preamble leaves RV alone).
+//   out: payload[index] = item, O_LEN += 1. The RS args are consumed.
 //
 // An index past the end is the end (an append).
 // V4'.
 // -----------------------------------------------------------------------------
 array_insert:
-    preamble_args(2, 1)
-    fs_peek_arg(B6, 0)           // B6:B7 = the index
+    preamble_args(2)
+    lda RV
+    sta B6
+    lda RV+1
+    sta B7                       // B6:B7 = the index
     jsr _ains_core
     jmp postamble
 
@@ -645,7 +649,7 @@ _ag_oom:
 // -----------------------------------------------------------------------------
 // array_del / list_del — remove the item at slot `index`; the items after it
 // move one slot down. O_LEN -= 1. An index past the end does nothing.
-//   in:  RS: container. FS: index (word). Args consumed.
+//   in:  RS: container (consumed). RV = the index (a plain word).
 // array_del_n — the same for A slots from `index` on (1 or 2: a dict's entry
 //   is two), in one move. Fewer than A slots from there to the end: nothing.
 // V4'.
@@ -654,10 +658,13 @@ array_del:
 list_del:
     lda #1
 array_del_n:
-    preamble_args(1, 1)          // (keeps A)
+    preamble_args(1)             // (keeps A)
     sta B4                       // the slots to go
     jsr rs_peek_w0               // W0 = the container
-    fs_peek_arg(B6, 0)           // B6:B7 = the index
+    lda RV
+    sta B6
+    lda RV+1
+    sta B7                       // B6:B7 = the index
     jsr deref_W0_len_b0          // W2 = payload, B0:B1 = O_LEN
     sec                          // B2:B3 = O_LEN - n - index: the slots that
     lda B0                       // move ...
@@ -796,7 +803,7 @@ _amrg_copy:
 // array_repeat_f is the framed entry, for a plugin (SYS_ARRAY_REPEAT).
 // -----------------------------------------------------------------------------
 array_repeat_f:
-    preamble_args(2, 0)
+    preamble_args(2)
     jsr array_repeat             // (takes the two off RS, as the frame would)
     jmp postamble
 

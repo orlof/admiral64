@@ -1,51 +1,54 @@
 // -----------------------------------------------------------------------------
-// preamble / postamble — per-routine save/restore of the ZP register file AND
-// both stacks' "target" pointers.
+// preamble / postamble — the V4' frame: a routine's own W/B register file and
+// its callee-pops RS arguments.
 //
-// Every user-facing routine:
 //     my_routine:
-//         preamble_args(H, N)     ; H = handle args on RS, N = non-handle args on FS
-//         ... body — freely uses W/B regs, rs_push/fs_push, calls sub-routines ...
-//         ; write result to RV (word) and/or A (byte) before exit
+//         preamble_args(H)        ; H = handle args on RS
+//         ... body — owns W0..W3 / B0..B7, pushes on RS / FS as it likes ...
+//         ; the result in RV (word) and/or A (byte)
 //         jmp postamble
 //
-// The callee-pops contract (symmetric for RS and FS):
-//   - Caller pushes H handle args onto RS and N non-handle args onto FS before
-//     the `jsr`. Pushes need not be balanced — postamble handles cleanup.
-//   - Callee's postamble restores RSP, FSP, and FP to the values they held
-//     immediately BEFORE the caller pushed any args. So:
-//       * Caller-pushed args are consumed.
-//       * Any `rs_push` / `fs_push` the callee did in its body is also swept.
-//       * RV / A survive (they're not on any stack).
+// Most of the kernel is frameless now (the lexer, the parser, the integer and
+// float operations, the small builtins): a frame is for a routine that needs
+// the register file across calls that clobber it, or the sweep below.
 //
-// Frame layout on FS (22 bytes, grows down, FP = base):
-//   (FP, 0..15)  = saved W0..W3, B0..B7
-//   (FP, 16..17) = target_RSP = RSP_at_entry + 2·H   (pre-arg-push RSP)
-//   (FP, 18..19) = saved caller's FP
-//   (FP, 20..21) = target_FSP = FSP_at_entry + 2·N   (pre-arg-push FSP)
-//   (FP, 22..)   = caller-pushed non-handle args (accessed via fs_peek_arg)
+// The callee-pops contract:
+//   - The caller pushes H handle args on RS before the `jsr`.
+//   - postamble puts RSP back to where it was before those pushes, FSP to
+//     where it was at the `jsr` and FP to the caller's frame. So the args are
+//     consumed, and whatever the body left on RS or FS is swept with them —
+//     a body need not balance its pushes.
+//   - RV / RV2 / A (and X) pass through: they are on no stack.
+//
+// A word that is not a handle goes in a register the preamble leaves alone:
+// A, or RV (array_insert's index). There are no FS arguments.
+//
+// Frame layout on FS (FRAME_SIZE = 20 bytes, FP = its base):
+//   (FP, 0..15)  = the caller's W0..W3, B0..B7
+//   (FP, 16..17) = target RSP = RSP at entry + 2·H
+//   (FP, 18..19) = the caller's FP
+// FSP at entry is FP + FRAME_SIZE: it is not stored.
 // -----------------------------------------------------------------------------
 
 #importonce
 #import "defs.asm"
 
-// Convenience macro for call sites. Sets X = handle_count, Y = nonhandle_count,
-// then jumps into `preamble`. The three most common signatures — (0,0),
-// (1,0), (2,0) — collapse to a 3-byte `jsr preamble_N_0` against shared
-// entry stubs (defined below); other shapes still expand inline.
-.macro preamble_args(h, n) {
-    .if (n == 0 && h == 0) { jsr preamble_0_0 }
-    else .if (n == 0 && h == 1) { jsr preamble_1_0 }
-    else .if (n == 0 && h == 2) { jsr preamble_2_0 }
+.const FRAME_SIZE = 20
+
+// preamble_args(H) — open a frame over H handle args. The common counts are a
+// 3-byte `jsr preamble_N` (entry stubs below), any other loads X itself.
+.macro preamble_args(h) {
+    .if (h == 0)      { jsr preamble_0 }
+    else .if (h == 1) { jsr preamble_1 }
+    else .if (h == 2) { jsr preamble_2 }
     else {
         ldx #h
-        ldy #n
         jsr preamble
     }
 }
 
 // -----------------------------------------------------------------------------
-// Calling convention v3 — a builtin's arguments on RS
+// A builtin's arguments on RS
 //
 // `_call_dispatch` (parser.asm) leaves a builtin's arguments on RS, the first
 // one deepest — a method's receiver is argument 0 — and their count in ARGC.
@@ -55,11 +58,10 @@
 //
 // After preamble_call:
 //   W3  = RSP + 2*argc - $100: argument i is the word at (W3), ARGV_Y0 - 2*i
-//   B7  = the argument count, for arg_get_or's fallback checks
+//   B7  = the argument count, for a body with optional arguments
 //
-// Helpers:
+// Helper:
 //   arg_get(i, dest)              dest = argument i                  (no bounds check)
-//   arg_get_or(i, fallback, dest) dest = argument i if i < count, else fallback
 //
 // W3 points into RS, which never moves: it stays valid across allocations and
 // collections (and every argument is rooted there until postamble). A body
@@ -75,18 +77,13 @@
 
 // (Where the arguments are: see ARGV_Y0 in defs.asm.)
 
-// Read argument i (a 2-byte handle) into `dest`. No bounds check — caller
-// must have arity-checked at preamble_call. `i` is a literal index 0..N-1.
-//
-// Compiles to a 5-byte sequence (LDY #imm + JSR helper) for the common ZP
-// destinations, falling back to inline for unusual targets. The shared
-// helpers live in stacks.asm so they're available wherever arg_get is used.
+// Read argument i (a 2-byte handle) into `dest`. No bounds check — the
+// arity was checked at preamble_call. `i` is a literal index 0..N-1.
+// 5 bytes (LDY #imm + JSR) for W0 / W1, inline for any other ZP word.
 .macro arg_get(i, dest) {
     ldy #(ARGV_Y0 - i*2)
     .if (dest == W0)      { jsr arg_get_w0 }
     else .if (dest == W1) { jsr arg_get_w1 }
-    else .if (dest == W2) { jsr arg_get_w2 }
-    else .if (dest == RV) { jsr arg_get_rv }
     else {
         lda (W3),y
         sta dest
@@ -96,157 +93,133 @@
     }
 }
 
-// Read argument i if i < arg_count, else load constant `fallback` (a static
-// handle label). Used for optional positional args (e.g., `dict.get(key,
-// default=NONE)`).
-.macro arg_get_or(i, fallback, dest) {
-    lda B7
-    cmp #(i + 1)
-    bcc !default+
-    ldy #(ARGV_Y0 - i*2)
+// arg_get_w0 / arg_get_w1 — the word at (W3),Y (Y = ARGV_Y0 - 2*i) into W0 /
+// W1. Clobber A, Y.
+// arg0_w0_deref — argument 0 into W0, then deref_W0_to_W2 (W2 = the payload,
+// A:X = O_LEN). arg0_w0_push — argument 0 into W0 and onto RS.
+arg0_w0_deref:
+    ldy #ARGV_Y0
+    jsr arg_get_w0
+    jmp deref_W0_to_W2
+
+arg0_w0_push:
+    ldy #ARGV_Y0
+    jsr arg_get_w0
+    jmp rs_push_w0
+
+arg_get_w0:
     lda (W3),y
-    sta dest
+    sta W0
     iny
     lda (W3),y
-    sta dest+1
-    jmp !done+
-!default:
-    lda #<fallback
-    sta dest
-    lda #>fallback
-    sta dest+1
-!done:
-}
+    sta W0+1
+    rts
+
+arg_get_w1:
+    lda (W3),y
+    sta W1
+    iny
+    lda (W3),y
+    sta W1+1
+    rts
 
 // -----------------------------------------------------------------------------
-// preamble_{0,1,2}_0 — shared entry stubs for the three most common
-// preamble_args signatures. Each loads X=H, Y=0, then falls through to
-// preamble. The chain uses the classic `.byte $2C` (BIT abs) trick so each
-// upper entry skips the LDX of the entries below it without taking a real
-// branch — three entry points in 13 bytes total. The BIT operands resolve
-// to ZP+stack-page reads ($00A2/$01A2/$02A2), which are always safe RAM.
+// preamble_{2,1,0} — entry stubs for the three common counts: a `.byte $2C`
+// (BIT abs) chain, each entry skipping the `ldx` of the ones below it. The
+// BIT operands are $01A2 / $00A2: plain RAM.
 // -----------------------------------------------------------------------------
-preamble_2_0:
+preamble_2:
     ldx #2
-    .byte $2C            // BIT abs — eats `ldx #1` of preamble_1_0
-preamble_1_0:
+    .byte $2C
+preamble_1:
     ldx #1
-    .byte $2C            // BIT abs — eats `ldx #0` of preamble_0_0
-preamble_0_0:
+    .byte $2C
+preamble_0:
     ldx #0
-    ldy #0
-    // falls through into preamble
+    // falls through
 
 // -----------------------------------------------------------------------------
-// preamble — carve a new frame on FS and save caller state.
-//   in:  X = handle arg count (caller pushed H handles on RS)
-//        Y = non-handle arg count (caller pushed N words on FS)
-//   out: FP -> new frame base; FSP advanced; target pointers and saved FP
-//        populated.
-//   clobbers: A, X, Y. RV preserved (not touched).
+// preamble — carve a frame on FS and save the caller's state in it.
+//   in:  X = the handle arg count (the caller pushed that many on RS)
+//   out: FP = FSP = the frame.
+//   clobbers: X, Y. A, RV and RV2 are the caller's still (A: a byte argument;
+//   RV: a word argument). Y at entry means nothing — FS arguments are gone;
+//   a plugin reaches this through SYS_PREAMBLE.
+//
+// The frame is written through FSP while FP is still the caller's, so nothing
+// waits on the HW stack but A.
 // -----------------------------------------------------------------------------
 preamble:
-    pha                       // save A (may be byte arg)
-
-    // Push caller's FP high+low to HW stack for later retrieval.
-    lda FP+1
     pha
-    lda FP
-    pha
-
-    // Compute target_FSP = FSP + 2·Y; push hi/lo to HW stack.
-    tya
-    asl
-    clc
-    adc FSP
-    tay                       // Y = target_FSP_lo (temp)
-    lda FSP+1
-    adc #0
-    pha                       // HW: target_FSP_hi
-    tya
-    pha                       // HW:   target_FSP_lo (on top of _hi)
-
-    // Carve 22-byte frame: FSP -= 22.
-    sec
-    lda FSP
-    sbc #22
-    sta FSP
-    bcs !+
-    dec FSP+1
-!:
-    // FP = FSP — new frame base.
-    lda FSP
-    sta FP
-    lda FSP+1
-    sta FP+1
-
-    // FS overflow guard: the frame must not run below this task's FS floor
-    // (fs_floor, task.asm — the switch images and the handle table sit
-    // under it). error_handler resets the HW stack, so the five bytes
-    // pushed above need no cleanup.
-    cmp fs_floor+1
-    bcc _pre_overflow
-    bne !+
-    lda FP
-    cmp fs_floor
-    bcc _pre_overflow
-!:
-
-    // Save W0..W3, B0..B7 (16 bytes at $0010..$001F) into (FP, 0..15).
-    ldy #15
-!loop:
-    lda $0010,y
-    sta (FP),y
-    dey
-    bpl !loop-
-
-    // target_RSP = RSP + 2·X (X = handle arg count).
+    lda #FRAME_SIZE
+    jsr fs_carve                 // FSP -= 20, or ERR_STACK (keeps X)
     txa
     asl
     clc
     adc RSP
     ldy #16
-    sta (FP),y
+    sta (FSP),y                  // target RSP = RSP + 2·H
+    iny
     lda RSP+1
     adc #0
+    sta (FSP),y
     iny
-    sta (FP),y
-
-    // Pull target_FSP lo/hi from HW stack, store at (FP, 20..21).
-    ldy #20
-    pla                       // target_FSP_lo
-    sta (FP),y
+    lda FP
+    sta (FSP),y                  // the caller's FP
     iny
-    pla                       // target_FSP_hi
+    lda FP+1
+    sta (FSP),y
+    lda FSP
+    sta FP
+    lda FSP+1
+    sta FP+1
+    ldy #15
+!:
+    lda $0010,y                  // W0..W3, B0..B7
     sta (FP),y
-
-    // Pull caller's FP lo/hi from HW stack, store at (FP, 18..19).
-    ldy #18
-    pla                       // caller_FP_lo
-    sta (FP),y
-    iny
-    pla                       // caller_FP_hi
-    sta (FP),y
-
-    pla                       // restore A
+    dey
+    bpl !-
+    pla
     rts
+
 _pre_overflow:
     jmp panic_stack
 
-// fs_check — ERR_STACK if FSP has gone below fs_floor. For the few places
-// that take more than a frame's worth of FS without a preamble (the HW-stack
-// spill of a function call).
-// rs_check — the same for RSP and rs_floor (task.asm: RS_MARGIN above the
-// real end of RS, so the pushes between two checks have room). RS has no
-// guard in its push primitives; the checks sit where it grows without a
-// bound of its own — an item of a sequence being collected (_item_push) and
-// a call (_llp_str_call).
-// One routine: rs_floor follows fs_floor as RSP follows FSP. Clobbers A, Y.
+// -----------------------------------------------------------------------------
+// The stack guards. Every byte FS gives out in bulk comes from fs_carve:
+//
+// fs_carve — FSP -= A (0..255), ERR_STACK if that is below fs_floor. Nothing
+//   is written: the caller fills the block. The frame (preamble), the lexer's
+//   snapshot (lexer_save: one per loop and per call) and the HW-stack spill of
+//   a function call take their room here.
+// fs_check — ERR_STACK if FSP is below fs_floor.
+// rs_check — the same for RSP and rs_floor.
+//   All three clobber A, Y and keep X.
+//
+// Neither floor is the end of its stack: fs_floor is FS_MARGIN above the base
+// of the task's block, rs_floor RS_MARGIN above the end of RS (task.asm
+// _tb_set_floor). The margins are for the pushes that are not checked one by
+// one — rs_push, fs_push — between two checks: RS is polled per item of a
+// sequence being collected (_item_push) and per call (_llp_str_call); on FS
+// such pushes are a few words per builtin call being parsed, a nesting the
+// HW stack bounds. A TYPE_CODE payload's locals (pic.inc locals_alloc, up to
+// 255 bytes, no check of their own) get their room from the dispatcher
+// (_llp_code_call) before the call.
+// One routine for both stacks: rs_floor follows fs_floor as RSP follows FSP.
+// -----------------------------------------------------------------------------
 rs_check:
     ldy #2
-    .byte $2C                 // BIT abs — skips the ldy below
+    bne _chk                     // (always)
+fs_carve:
+    eor #$FF
+    sec
+    adc FSP                      // FSP - A: carry = no borrow
+    sta FSP
+    bcs fs_check
+    dec FSP+1
 fs_check:
     ldy #0
+_chk:
     lda FSP+1,y
     cmp fs_floor+1,y
     bcc _pre_overflow
@@ -271,7 +244,7 @@ fs_check:
 // -----------------------------------------------------------------------------
 preamble_call_0_0:               // a builtin that takes no arguments
     ldx #0
-    ldy #0
+    ldy #0                    // (MIN = MAX = 0)
 _preamble_call:
     // SMC the immediate operands of the two cmp instructions below with MIN/MAX.
     stx _pcs_min_imm + 1
@@ -281,7 +254,6 @@ _preamble_call:
     // takes them off.
 _pcs_argc:
     ldx #$00                  // SMC: ARGC ← the caller (_call_dispatch)
-    ldy #0
     jsr preamble
 
     // W3 = RSP + 2*count - 2 - ARGV_Y0: argument i at (W3), ARGV_Y0 - 2*i.
@@ -407,60 +379,46 @@ postamble_a_zero:
     lda #0
 
 // -----------------------------------------------------------------------------
-// postamble — restore caller state and return.
-//   in:  FP -> current frame (as set by preamble); RV / A hold return values.
-//   out: W0..W3, B0..B7 restored; RSP, FSP, FP restored to pre-args-push
-//        values; rts to the routine's caller.
-//   clobbers: Y. (A preserved so byte returns survive.)
+// postamble — restore the caller's state and return to the routine's caller.
+//   in:  FP = the frame preamble made; RV / A hold the results.
+//   out: W0..W3, B0..B7, FP as the caller had them; RSP as before its arg
+//        pushes; FSP as at the `jsr` (FP + FRAME_SIZE).
+//   clobbers: Y. A and X pass through (a byte result, an A:X pair).
+//
+// FSP is put back before the caller's FP is read from the frame — two bytes
+// that are then below FSP. Nothing can push between: the interrupt handlers
+// use the HW stack only, and a task switch happens at a yield point.
 // -----------------------------------------------------------------------------
 postamble:
-    pha                       // save A (may be byte return)
-
-    // Restore W0..W3, B0..B7 from (FP, 0..15).
+    pha
     ldy #15
-!loop:
+!:
     lda (FP),y
     sta $0010,y
     dey
-    bpl !loop-
-
-    // Restore RSP from (FP, 16..17).
+    bpl !-
     ldy #16
     lda (FP),y
     sta RSP
     iny
     lda (FP),y
     sta RSP+1
-
-    // Read target_FSP (FP, 20..21) and caller's FP (FP, 18..19) onto HW
-    // stack; FP itself will be clobbered by the restore, so we stage first.
-    ldy #20
-    lda (FP),y
-    pha                       // HW: target_FSP_lo
-    iny
-    lda (FP),y
-    pha                       // HW: target_FSP_hi
-
-    ldy #18
-    lda (FP),y
-    pha                       // HW: caller_FP_lo
-    iny
-    lda (FP),y
-    pha                       // HW: caller_FP_hi
-
-    // Restore FP = caller's FP.
-    pla                       // caller_FP_hi
-    sta FP+1
-    pla                       // caller_FP_lo
-    sta FP
-
-    // Restore FSP = target_FSP.
-    pla                       // target_FSP_hi
-    sta FSP+1
-    pla                       // target_FSP_lo
+    clc
+    lda FP
+    adc #FRAME_SIZE
     sta FSP
-
-    pla                       // restore A
+    lda FP+1
+    adc #0
+    sta FSP+1
+    iny
+    lda (FP),y                   // the caller's FP: lo waits while hi is read
+    pha
+    iny
+    lda (FP),y
+    sta FP+1
+    pla
+    sta FP
+    pla
     rts
 
 // -----------------------------------------------------------------------------

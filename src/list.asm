@@ -17,7 +17,7 @@
 // V4' (the zero fill uses W2). The kernel's own empty lists are list_new's.
 // -----------------------------------------------------------------------------
 list_alloc:
-    preamble_args(0, 0)
+    preamble_args(0)
     ldx #TYPE_LIST
     jsr _array_alloc_init        // RV; ALLOC_SIZE = 2 * N; slots as they are
     jsr deref_RV_to_W2

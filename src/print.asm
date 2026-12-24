@@ -164,7 +164,7 @@ println_str:
     jmp screen_put_char
 print_str:
 print_int:
-    preamble_args(1, 0)
+    preamble_args(1)
     jsr print_value
     jmp postamble
 

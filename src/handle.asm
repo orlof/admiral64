@@ -30,7 +30,6 @@
 // The two destinations share a tail (`_deref_finish_W{2,3}`) that does the
 // O_LEN read + O_HEADER advance. Each entry thunk loads the handle into the
 // destination ZP and then jmp's (or falls through) to the matching tail.
-// Same idiom as fs_push_w0/w2/w3 just below.
 // -----------------------------------------------------------------------------
 deref_RV_to_W2:
     ldy #H_PTR

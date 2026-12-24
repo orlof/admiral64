@@ -30,7 +30,7 @@
 .const STR2FLOAT_BUF_LEN = 24      // any reasonable float fits (1.79e308 = 10 chars)
 
 str_to_float:
-    preamble_args(1, 0)
+    preamble_args(1)
 
     // Step 1: copy span into local buffer, append `$3A` sentinel.
     jsr rs0_deref_w2            // W2 = payload, A:X = length

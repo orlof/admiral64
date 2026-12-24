@@ -390,7 +390,10 @@ address them through `SB` with the pic.inc macros (`lds`/`sts`/`cmps` for
 bytes, `ldws`/`stws`/`cmpws`/`cmpss`/`movss`/`incws`/`decws` for words —
 all clobber Y). The block is per task for free (FS is per task), invisible
 to the GC (no handles live there — root those on RS), and released by any
-panic along with the rest of the stacks. `plugins/edit.asm` is the worked
+panic along with the rest of the stacks. `n` is 255 at most and needs no
+check: the kernel calls a payload only when 257 bytes or more of FS are
+free (`ERR_STACK` otherwise) — one block per call; the framed kernel
+routines a payload calls after it check for themselves. `plugins/edit.asm` is the worked
 example: 87 bytes — the clipboard and a few scalars; what its inner loops
 work on (six pointers into the text) stays in the ZP registers, which the
 framed kernel calls it makes (`SYS_KBD_GETCHAR`, `SYS_HEAP_REALLOC`) keep.
@@ -438,9 +441,12 @@ with, is kept in the table and does nothing.)
 2. Call the kernel **only** through the `SYS_*` jump-table slots and read
    kernel statics only through the `SYSD_*` directory and the fixed RAM
    constants (`src/sys.inc`, table at `$0810-$08B8` — fixed, append-only;
-   51 slots). Four slots are retired (4, 37, 42, 44 — once
-   `SYS_POSTAMBLE_ARG0_RV`, `SYS_DICT_GET`, `SYS_LIST_GET`, `SYS_LIST_LEN`):
-   they have no name in `sys.inc` and end in `ERR_NAME`. A list's length
+   51 slots). Six slots are retired (4, 8, 37, 42, 44, 47 — once
+   `SYS_POSTAMBLE_ARG0_RV`, `SYS_ARG_GET_RV`, `SYS_DICT_GET`,
+   `SYS_LIST_GET`, `SYS_LIST_LEN`, `SYS_FS_PUSH_AX`):
+   they have no name in `sys.inc` and end in `ERR_NAME`. Slot 47 pushed an
+   FS argument, and there are none any more: `SYS_LIST_DEL` takes its index
+   as a plain word in `RV`, `SYS_PREAMBLE` ignores `Y`. A list's length
    and slots are `SYS_DEREF_W0_TO_W2`'s A:X and `W2`.
 3. Never `jsr`/`jmp`/`lda`/`sta` an internal label directly; no
    `#<label`/`#>label`; no variables or SMC inside the payload; `scall` for

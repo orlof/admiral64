@@ -230,7 +230,7 @@ _vc_one_class:
     jmp _vci_eq
 
 _vc_framed:
-    preamble_args(2, 0)
+    preamble_args(2)
 
     jsr rs_peek2_w0_w1
 

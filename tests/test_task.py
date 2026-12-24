@@ -26,6 +26,7 @@ IMG_SIZE = 0x18E                 # defs.asm: HW stack 256 + context 142
 CON_BUF_SIZE = 1000
 TASK_AREA_SIZE = IMG_SIZE + CON_BUF_SIZE + 2 * TASK_BLOCK_SIZE     # 6518
 RS_MARGIN = 0x40
+FS_MARGIN = 0x40
 ERR_BREAK = 0x08
 ERR_STACK = 0x0A
 ERR_NAME = 0x0B
@@ -55,7 +56,7 @@ def test_boot_carves_the_task_area_below_the_handle_ceiling(h):
 def test_task0_runs_on_its_own_block(h):
     assert h.fs_end == task_blk(h, 0) + TB_FS_SIZE
     assert h.rs_end == task_blk(h, 0) + TASK_BLOCK_SIZE
-    assert h.read_word(h.sym["fs_floor"]) == task_blk(h, 0)
+    assert h.read_word(h.sym["fs_floor"]) == task_blk(h, 0) + FS_MARGIN
     assert h.read_word(h.sym["rs_floor"]) == h.fs_end + RS_MARGIN
 
 
@@ -368,8 +369,8 @@ def test_stack_floors_follow_the_running_task(h):
             seen["f"] = (h.read_word(floor), h.read_word(floor + 2))
         h.mpu.step()
     blk1 = task_blk(h, 1)
-    assert seen["f"] == (blk1, blk1 + TB_FS_SIZE + RS_MARGIN)  # while task 1 ran
-    assert h.read_word(floor) == task_blk(h, 0)                 # and back
+    assert seen["f"] == (blk1 + FS_MARGIN, blk1 + TB_FS_SIZE + RS_MARGIN)  # while task 1 ran
+    assert h.read_word(floor) == task_blk(h, 0) + FS_MARGIN     # and back
 
 
 # --- the resting task and the collector ----------------------------------------------

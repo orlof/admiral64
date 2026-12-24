@@ -228,7 +228,7 @@ _alloc_tick:
     sta ALLOC_GC_TRIED
     dec GC_COUNTER
     bne _at_rts
-    preamble_args(0, 0)
+    preamble_args(0)
     jsr gc_mark
     jsr gc_sweep
     jmp postamble
@@ -239,7 +239,7 @@ _alloc_retry:
     jmp panic_oom
 !:
     inc ALLOC_GC_TRIED
-    preamble_args(0, 0)
+    preamble_args(0)
     jsr gc_collect
     jmp postamble
 
@@ -426,7 +426,7 @@ _hct_fail:
 // and must re-derive every payload pointer afterwards.
 // -----------------------------------------------------------------------------
 heap_realloc:
-    preamble_args(1, 0)
+    preamble_args(1)
     lda #0
     sta ALLOC_GC_TRIED
 

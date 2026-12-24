@@ -31,7 +31,7 @@ from py65.devices.mpu6502 import MPU  # noqa: E402
 from conftest import Harness, _load_prg, _load_symbols, _boot  # noqa: E402
 from test_str import place_str  # noqa: E402
 
-FRAME_CYCLES = 760          # measured 2026-12: preamble 417 + postamble 343
+FRAME_CYCLES = 680          # measured 2026-12: preamble 366 + postamble 316 (one RS arg)
 
 PROGS = {
     "loop": 'S=0\nFOR I=0 TO 149:\n    IF I%3==0:\n        S=S+I*2\n    ELSE:\n        S=S-1\nPRINT S\n',

@@ -75,6 +75,9 @@
 }
 
 // --- FS locals ---------------------------------------------------------------
+// One block per call, n <= 255: the dispatcher (_llp_code_call) calls a
+// payload only with 257 bytes or more of FS above the guard, so the block is
+// carved here with no check.
 
 .macro locals_alloc(n) {
     sec

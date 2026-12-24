@@ -79,7 +79,10 @@
 
 // --- jump slots --------------------------------------------------------------
 .const SYS_TAB                  = $0820
-.const SYS_PREAMBLE             = SYS_TAB + 3*0   // preamble.asm: preamble
+.const SYS_PREAMBLE             = SYS_TAB + 3*0   // preamble.asm: preamble — X = the
+                                                  //   RS (handle) arguments. There are
+                                                  //   no FS arguments any more: Y is
+                                                  //   ignored
 .const SYS_PREAMBLE_CALL        = SYS_TAB + 3*1   // preamble.asm: _preamble_call — kernel
                                                   //   builtins only (it frames the ARGC
                                                   //   arguments _call_dispatch left on RS;
@@ -89,11 +92,11 @@
 .const SYS_POSTAMBLE_PEEK_RV    = SYS_TAB + 3*3
                                                   // slot 4 is retired (ERR_NAME)
 .const SYS_POSTAMBLE_RET_NONE   = SYS_TAB + 3*5
-.const SYS_ARG_GET_W0           = SYS_TAB + 3*6   // stacks.asm arg helpers: the word at
+.const SYS_ARG_GET_W0           = SYS_TAB + 3*6   // preamble.asm arg helpers: the word at
                                                   //   (W3),Y — of use after
                                                   //   SYS_PREAMBLE_CALL only
 .const SYS_ARG_GET_W1           = SYS_TAB + 3*7
-.const SYS_ARG_GET_RV           = SYS_TAB + 3*8
+                                                  // slot 8 is retired (ERR_NAME)
 .const SYS_ARG0_W0_DEREF        = SYS_TAB + 3*9
 .const SYS_ARG0_W0_PUSH         = SYS_TAB + 3*10
 .const SYS_DEREF_W0_TO_W2       = SYS_TAB + 3*11  // handle.asm
@@ -136,12 +139,16 @@
                                                   // slot 42 is retired (ERR_NAME): an element is
                                                   //   read through SYS_DEREF_W0_TO_W2 (W2 = the
                                                   //   slots, A:X = the length)
-.const SYS_LIST_DEL             = SYS_TAB + 3*43  // RS [list], FS [index word]
+.const SYS_LIST_DEL             = SYS_TAB + 3*43  // RS [list], RV = the index (a plain
+                                                  //   word; it was a word on FS, pushed
+                                                  //   through slot 47, while FS
+                                                  //   arguments existed)
                                                   // slot 44 is retired (ERR_NAME): the length is
                                                   //   SYS_DEREF_W0_TO_W2's A:X
 .const SYS_ALLOC                = SYS_TAB + 3*45  // GATE: ALLOC_SIZE/ALLOC_TYPE → RV
 .const SYS_ALLOC_INLINE_INT     = SYS_TAB + 3*46  // GATE: W2:W3 (32-bit) → RV
-.const SYS_FS_PUSH_AX           = SYS_TAB + 3*47  // push word A (lo) X (hi) on FS
+                                                  // slot 47 is retired (ERR_NAME): it pushed an
+                                                  //   FS argument
 .const SYS_KBD_GETCHAR          = SYS_TAB + 3*48  // GATE: → A = key; yields until the task's
                                                   //  console is shown (the other runs and may GC)
 .const SYS_TASK_CUR             = SYS_TAB + 3*49  // → A = the running task's index, 0 or 1 (leaf)

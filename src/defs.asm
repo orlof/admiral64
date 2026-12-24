@@ -451,7 +451,8 @@
 //            idea: a console switch swaps it with $0400 (console.asm).
 //   TA_BLK1  task 1's stacks        TA_BLK0  task 0's stacks
 //
-// A stack block is FS (grows down to the block base = fs_floor) then RS.
+// A stack block is FS (grows down towards the block base; fs_floor is
+// FS_MARGIN above it) then RS.
 .const IMG_HWBUF   = $000   // 256: HW-stack image (index = stack address lo)
 // The context image is ONE contiguous area, swapped segment by segment in
 // the order of `_ts_ctx_tab` (task.asm); the offsets below are where each
@@ -464,12 +465,16 @@
 // Stack sizes, from measured use (2026-12-23, ADMIRAL_FS_PROFILE): the
 // in-language assembler (examples/asm.admiral) peaks at 740 B of FS and 96 B
 // of RS; a recursion takes 70-170 B of FS and 10-18 B of RS per level, so FS
-// is what bounds it. Both stacks are guarded (ERR_STACK): FS by the preamble
-// (fs_floor), RS where it can grow without bound (rs_check: a sequence being
-// collected, a call), RS_MARGIN bytes before its end.
+// is what bounds it. Both stacks are guarded (ERR_STACK), each a margin
+// before its end — the room of the pushes that are not checked one by one:
+// FS wherever it gives out a block (fs_carve: a frame, a lexer snapshot, the
+// HW-stack spill), FS_MARGIN above the block's base; RS where it can grow
+// without bound (rs_check: a sequence being collected, a call), RS_MARGIN
+// before its end. See the guards in preamble.asm.
 .const TB_FS_SIZE  = $800   // 2 KB
 .const TB_RS_SIZE  = $200   // 256 handles
 .const RS_MARGIN   = $40
+.const FS_MARGIN   = $40
 .const TASK_BLOCK_SIZE = TB_FS_SIZE + TB_RS_SIZE                    // $A00
 .const TA_IMG      = 0
 .const TA_CON      = TA_IMG + IMG_SIZE

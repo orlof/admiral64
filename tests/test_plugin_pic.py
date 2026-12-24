@@ -286,8 +286,8 @@ table: .byte 1, 2, 3
 
 # --- retired slots ------------------------------------------------------------
 
-RETIRED = {4: "SYS_POSTAMBLE_ARG0_RV", 37: "SYS_DICT_GET",
-           42: "SYS_LIST_GET", 44: "SYS_LIST_LEN"}
+RETIRED = {4: "SYS_POSTAMBLE_ARG0_RV", 8: "SYS_ARG_GET_RV", 37: "SYS_DICT_GET",
+           42: "SYS_LIST_GET", 44: "SYS_LIST_LEN", 47: "SYS_FS_PUSH_AX"}
 
 
 def test_retired_slots_keep_their_place_and_panic(h):

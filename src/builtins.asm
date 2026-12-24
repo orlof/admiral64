@@ -11,8 +11,8 @@
 //       out: a V4' frame whose RS args are the arguments (postamble takes
 //            them off), W3 = the argument base, B7 = arg count.
 //       Panics ERR_ARITY if count not in [MIN, MAX].
-//   - Args are read via `arg_get(i, dst)` (mandatory) or
-//     `arg_get_or(i, fallback_const, dst)` (optional with default).
+//   - Args are read via `arg_get(i, dst)`; a body with optional arguments
+//     compares B7 itself.
 //     W3 points into RS (see ARGV_Y0, defs.asm): it stays valid through any
 //     allocation, and the arguments are rooted for the whole call. A body
 //     that needs W3 for something else reads its arguments first.
@@ -21,7 +21,7 @@
 //     W0..W3 / B0..B7 are scratch. It takes its arguments off RS, leaves RV
 //     and returns with rts — LEN, ORD, CHR, TYPE, ID, BOOL, ABS, CMP, INT,
 //     FLOAT, STR, REPR, PEEK, POKE, KEY, GETC, GLOBALS, LOCALS, MEM,
-//     list.APPEND, list.POP. A frame costs ~760 cycles: more than these do.
+//     list.APPEND, list.POP. A frame costs ~680 cycles: more than these do.
 //   - A builtin that builds a string writes it with out_char (print.asm),
 //     as the producer of `str_build` (str.asm): HEX, UPPER, LOWER, REPLACE,
 //     JOIN. STR / REPR are val_str / val_repr.
@@ -1594,10 +1594,13 @@ _bli_set:
     sta B5
 _bli_go:
     arg_get(2, W1)                    // item
-    fs_push(B4)
-    rs_push(W0)                       // RS: [args.., me]
-    rs_push(W1)                       // RS: [args.., me, item]
-    jsr array_insert                  // consumes 2 RS + 1 FS; mutates me
+    jsr rs_push_w0                    // RS: [args.., me]
+    jsr rs_push_w1                    // RS: [args.., me, item]
+    lda B4
+    sta RV
+    lda B5
+    sta RV+1                          // RV = the index
+    jsr array_insert                  // consumes the two; mutates me
 
     jmp postamble_return_none
 

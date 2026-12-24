@@ -729,7 +729,7 @@ disk_load:
 //   W0 = the handle of the record.
 // -----------------------------------------------------------------------------
 disk_deserialize:
-    preamble_args(0, 0)
+    preamble_args(0)
     jsr _dk_seed                      // RS: [handles]
     jsr _dld_ref                      // the object: B0:B1 = its index (0..3)
     lda B0
