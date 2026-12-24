@@ -92,8 +92,9 @@ def test_a_literal_allocates_its_container_once(built):
     assert allocs("X=[]") == base + 1
     assert allocs("X=[:]") == base + 1
     assert allocs("X=[A,B]") == base + 1             # the list
-    assert allocs("X=[A:B]") == base + 2             # the dict and its pair
-    assert allocs("X=[A:B,B:A]") == base + 3
+    assert allocs("X=[A:B]") == base + 1             # the dict: an entry is
+                                                     # two of its slots
+    assert allocs("X=[A:B,B:A]") == base + 1
 
 
 # --- rendering ------------------------------------------------------------------

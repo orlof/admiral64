@@ -506,12 +506,12 @@ def test_empty_dict(h):
 
 def test_one_entry_dict(h):
     from conftest import TYPE_DICT
-    assert _eval_container_type_and_len(h, "[1: 10]") == (TYPE_DICT, 1)
+    assert _eval_container_type_and_len(h, "[1: 10]") == (TYPE_DICT, 2)   # slots: key, value
 
 
 def test_three_entry_dict(h):
     from conftest import TYPE_DICT
-    assert _eval_container_type_and_len(h, "[1: 10, 2: 20, 3: 30]") == (TYPE_DICT, 3)
+    assert _eval_container_type_and_len(h, "[1: 10, 2: 20, 3: 30]") == (TYPE_DICT, 6)
 
 
 def test_dict_indexing_int_key(h):
@@ -520,7 +520,7 @@ def test_dict_indexing_int_key(h):
 
 def test_dict_with_trailing_comma(h):
     from conftest import TYPE_DICT
-    assert _eval_container_type_and_len(h, "[1: 10,]") == (TYPE_DICT, 1)
+    assert _eval_container_type_and_len(h, "[1: 10,]") == (TYPE_DICT, 2)
 
 
 def test_dict_lt_dict_value(h):

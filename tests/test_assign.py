@@ -24,7 +24,7 @@ from conftest import (
     TYPE_SUB,
     TYPE_TUPLE,
 )
-from test_dict import call_dict_get, dict_keys_in_order, read_dict_pair
+from test_dict import call_dict_get, dict_keys_in_order, read_dict_entry
 from test_int_add import H_PTR, H_TYPE, O_HEADER, O_LEN, place_int
 from test_str import place_str
 from test_tuple import place_tuple, read_tuple_slot

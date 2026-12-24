@@ -503,11 +503,14 @@ def test_save_nested_list(hd):
 
 def test_save_tuple_and_dict(hd):
     root, records = _save_and_parse(hd, 'SAVE("FILE", (10, ["K": 20]))')
+    # A dict's record holds its slots — key, value, key, value … — like any
+    # other container's: no record of a pair in between.
     assert [r["TYPE"] for r in records] == [
-        SS_TYPE_TUPLE, SS_TYPE_DICT, SS_TYPE_INT, SS_TYPE_TUPLE, SS_TYPE_INT, SS_TYPE_STR]
+        SS_TYPE_TUPLE, SS_TYPE_DICT, SS_TYPE_INT, SS_TYPE_INT, SS_TYPE_STR]
     assert records[0]["refs"] == [6, 5]                 # 10 is 6, the dict 5
-    assert records[3]["refs"] == [9, 8]                 # the dict's pair: key, value
-    assert records[5]["data"] == b"K"
+    assert records[1]["refs"] == [8, 7]                 # the entry: key 8, value 7
+    assert _int_payload(records[3]["data"]) == 20
+    assert records[4]["data"] == b"K"
 
 
 def test_save_string_past_a_page(hd):

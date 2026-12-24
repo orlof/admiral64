@@ -1,7 +1,8 @@
 """Tests for dict.asm — TYPE_DICT primitives.
 
-A dict is a sorted array of (key, value) 2-tuples. Lookup is binary search
-by key via val_cmp. Reuses TYPE_LIST's underlying array.asm primitives.
+A dict is a sorted array of entries, two slots each — key, value — in one
+block: O_LEN counts the slots. Lookup is binary search by key (val_cmp's
+order). Reuses TYPE_LIST's underlying array.asm primitives.
 
 Supported key types: int, bool, str, tuple — anything val_cmp orders.
 """
@@ -23,27 +24,21 @@ from test_str import place_str
 from test_tuple import place_tuple
 
 
-DICT_KEY = 0
-DICT_VAL = 1
-
-
 # --- helpers ----------------------------------------------------------------
 
 
-def read_dict_pair(h, dict_handle: int, index: int) -> tuple[int, int]:
-    """Return (key_handle, value_handle) at the given pair index."""
+def read_dict_entry(h, dict_handle: int, index: int) -> tuple[int, int]:
+    """(key handle, value handle) of entry `index`: two slots of the dict's block."""
     obj = h.read_word(dict_handle + H_PTR)
-    pair = h.read_word(obj + O_HEADER + 2 * index)
-    pair_obj = h.read_word(pair + H_PTR)
-    key = h.read_word(pair_obj + O_HEADER + 2 * DICT_KEY)
-    val = h.read_word(pair_obj + O_HEADER + 2 * DICT_VAL)
+    key = h.read_word(obj + O_HEADER + 4 * index)
+    val = h.read_word(obj + O_HEADER + 4 * index + 2)
     return key, val
 
 
 def dict_keys_in_order(h, dict_handle: int) -> list[int]:
     obj = h.read_word(dict_handle + H_PTR)
-    n = h.read_word(obj + O_LEN)
-    return [read_dict_pair(h, dict_handle, i)[0] for i in range(n)]
+    n = h.read_word(obj + O_LEN) // 2
+    return [read_dict_entry(h, dict_handle, i)[0] for i in range(n)]
 
 
 def call_dict_set(h, d: int, key: int, value: int) -> None:
@@ -57,7 +52,7 @@ def call_dict_set(h, d: int, key: int, value: int) -> None:
 
 def call_dict_get(h, d: int, key: int):
     """The value of `key` in the dict's own entries, or None when the key is
-    absent: dict_search (a flag, Z / A) and dict_pair_val. The kernel has no
+    absent: dict_search (a flag, Z / A) and dict_val. The kernel has no
     "missing" value — a miss is never an object."""
     rsp_initial = h.rsp
     h.write_word(W0, d)
@@ -66,16 +61,19 @@ def call_dict_get(h, d: int, key: int):
     assert h.rsp == rsp_initial
     if h.mpu.a == 0:
         return None
-    h.call("dict_pair_val")
+    h.call("dict_val")
     return h.read_word(RV)
 
 
 def call_dict_len(h, d: int) -> int:
+    """The number of entries: O_LEN counts slots, two an entry."""
     rsp_initial = h.rsp
     h.write_word(W0, d)
-    h.call("deref_W0_to_W2")           # A:X = O_LEN, the entry count
+    h.call("deref_W0_to_W2")           # A:X = O_LEN
     assert h.rsp == rsp_initial
-    return h.mpu.a | (h.mpu.x << 8)
+    slots = h.mpu.a | (h.mpu.x << 8)
+    assert slots % 2 == 0
+    return slots // 2
 
 
 # --- dict_alloc -------------------------------------------------------------
