@@ -9,7 +9,8 @@
 // $31-$47 — FSP/RSP/FP, RV/RV2, W0-W3/B0-B7, LEX_*, SCREEN_ROW/COL,
 // CURRENT_SCOPE/ROOT_SCOPE, METHOD_RECEIVER), the lexer's and the line
 // editor's cells, and the 6510 hardware stack (page $01). SHARED (never
-// swapped): the heap allocator + GC ($20-$30, $48), CON_VIS/CON_ON.
+// swapped): the heap allocator + GC ($20-$30, $48), CON_VIS/CON_ON, the
+// view and the bitmap (GFX_VIS, VIC_ON, GFX_*: sys.inc).
 //
 // Scheduling: a task gives way where it waits (a key, SLEEP), and the jiffy
 // IRQ preempts — it sets TASK_SWITCH_PENDING and parser_stmt switches at the
@@ -94,7 +95,12 @@ ts_sp_tmp:   .byte 0
 .label t_kwait     = T_CLEAR + 8
 .label ts_hwsp     = T_CLEAR + 10    // byte: S of the resting task
 .label ts_two      = T_CLEAR + 11    // byte: 0 until task 1 exists (task_boot1)
-.const T_TABLES_END = T_CLEAR + 12   // $0394; free up to the lexer's cells
+// The view (sys.inc; console.asm): GFX_VIS and VIC_ON are cleared with the
+// tables — a boot starts on the text view, which screen_init applies. The
+// cells after them (GFX_CONFIG, the bitmap view's description) are not: they
+// are set by cold / BITMAP and by _heap_apply, before task_init runs.
+.const T_TABLES_END = T_CLEAR + 14   // $0396; then GFX_CONFIG.., free from $039A
+.errorif GFX_VIS != T_CLEAR + 12 || VIC_ON != T_CLEAR + 13 || GFX_CONFIG != T_TABLES_END, "sys.inc's view cells follow the task tables: task_init clears GFX_VIS and VIC_ON, not GFX_CONFIG"
 .errorif indent_stack < T_TABLES_END || indent_stack + LEX_AUX_N > $03FC, "the lexer's indent state (lexer.asm) must follow the task tables inside the datasette buffer"
 
 // Line-editor image: repl_line_buf (64 B, at $033C) followed by the 7-byte

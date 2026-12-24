@@ -1,6 +1,6 @@
 # HIRES - mono 320x200 hi-res bitmap (needs BITMAP(TRUE) first).
 #   H = LOAD("HIRES")
-#   H.SHOW()                 switch VIC to hi-res
+#   H.SHOW()                 the bitmap is hi-res; show it (F8 hides / shows)
 #   H.COLOR(FG=1, BG=6)      fg / bg per 8x8 cell
 #   H.PLOT(X=160, Y=100)     set a pixel (x 0..319, y 0..199)
 #   H.DRAW(X0=0, Y0=0, X1=319, Y1=199)   Bresenham line

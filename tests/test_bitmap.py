@@ -9,12 +9,13 @@ re-entering `boot`; boot's `_heap_apply` turns that into HEAP_TOP, which
     (it never RTSes, so we run until PC reaches `boot` and inspect the flag).
 
 The VIC bitmap / banking itself is not testable in py65 (CPU+RAM only, no VIC,
-$01 writes are no-ops) — that's verified under VICE.
+$01 writes are no-ops) — that's verified under VICE. The registers the kernel
+writes are plain RAM here and are checked as such.
 """
 
 from __future__ import annotations
 
-from conftest import NEXT_HANDLE_ZP
+from conftest import NEXT_HANDLE_ZP, irq
 
 TEXT_CEIL = 0xFFF8
 GFX_CEIL = 0xDC00
@@ -93,53 +94,86 @@ def test_bitmap_zero_int_selects_text(h):
 
 
 # -----------------------------------------------------------------------------
-# _vic_toggle — the F8-handler swap routine. The IRQ buffer-scan that invokes
-# it can't run in py65 (no real IRQs), but the swap itself is just memory
-# writes and is fully exercisable: prime the VIC regs and the SAVED_* cells,
-# JSR _vic_toggle, assert.
+# What a graphics boot leaves behind, and F8. The view itself — the VIC
+# registers, colour RAM — is view_apply's: tests/test_console.py.
 # -----------------------------------------------------------------------------
 
-def _set_vic(h, d018: int, d011: int, d016: int, dd00: int) -> None:
-    h.mpu.memory[0xD018] = d018
-    h.mpu.memory[0xD011] = d011
-    h.mpu.memory[0xD016] = d016
-    h.mpu.memory[0xDD00] = dd00
+BITMAP = 0xE000
+MATRIX = 0xDC00
+YTBL = 0xFF40
 
 
-def test_vic_toggle_text_to_gfx_uses_saved(h):
-    # Start in text mode ($D011 BMM clear). The SAVED_* cells were assembled
-    # with the hi-res defaults ($78/$3B/$C8/$00), so a toggle from here lands
-    # in mono hi-res; other $DD00 bits stay put.
-    _set_vic(h, 0x15, 0x1B, 0xC8, 0x97)
-    h.call("_vic_toggle")
-    assert h.mpu.memory[0xD018] == 0x78
-    assert h.mpu.memory[0xD011] == 0x3B
-    assert h.mpu.memory[0xD016] == 0xC8
-    assert (h.mpu.memory[0xDD00] & 0x03) == 0x00
-    assert (h.mpu.memory[0xDD00] & 0xFC) == 0x94
+def _gfx(h, name: str) -> int:
+    return h.mpu.memory[h.sym[name]]
 
 
-def test_vic_toggle_gfx_to_text_saves_live_state(h):
-    # Pretend HIRES.SHOW just ran. A toggle captures those values into SAVED_*
-    # and writes text values to VIC.
-    _set_vic(h, 0x78, 0x3B, 0xC8, 0x94)
-    h.call("_vic_toggle")
-    assert h.mpu.memory[0xD018] == 0x15
-    assert h.mpu.memory[0xD011] == 0x1B
-    assert h.mpu.memory[0xD016] == 0xC8
-    assert (h.mpu.memory[0xDD00] & 0x03) == 0x03
-    assert h.mpu.memory[h.sym["SAVED_D018"]] == 0x78
-    assert h.mpu.memory[h.sym["SAVED_D011"]] == 0x3B
-    assert h.mpu.memory[h.sym["SAVED_D016"]] == 0xC8
-    assert h.mpu.memory[h.sym["SAVED_DD00_BANK"]] == 0x00
+def _f8(h) -> None:
+    """F8 as the IRQ finds it: one PETSCII byte in the KERNAL key buffer."""
+    h.mpu.memory[0x0277] = 0x8C
+    h.mpu.memory[0xC6] = 1
+    irq(h)
 
 
-def test_vic_toggle_round_trip_preserves_mc(h):
-    # MC mode: $D016 = $D8 (MCM set). Round-trip must restore MC, not hi-res.
-    _set_vic(h, 0x78, 0x3B, 0xD8, 0x94)
-    h.call("_vic_toggle")                          # gfx -> text
-    assert h.mpu.memory[0xD016] == 0xC8
-    assert h.mpu.memory[h.sym["SAVED_D016"]] == 0xD8
-    h.call("_vic_toggle")                          # text -> gfx
-    assert h.mpu.memory[0xD016] == 0xD8
-    assert (h.mpu.memory[0xDD00] & 0x03) == 0x00
+def test_graphics_boot_clears_the_bitmap_and_describes_the_view(h):
+    m = h.mpu.memory
+    for a in range(MATRIX, 0x10000):
+        m[a] = 0xAA                                # what the heap left there
+    m[h.sym["GFX_CONFIG"]] = 1
+    h.call("_heap_apply", max_steps=200_000)
+    assert bytes(m[BITMAP:BITMAP + 8000]) == bytes(8000)
+    assert bytes(m[MATRIX:MATRIX + 1000]) == bytes([0x16]) * 1000
+    assert h.read_word(YTBL) == BITMAP and h.read_word(YTBL + 48) == BITMAP + 24 * 320
+    assert bytes(m[YTBL + 50:0x10000]) == bytes([0xAA]) * (0x10000 - YTBL - 50)   # scratch, vectors
+    assert _gfx(h, "GFX_MODE") == 0xC8             # mono hi-res
+    assert _gfx(h, "GFX_BG") == 0x06
+    assert _gfx(h, "GFX_INK3") == 0x0D             # COLOR_FG
+
+
+def test_text_boot_leaves_the_bitmap_memory_to_the_heap(h):
+    m = h.mpu.memory
+    before = bytes(m[MATRIX:0x10000])
+    h.call("_heap_apply")
+    assert bytes(m[MATRIX:0x10000]) == before
+
+
+def test_task_init_starts_on_the_text_view_and_keeps_the_config(h):
+    m = h.mpu.memory
+    m[h.sym["GFX_CONFIG"]] = 1
+    m[h.sym["GFX_VIS"]] = 1
+    m[h.sym["VIC_ON"]] = 1
+    h.call("task_init")
+    assert (_gfx(h, "GFX_VIS"), _gfx(h, "VIC_ON"), _gfx(h, "GFX_CONFIG")) == (0, 0, 1)
+
+
+def test_screen_init_applies_the_text_view(h):
+    """A warm boot out of the bitmap view: BITMAP() while the bitmap shows."""
+    m = h.mpu.memory
+    m[0xD018], m[0xD011], m[0xD016], m[0xDD00], m[0xD021] = 0x78, 0x3B, 0xD8, 0x94, 0x06
+    h.call("screen_init", max_steps=200_000)
+    assert (m[0xD018], m[0xD011], m[0xD016], m[0xDD00], m[0xD021]) == (0x15, 0x1B, 0xC8, 0x97, 0x05)
+    assert _gfx(h, "VIC_ON") == 0
+
+
+def test_f8_toggles_the_bitmap_view_in_the_graphics_config(h):
+    m = h.mpu.memory
+    m[h.sym["GFX_CONFIG"]] = 1
+    m[0xD011] = 0x1B
+    _f8(h)
+    assert _gfx(h, "GFX_VIS") == 1 and m[0xC6] == 0     # consumed
+    assert m[0xD011] == 0x1B and _gfx(h, "VIC_ON") == 0  # the IRQ writes no register
+    _f8(h)
+    assert _gfx(h, "GFX_VIS") == 0
+
+
+def test_f8_is_eaten_in_the_text_config(h):
+    _f8(h)
+    assert _gfx(h, "GFX_VIS") == 0 and h.mpu.memory[0xC6] == 0
+
+
+def test_other_keys_stay_in_the_buffer(h):
+    m = h.mpu.memory
+    m[h.sym["GFX_CONFIG"]] = 1
+    m[0x0277] = 0x41
+    m[0xC6] = 1
+    irq(h)
+    assert _gfx(h, "GFX_VIS") == 0 and m[0xC6] == 1

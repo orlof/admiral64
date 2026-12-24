@@ -427,12 +427,14 @@ hcp_done:
     jmp postamble
 
 // -----------------------------------------------------------------------------
-// heap_realloc — grow a boxed object's payload to ALLOC_SIZE bytes, keeping
-// the handle address, O_LEN and the existing payload bytes.
+// heap_realloc — resize a boxed object's payload to ALLOC_SIZE bytes, keeping
+// the handle address, O_LEN and the payload bytes that still fit.
 //
 //   in:  RS top    = handle (rooted here; consumed by postamble)
-//        ALLOC_SIZE = new payload byte count. A request no larger than the
-//                     current payload is a successful no-op (no shrinking).
+//        ALLOC_SIZE = new payload byte count. A smaller one cuts the block
+//                     where it is (H_SIZE only: the tail is free at the next
+//                     gc_compact; O_LEN is the caller's to set) and cannot
+//                     fail — EDIT returns its buffer as the text that way.
 //   out: A = 1: H_PTR / H_SIZE updated, payload[0..old) and O_LEN preserved.
 //        A = 0: the heap cannot supply the bytes — nothing changed, no panic.
 //               Callers that treat OOM as fatal (lists) jump to panic_oom
@@ -476,7 +478,7 @@ hr_try:
     jmp hr_fail                   // wider than the address space: GC can't help
 !:
 
-    // B2:B3 = delta = new total - old total; <= 0 → nothing to do
+    // B2:B3 = delta = new total - old total
     sec
     lda B0
     sbc W3
@@ -484,7 +486,7 @@ hr_try:
     lda B1
     sbc W3+1
     sta B3
-    bcc hr_ok                     // new < old
+    bcc hr_set_size               // new < old: cut (W0 = the handle)
     ora B2
     beq hr_ok                     // new == old
 

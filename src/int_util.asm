@@ -12,13 +12,15 @@
 //   - Result built in B0..B3, materialized to a fresh inline int via
 //     `alloc_int_b0` (alloc.asm → RV). W0..W3 are free scratch after the loads.
 //
-// The binary operations (int_add, int_sub, int_mul, int_div, int_mod, the
-// bitwise ones and the shifts) build NO frame: they take their two operands
-// off RS and work in the register file of the caller, all of which —
+// The binary operations (int_add, int_sub, int_mul, int_div, int_mod, int_pow,
+// the bitwise ones and the shifts) build NO frame: they take their two
+// operands off RS and work in the register file of the caller, all of which —
 // W0..W3 and B0..B7 — they may clobber. That is what the parser's LEDs want
 // (expression context; expr_a restores its rbp in B7 after every
-// handler). A caller that keeps registers across the call uses the framed
-// twins at the end of this file: int_add_f, int_sub_f, int_mul_f, int_mod_f.
+// handler). A caller with something to keep parks it on RS (RND does).
+// The arithmetic itself is on raw values — mul32 (int_mul.asm), divmod32
+// (int_divmod.asm) — so a routine that multiplies or divides more than once
+// makes one object, at its end.
 // -----------------------------------------------------------------------------
 
 #importonce
@@ -159,7 +161,8 @@ int_index_w1_b5b6:
     rts
 
 // int_abs_b0 — B0..B3 = |B0..B3|, B5 = $FF if the value was negative else 0.
-//   clobbers: A, X, Y. (INT_MIN stays INT_MIN, as two's complement does.)
+//   clobbers: A, X, Y. (INT_MIN stays $80000000 — its magnitude, read as
+//   unsigned: what the conversion to a float wants.)
 int_abs_b0:
     lda #0
     sta B5
@@ -183,25 +186,3 @@ neg32_x:
     bne !-
 _iab_done:
     rts
-
-// -----------------------------------------------------------------------------
-// int_add_f / int_sub_f / int_mul_f / int_mod_f — the binary operation in a
-// V4' frame of its own: W0..W3 / B0..B7 of the caller survive (RND and
-// int_pow keep state there). Same RS contract: a, b consumed; RV = result.
-// -----------------------------------------------------------------------------
-int_add_f:
-    preamble_args(2, 0)
-    jsr int_add
-    jmp postamble
-int_sub_f:
-    preamble_args(2, 0)
-    jsr int_sub
-    jmp postamble
-int_mul_f:
-    preamble_args(2, 0)
-    jsr int_mul
-    jmp postamble
-int_mod_f:
-    preamble_args(2, 0)
-    jsr int_mod
-    jmp postamble

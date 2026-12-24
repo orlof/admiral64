@@ -151,67 +151,194 @@ def test_edit_yank_with_no_clip_is_noop(he):
 
 
 
-# --- GC compaction between the result alloc and the save copy ----------------
+# --- the buffer is the result; the collector may move it ----------------------
 
-def test_edit_save_survives_buffer_move(he):
-    """F1 allocates the result string; if that alloc has to run a GC, the
-    compaction can move the editor buffer (there is dead data below it),
-    and the save copy must read from the NEW location. Simulate the OOM-
-    path GC exactly at the result alloc: at str_alloc entry run gc_collect,
-    check the buffer moved, poison the vacated bytes, and let EDIT go on."""
-    from test_str import place_str, read_str
-    from conftest import RV
-    _stub_getin_queue(he, bytes([F1_SAVE]))
-    text = "0123456789" * 40                       # 400 chars, 10-periodic
-    src = LOADE + 'J = "x" * 600\nJ = 0\nS = "' + text + '"\nE(S)'
-    handle = place_str(he, he.scratch, list(src.encode("ascii")))
-    he.rs_push(handle)
+H_PTR, H_SIZE, H_TYPE = 0, 2, 6
+TYPE_STR = 0x21
+SB_ZP = 0x08
+NEXT_DATA_ZP = 0x22
+LEFT = 0x9D
+
+
+def _run(he, src, hook=None, max_steps=80_000_000):
+    """parser_eval(src) step by step; hook(pc) sees every instruction.
+    Returns the result's handle."""
+    from conftest import ERROR_CODE_ZP
+    he.rs_push(place_str(he, he.scratch, list(src.encode("ascii"))))
     sentinel = 0xFFFE
-    he.mpu.memory[0x0100 + he.mpu.sp] = (sentinel >> 8) & 0xFF
-    he.mpu.sp = (he.mpu.sp - 1) & 0xFF
-    he.mpu.memory[0x0100 + he.mpu.sp] = sentinel & 0xFF
-    he.mpu.sp = (he.mpu.sp - 1) & 0xFF
+    for v in (sentinel >> 8, sentinel & 0xFF):
+        he.mpu.memory[0x100 + he.mpu.sp] = v
+        he.mpu.sp = (he.mpu.sp - 1) & 0xFF
     he.mpu.pc = he.sym["parser_eval"]
-    in_plugin = False
-    allocs = 0
-    moved = False
-    for _ in range(40_000_000):
+    panic = he.sym["error_handler"]
+    for _ in range(max_steps):
         if he.kernal_mock.step_hook():
             continue
         pc = he.mpu.pc
         if pc == sentinel + 1:
-            break
-        if pc == he.sym["_llcc_jsr"]:
-            in_plugin = True
-        if in_plugin and pc == he.sym["str_alloc"]:
-            allocs += 1
-            if allocs == 2:                     # the F1 result alloc
-                # find the 1024-byte editor buffer on the reserved list
-                hd = he.read_word(0x2B)         # RESERVED_HEAD
-                buf = None
-                while hd:
-                    if he.mpu.memory[hd + 6] == 0x21 and he.read_word(hd + 2) == 1026:
-                        buf = hd
-                    hd = he.read_word(hd + 4)   # H_NEXT
-                assert buf is not None
-                old = he.read_word(buf)         # H_PTR
-                m = he.mpu
-                # keep the register file ($02-$1F, $31-$47) as the interrupted
-                # code left it; the allocator state ($20-$30) must keep the
-                # GC's results.
-                saved = (m.a, m.x, m.y, m.p, m.sp, m.pc,
-                         bytes(m.memory[0x02:0x20]), bytes(m.memory[0x31:0x48]))
-                he.call("gc_collect", max_steps=2_000_000)
-                m.a, m.x, m.y, m.p, m.sp, m.pc = saved[:6]
-                m.memory[0x02:0x20] = list(saved[6])
-                m.memory[0x31:0x48] = list(saved[7])
-                new = he.read_word(buf)
-                moved = new < old
-                # poison the vacated tail of the old block (beyond the new one)
-                for a in range(max(old, new + 1026), old + 1026):
-                    m.memory[a] = 0xEE
+            return he.read_word(RV)
+        assert pc != panic, f"panic ${he.mpu.memory[ERROR_CODE_ZP]:02X}"
+        if hook is not None:
+            hook(pc)
         he.mpu.step()
-    else:
-        raise TimeoutError
-    assert moved                                # the setup did move the buffer
-    assert bytes(read_str(he, he.read_word(RV))) == text.encode("ascii")
+    raise TimeoutError
+
+
+def _str(he, handle) -> bytes:
+    obj = he.read_word(handle + H_PTR)
+    return bytes(he.mpu.memory[obj + 2:obj + 2 + he.read_word(obj)])
+
+
+def _collect(he) -> None:
+    """gc_collect in the middle of whatever is running, as the other task's
+    allocation would: the interrupted code keeps its registers and its
+    register file ($02-$1F, $31-$47); the allocator's cells keep the result."""
+    m = he.mpu
+    saved = (m.a, m.x, m.y, m.p, m.sp, m.pc,
+             bytes(m.memory[0x02:0x20]), bytes(m.memory[0x31:0x48]))
+    he.call("gc_collect", max_steps=5_000_000)
+    m.a, m.x, m.y, m.p, m.sp, m.pc = saved[:6]
+    m.memory[0x02:0x20] = list(saved[6])
+    m.memory[0x31:0x48] = list(saved[7])
+
+
+def test_edit_returns_its_buffer_cut_to_the_text(he, edit_plugin_image):
+    """F1 makes no copy: the result is the buffer's own handle, and the
+    block is as long as the text — not the kilobyte of gap it was edited in."""
+    lv_handle = edit_plugin_image[1]["lv_handle"]
+    seen = {}
+
+    def hook(pc):
+        if pc == KERNAL_GETIN and "buf" not in seen:
+            seen["buf"] = he.read_word(he.read_word(SB_ZP) + lv_handle)
+            seen["size"] = he.read_word(seen["buf"] + H_SIZE)
+
+    _stub_getin_queue(he, b"X" + bytes([F1_SAVE]))
+    rv = _run(he, LOADE + 'E("hello")', hook)
+    assert seen["size"] == 5 + 1024 + 2
+    assert rv == seen["buf"]
+    assert _str(he, rv) == b"helloX"
+    assert he.mpu.memory[rv + H_TYPE] == TYPE_STR
+    assert he.read_word(rv + H_SIZE) == 6 + 2
+
+
+def test_edit_cut_buffer_gives_the_gap_back_at_the_next_collection(he):
+    """The heap holds the text and nothing of the gap once it is compacted."""
+    _stub_getin_queue(he, b"X" + bytes([F1_SAVE]))
+    rv = _run(he, LOADE + 'S = E("hello")\nS')
+    he.rs_push(rv)
+    he.call("gc_collect", max_steps=5_000_000)
+    nd = he.read_word(NEXT_DATA_ZP)
+    he.call("gc_collect", max_steps=5_000_000)
+    assert _str(he, rv) == b"helloX"
+    assert he.read_word(rv + H_PTR) + 6 + 2 <= nd           # the block ends where the text does
+    assert he.read_word(NEXT_DATA_ZP) == nd
+
+
+def test_edit_save_needs_no_memory(he):
+    """F1 with not a byte of heap left: the old editor allocated a copy of
+    the text there and lost the session to ERR 01."""
+    polls = [0]
+    saved = {}
+
+    def hook(pc):
+        if pc == KERNAL_GETIN:
+            polls[0] += 1
+            if polls[0] == 3:                               # the poll that gets F1
+                saved["nh"] = he.read_word(NEXT_HANDLE_ZP)
+                he.write_word(NEXT_HANDLE_ZP, he.read_word(NEXT_DATA_ZP))
+        elif pc == he.sym["_llcc_jsr"] + 3 and "nh" in saved:
+            he.write_word(NEXT_HANDLE_ZP, saved.pop("nh"))  # the plugin is back
+
+    _stub_getin_queue(he, b"AB" + bytes([F1_SAVE]))
+    rv = _run(he, LOADE + 'E("hello")', hook)
+    assert polls[0] == 3
+    assert _str(he, rv) == b"helloAB"
+
+
+def test_edit_cancel_without_a_seed_returns_an_empty_block(he):
+    _stub_getin_queue(he, b"AB" + bytes([F3_CANCEL]))
+    rv = _run(he, LOADE + 'E()')
+    assert _str(he, rv) == b""
+    assert he.read_word(rv + H_SIZE) == 2
+
+
+def test_edit_load_survives_a_collection_that_moves_the_seed(he):
+    """The buffer's allocation has to collect, and the collection moves the
+    seed (there is garbage below it). The old editor went on reading the
+    seed where it had been: the text came out wrong from byte 2049 on."""
+    text = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ" * 75           # 2700 bytes
+    src = (LOADE + 'G = "G" * 4000\n'
+           'S = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ" * 75\n'
+           'F = "F" * (MEM() - 2600)\n'
+           'G = 0\n'
+           'E(S)')
+    state = {"in": False, "gcs": 0}
+
+    def hook(pc):
+        if pc == he.sym["_llcc_jsr"]:
+            state["in"] = True
+        elif pc == KERNAL_GETIN:
+            state["in"] = False
+        elif state["in"] and pc == he.sym["gc_collect"]:
+            state["gcs"] += 1
+
+    _stub_getin_queue(he, bytes([F1_SAVE]))
+    rv = _run(he, src, hook, max_steps=200_000_000)
+    assert state["gcs"] >= 1                                 # the setup did collect
+    assert _str(he, rv) == text.encode("ascii")
+
+
+def test_edit_follows_its_buffer_when_a_collection_moves_it(he, edit_plugin_image):
+    """The other task may collect while EDIT waits for a key: the buffer
+    moves (there is garbage below it) and every pointer EDIT holds in zero
+    page is stale when the key arrives. It rebases them from the handle."""
+    lv_handle = edit_plugin_image[1]["lv_handle"]
+    text = "0123456789" * 40
+    polls = [0]
+    moved = {}
+
+    def hook(pc):
+        if pc != KERNAL_GETIN:
+            return
+        polls[0] += 1
+        if polls[0] != 2:
+            return
+        buf = he.read_word(he.read_word(SB_ZP) + lv_handle)
+        old, size = he.read_word(buf + H_PTR), he.read_word(buf + H_SIZE)
+        _collect(he)
+        new = he.read_word(buf + H_PTR)
+        moved["by"] = old - new
+        for a in range(max(old, new + size), old + size):   # what it left behind
+            he.mpu.memory[a] = 0xEE
+
+    _stub_getin_queue(he, bytes([LEFT]) + b"Q" + bytes([F1_SAVE]))
+    src = LOADE + 'J = "x" * 600\nJ = 0\nS = "' + text + '"\nE(S)'
+    rv = _run(he, src, hook)
+    assert moved["by"] > 0                                   # the setup did move it
+    assert _str(he, rv) == (text[:-1] + "Q" + text[-1]).encode("ascii")
+
+
+def test_edit_kill_longer_than_the_clipboard_keeps_the_rest(he):
+    """F5 on a 100-byte line with an 80-byte clipboard: the old editor
+    deleted all 100 and kept 80."""
+    _stub_getin_queue(he, bytes([LEFT] * 100 + [F5_KILL, F1_SAVE]))
+    rv = _run(he, LOADE + 'E("A" * 100)')
+    assert _str(he, rv) == b"A" * 20
+
+
+def test_edit_opens_a_long_text_in_reasonable_time(he):
+    """100 lines / 3 KB: load, the first screen and F1. The old editor put
+    the seed in a byte at a time and walked the view down to the cursor
+    line by line: 8 million cycles (8 seconds)."""
+    src = LOADE + 'S = "ABCDEFGHIJKLMNOPQRSTUVWXYZ012\\r" * 100\n'
+    _stub_getin_queue(he, bytes([F1_SAVE]))
+    c0 = he.mpu.processorCycles
+    _run(he, src + "LEN(S)")
+    base = he.mpu.processorCycles - c0
+    he.mpu.memory[0x27] = 0
+    c0 = he.mpu.processorCycles
+    rv = _run(he, src + "E(S)")
+    cost = he.mpu.processorCycles - c0 - base
+    assert _str(he, rv) == b"ABCDEFGHIJKLMNOPQRSTUVWXYZ012\r" * 100
+    assert cost < 700_000, cost

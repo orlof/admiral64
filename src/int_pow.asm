@@ -1,15 +1,20 @@
 // -----------------------------------------------------------------------------
-// int_pow — integer exponentiation base ^ exp via square-and-multiply.
+// int_pow — integer exponentiation base ** exp, by squaring.
 //
-//   in:  RS bottom→top: base, exp. Both TYPE_INT.
-//   out: RV = base ^ exp (inline int; products wrap mod 2^32).
+//   in:  RS bottom→top: base, exp (INT / BOOL; ERR_TYPE otherwise).
+//   out: RV = base ** exp (inline int; the products wrap mod 2^32).
 //
-//   exp <  0 → INT_0   (truncating 1/x**|n|)
-//   exp == 0 → INT_1
-//   else: p=base, r=1; while exp: if exp&1: r*=p; p*=p; exp>>=1
+//   exp >= 0   r = 1, p = base; while exp: if exp & 1: r *= p; exp >>= 1;
+//              p *= p (not after the last bit)
+//   exp <  0   1 / base ** |exp| as an integer: 0 — except for the bases 1
+//              and -1, whose powers are their own reciprocals (the loop runs
+//              on the exponent as it is: only its parity matters to them),
+//              and for the base 0: ERR_DIV_ZERO.
 //
-// exp's 32-bit magnitude lives in B0..B3 throughout: the multiplies go
-// through int_mul_f, the framed twin, so the running exponent survives.
+// No frame, and one object: the loop works on raw values through mul32 —
+// r in W2:W3, p and the exponent in IPOW_P / IPOW_E, eight bytes of OUT_BUF
+// (print.asm's scratch; nothing renders, allocates or yields in here).
+// W0..W3 and B0..B7 of the caller are clobbered.
 // -----------------------------------------------------------------------------
 
 #importonce
@@ -17,67 +22,85 @@
 #import "stacks.asm"
 #import "preamble.asm"
 #import "int_util.asm"
+#import "int_mul.asm"
+
+.label IPOW_P = OUT_BUF          // the running power of the base
+.label IPOW_E = OUT_BUF + 4      // the exponent's bits still to do
 
 int_pow:
-    preamble_args(2, 0)
-    rs_peek_at(W0, 0)
-    jsr int_load_a               // B0..B3 = exp
-    lda B3
-    bmi _ipow_to_int0            // exp < 0 → 0
-    lda B0
-    ora B1
+    jsr int_enter2               // base → B0..B3, exp → B4..B7; both off RS
+    ldx #3
+!:
+    lda B0,x
+    sta IPOW_P,x                 // p = base
+    lda B4,x
+    sta IPOW_E,x
+    lda #0
+    sta W2,x                     // r = 0 ...
+    dex
+    bpl !-
+    inc W2                       // ... r = 1
+    lda B7
+    bpl _ipow_loop
+    // exp < 0: by |base| (p has the base itself) — 1 goes on, 0 is 1 / 0,
+    // anything greater gives 0.
+    jsr int_abs_b0
+    lda B1
     ora B2
     ora B3
-    bne _ipow_init
-    lda #<INT_1                  // exp == 0 → 1
-    ldx #>INT_1
-    jmp postamble_set_rv_ax
-_ipow_to_int0:
-    lda #<INT_0
-    ldx #>INT_0
-    jmp postamble_set_rv_ax
-
-_ipow_init:
-    // RS: [base, exp, r, p].  r = INT_1, p = base.
-    rs_push_const(INT_1)
-    rs_peek_at(W0, 2)
-    rs_push(W0)
+    bne _ipow_zero
+    ldx B0
+    bne !+
+    jmp panic_div_zero
+!:
+    dex
+    beq _ipow_loop
+_ipow_zero:
+    lda #0
+    jmp alloc_int_a              // RV = 0
 
 _ipow_loop:
-    lda B0
-    and #1
-    beq _ipow_skip
-    // r = r * p
-    jsr rs_over  // r
-    jsr rs_over  // p
-    jsr int_mul_f                // RV = r*p
-    ldy #2                       // overwrite r slot (depth 1 from RSP)
-    lda RV
-    sta (RSP),y
-    iny
-    lda RV+1
-    sta (RSP),y
-_ipow_skip:
-    // p = p * p
-    jsr rs_dup
-    rs_push(W0)
-    jsr int_mul_f                // RV = p*p
-    ldy #0                       // overwrite p slot (top)
-    lda RV
-    sta (RSP),y
-    iny
-    lda RV+1
-    sta (RSP),y
-    // exp >>= 1
-    lsr B3
-    ror B2
-    ror B1
-    ror B0
-    lda B0
-    ora B1
-    ora B2
-    ora B3
-    bne _ipow_loop
-!done:
-    rs_drop(1)                   // drop p
-    jmp postamble_pop_rv         // pop r → RV
+    lsr IPOW_E+3                 // exp >>= 1; C = the bit
+    ror IPOW_E+2
+    ror IPOW_E+1
+    ror IPOW_E
+    bcc _ipow_square
+    ldx #3                       // r = r * p
+!:
+    lda W2,x
+    sta B0,x
+    lda IPOW_P,x
+    sta B4,x
+    dex
+    bpl !-
+    jsr mul32                    // W0:W1 = the product (keeps X = $FF)
+    ldx #3
+!:
+    lda W0,x
+    sta W2,x
+    dex
+    bpl !-
+_ipow_square:
+    lda IPOW_E
+    ora IPOW_E+1
+    ora IPOW_E+2
+    ora IPOW_E+3
+    beq _ipow_done               // no bit left: p is not needed again
+    ldx #3                       // p = p * p
+!:
+    lda IPOW_P,x
+    sta B0,x
+    sta B4,x
+    dex
+    bpl !-
+    jsr mul32
+    ldx #3
+!:
+    lda W0,x
+    sta IPOW_P,x
+    dex
+    bpl !-
+    bmi _ipow_loop               // always
+_ipow_done:
+    ldx #W2
+    jmp alloc_int_x              // RV = r

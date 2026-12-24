@@ -28,24 +28,26 @@ def _scr(c: int) -> int:
 @pytest.fixture
 def he(hd, edit_plugin_record, edit_plugin_image):
     hd.kernal_mock.files[b"EDIT"] = edit_plugin_record
-    hd.edit_off = {k: v for k, v in edit_plugin_image[1].items() if v < 0x100}
+    hd.edit_sym = edit_plugin_image[1]
     return hd
 
 
 def _state(h):
-    sb = h.read_word(SB_ZP)
-    o = h.edit_off
-    w = lambda k: h.read_word(sb + o[k])
-    b = lambda k: h.mpu.memory[sb + o[k]]
+    """(text, view start, view shift, cursor) as offsets into the text. The
+    pointers are in zero page; the gap is the cursor."""
+    e = h.edit_sym
+    w = lambda k: h.read_word(e[k])
     bs, be, gs, ge = (w(k) for k in ("edit_buf_start", "edit_buf_end",
                                      "edit_gap_start", "edit_gap_end"))
+    assert bs <= gs <= ge <= be
     mem = h.mpu.memory
     text = bytes(mem[bs:gs]) + bytes(mem[ge:be])
-
-    def logical(p):
-        assert bs <= p <= be and not (gs < p < ge), f"pointer ${p:04X} in gap"
-        return p - bs if p <= gs else p - bs - (ge - gs)
-    return text, logical(w("edit_view_start")), b("edit_view_shift"), logical(w("edit_pos"))
+    view, line = w("edit_view_start"), w("edit_line")
+    assert bs <= view <= line <= gs, "view / line start not left of the cursor"
+    assert line == bs or mem[line - 1] == 0x0D, "edit_line not at a line start"
+    assert 0x0D not in mem[line:gs], "edit_line is not the cursor's line"
+    shift = h.read_word(h.read_word(SB_ZP) + e["lv_shift"])
+    return text, view - bs, shift, gs - bs
 
 
 def _model(text, view, shift):

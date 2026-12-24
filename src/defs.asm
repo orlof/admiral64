@@ -150,6 +150,14 @@
 // datasette buffer (see the memory map in repl.asm); cleared by task_init
 // and error_handler.
 .const FLOW          = $03DB
+
+// OUT_BUF — 32 bytes of unused KERNAL workspace ($02A8-$02C7), scratch with
+// no owner across a statement: the first OUT_SMALL bytes of the string a
+// builder is producing (print.asm, between out_begin and out_str), and
+// int_pow's running power and exponent (int_pow.asm). Neither user yields
+// or calls the other.
+.const OUT_BUF   = $02A8
+.const OUT_SMALL = 32
 .const FLOW_CONTINUE = $01
 .const FLOW_BREAK    = $02
 .const FLOW_RETURN   = $80
@@ -182,7 +190,10 @@
 // task is the only one that reads keys. The IRQ's CTRL+C= chord flips it
 // (con_next). CON_ON = the console whose cells are in $0400 right now.
 // CON_VIS != CON_ON means a switch is pending: con_service, at the next
-// task_switch, swaps $0400 with the hidden console's cells. Both zeroed by
+// task_switch, swaps $0400 with the hidden console's cells. In the graphics
+// configuration the VIC may show the bitmap instead of $0400 (GFX_VIS /
+// VIC_ON, sys.inc): CON_VIS is then the console under it — still the one
+// with the keyboard. Both zeroed by
 // task_init (py65 RAM default 0 = console 0, so tests never see a pending
 // switch). $4D-$50: task.asm's pointers (transient; outside the saved ZP
 // file, trampoline-safe since preemption only fires at parser_stmt
@@ -340,54 +351,51 @@
 .const TK_RPAREN        = $0B
 .const TK_LBRACK        = $0C
 .const TK_RBRACK        = $0D
-.const TK_LCURLY        = $0E
-.const TK_RCURLY        = $0F
-.const TK_COMMA         = $10
-.const TK_COLON         = $11
-.const TK_SEMICOLON     = $12
-.const TK_DOT           = $13
-.const TK_AT            = $14
+.const TK_COMMA         = $0E
+.const TK_COLON         = $0F
+.const TK_SEMICOLON     = $10
+.const TK_DOT           = $11
 
 // Arithmetic / bitwise operator tokens
-.const TK_PLUS          = $15
-.const TK_MINUS         = $16
-.const TK_STAR          = $17
-.const TK_SLASH         = $18
-.const TK_DSLASH        = $19   // //
-.const TK_PERCENT       = $1A
-.const TK_POWER         = $1B   // **
-.const TK_LSHIFT        = $1C   // <<
-.const TK_RSHIFT        = $1D   // >>
-.const TK_AMP           = $1E
-.const TK_PIPE          = $1F
-.const TK_CARET         = $20
-.const TK_TILDE         = $21
+.const TK_PLUS          = $12
+.const TK_MINUS         = $13
+.const TK_STAR          = $14
+.const TK_SLASH         = $15
+.const TK_DSLASH        = $16   // //
+.const TK_PERCENT       = $17
+.const TK_POWER         = $18   // **
+.const TK_LSHIFT        = $19   // <<
+.const TK_RSHIFT        = $1A   // >>
+.const TK_AMP           = $1B
+.const TK_PIPE          = $1C
+.const TK_CARET         = $1D
+.const TK_TILDE         = $1E
 
 // Comparison + assign
-.const TK_LT            = $22
-.const TK_LE            = $23
-.const TK_GT            = $24
-.const TK_GE            = $25
-.const TK_EQ            = $26   // ==
-.const TK_NEQ           = $27   // !=
-.const TK_ASSIGN        = $28   // =
+.const TK_LT            = $1F
+.const TK_LE            = $20
+.const TK_GT            = $21
+.const TK_GE            = $22
+.const TK_EQ            = $23   // ==
+.const TK_NEQ           = $24   // !=
+.const TK_ASSIGN        = $25   // =
 
 // Augmented-assign — kept contiguous so the parser can map any of these to
 // a per-op trampoline by `kind - TK_AUGASS_BASE` indexing.
-.const TK_AUGASS_BASE   = $29
-.const TK_PLUSEQ        = $29
-.const TK_MINUSEQ       = $2A
-.const TK_STAREQ        = $2B
-.const TK_SLASHEQ       = $2C
-.const TK_DSLASHEQ      = $2D
-.const TK_PERCENTEQ     = $2E
-.const TK_POWEREQ       = $2F
-.const TK_LSHIFTEQ      = $30
-.const TK_RSHIFTEQ      = $31
-.const TK_AMPEQ         = $32
-.const TK_PIPEEQ        = $33
-.const TK_CARETEQ       = $34
-.const TK_AUGASS_LAST   = $34
+.const TK_AUGASS_BASE   = $26
+.const TK_PLUSEQ        = $26
+.const TK_MINUSEQ       = $27
+.const TK_STAREQ        = $28
+.const TK_SLASHEQ       = $29
+.const TK_DSLASHEQ      = $2A
+.const TK_PERCENTEQ     = $2B
+.const TK_POWEREQ       = $2C
+.const TK_LSHIFTEQ      = $2D
+.const TK_RSHIFTEQ      = $2E
+.const TK_AMPEQ         = $2F
+.const TK_PIPEEQ        = $30
+.const TK_CARETEQ       = $31
+.const TK_AUGASS_LAST   = $31
 
 // Keywords. The order carries the parser's tables (parser.asm):
 //   TK_IN .. TK_NOT       the keyword operators: the LED tables end at TK_NOT
@@ -397,33 +405,33 @@
 //                         TO and STEP belong to FOR's header)
 //   TK_IF .. TK_IMPORT    the statements (std table): the compound ones
 //                         (IF WHILE FOR) first, then the simple ones
-.const TK_IN            = $35
-.const TK_AND           = $36
-.const TK_OR            = $37
-.const TK_IS            = $38
-.const TK_NOT           = $39
-.const TK_TRUE          = $3A
-.const TK_FALSE         = $3B
-.const TK_NONE_KW       = $3C   // distinct name from TYPE_NONE
-.const TK_ELIF          = $3D
-.const TK_ELSE          = $3E
-.const TK_TRY           = $3F
-.const TK_EXCEPT        = $40
-.const TK_FINALLY       = $41
-.const TK_RAISE         = $42
-.const TK_TO            = $43   // `FOR T = A TO B STEP S`: only stmt_for reads them
-.const TK_STEP          = $44
-.const TK_IF            = $45
-.const TK_WHILE         = $46
-.const TK_FOR           = $47
-.const TK_BREAK         = $48
-.const TK_CONTINUE      = $49
-.const TK_PASS          = $4A
-.const TK_RETURN        = $4B
-.const TK_DEL           = $4C
-.const TK_PRINT         = $4D   // print statement
-.const TK_CLS           = $4E   // cls statement — clears the screen
-.const TK_IMPORT        = $4F   // import statement — load a library into SYS once
+.const TK_IN            = $32
+.const TK_AND           = $33
+.const TK_OR            = $34
+.const TK_IS            = $35
+.const TK_NOT           = $36
+.const TK_TRUE          = $37
+.const TK_FALSE         = $38
+.const TK_NONE_KW       = $39   // distinct name from TYPE_NONE
+.const TK_ELIF          = $3A
+.const TK_ELSE          = $3B
+.const TK_TRY           = $3C
+.const TK_EXCEPT        = $3D
+.const TK_FINALLY       = $3E
+.const TK_RAISE         = $3F
+.const TK_TO            = $40   // `FOR T = A TO B STEP S`: only stmt_for reads them
+.const TK_STEP          = $41
+.const TK_IF            = $42
+.const TK_WHILE         = $43
+.const TK_FOR           = $44
+.const TK_BREAK         = $45
+.const TK_CONTINUE      = $46
+.const TK_PASS          = $47
+.const TK_RETURN        = $48
+.const TK_DEL           = $49
+.const TK_PRINT         = $4A   // print statement
+.const TK_CLS           = $4B   // cls statement — clears the screen
+.const TK_IMPORT        = $4C   // import statement — load a library into SYS once
 .const TK_TABLE_LAST = TK_IMPORT   // the last token kind: the size of a full table
 
 // Dict pair-tuple slots. Each dict element is a 2-tuple of [key, value].
@@ -488,8 +496,8 @@
 
 // Graphics-config handle ceiling. BITMAP(TRUE) reserves $DC00-$FFFF (~9KB) for
 // a VIC bank-3 hi-res bitmap + color matrix; the handle table then grows down
-// from $DC00 instead of $FFF8. The actual VIC setup + drawing are user-space
-// graphics libraries (plugins/gfx/*.asm, assembled into dicts by
+// from $DC00 instead of $FFF8. Showing the bitmap is the kernel's (the view:
+// sys.inc, console.asm); drawing is done by the user-space graphics libraries (plugins/gfx/*.asm, assembled into dicts by
 // examples/{text,hires,mc}.admiral). Layout (for those extensions /
 // EXTENSIONS.md — not used by core):
 //   GFX_MATRIX_BASE  $DC00  color matrix (1000 B, $DC00-$DFE7)
@@ -549,13 +557,10 @@
 // preload A = FAC1 exponent ($61) before JSR — they begin with a BNE/BEQ on
 // A that mirrors what a fresh CONUPK would have produced. FSUBT loads its
 // own A and additionally manipulates signs.
-.const BASIC_GIVAYF = $B391        // FAC1 ← signed int (A=hi byte, Y=lo byte)
 .const BASIC_FADDT  = $B86A        // FAC1 = FAC2 + FAC1   (caller preloads A=FAC1 exp)
 .const BASIC_FSUBT  = $B853        // FAC1 = FAC2 - FAC1   (self-contained; sign flip + JMP FADDT)
 .const BASIC_FMULTT = $BA2B        // FAC1 = FAC2 * FAC1   (caller preloads A=FAC1 exp, $6F=combined sign)
 .const BASIC_FDIVT  = $BB12        // FAC1 = FAC2 / FAC1   (caller preloads A=FAC1 exp, $6F=combined sign)
-.const BASIC_NEGOP  = $BFB4        // FAC1 = -FAC1
-.const BASIC_QINT   = $BC9B        // FAC1 → signed 32-bit int at $62..$65 (BE)
 .const BASIC_FOUT   = $BDDD        // FAC1 → ASCII at $0100 (null-terminated)
 .const BASIC_INT    = $BCCC        // FAC1 = floor(FAC1)  (toward -inf)
 .const BASIC_FPWRT  = $BF7B        // FAC1 = FAC2 ^ FAC1  (caller preloads A=FAC1 exp, $6F=combined sign)
@@ -572,3 +577,4 @@
 .const FAC1 = $61                  // primary float accumulator (6 bytes incl sign)
 .const FAC2 = $69                  // secondary FP register (6 bytes incl sign)
 .const ARISGN = $6F                // combined sign for arithmetic (FAC1.sign XOR FAC2.sign)
+.const FACOV  = $70                // FAC1's rounding byte: the bits below its mantissa

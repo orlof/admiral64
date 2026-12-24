@@ -1,4 +1,4 @@
-"""Tests for int_div — signed integer truncating division (quotient)."""
+"""Tests for int_div — signed integer division, floored like Python's `//`."""
 
 from __future__ import annotations
 
@@ -73,8 +73,8 @@ def test_3_div_10(h):
 
 
 def test_neg3_div_10(h):
-    # -3 / 10 truncates toward zero → 0 (not -1).
-    assert run_div(h, [0xFD], [0x0A]) == [0x00]
+    # -3 / 10 is floored → -1 (not 0).
+    assert run_div(h, [0xFD], [0x0A]) == [0xFF]
 
 
 # --- small positive × positive ---------------------------------------------
@@ -94,16 +94,21 @@ def test_127_div_2(h):
     assert run_div(h, [0x7F], [0x02]) == [0x3F]
 
 
-# --- signed combinations (truncating) ---------------------------------------
+# --- signed combinations (floored) ------------------------------------------
 
 def test_neg10_div_3(h):
-    # -10 / 3 → -3 (truncating). -10 = 0xF6.
-    assert run_div(h, [0xF6], [0x03]) == [0xFD]
+    # -10 / 3 → -4 (floor of -3.33). -4 = 0xFC.
+    assert run_div(h, [0xF6], [0x03]) == [0xFC]
 
 
 def test_10_div_neg3(h):
-    # 10 / -3 → -3. -3 = 0xFD.
-    assert run_div(h, [0x0A], [0xFD]) == [0xFD]
+    # 10 / -3 → -4.
+    assert run_div(h, [0x0A], [0xFD]) == [0xFC]
+
+
+def test_neg9_div_3_exact(h):
+    # An exact quotient is not moved: -9 / 3 → -3.
+    assert run_div(h, [0xF7], [0x03]) == [0xFD]
 
 
 def test_neg10_div_neg3(h):

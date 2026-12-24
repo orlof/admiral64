@@ -109,40 +109,6 @@ def test_helper_round_trip(v):
     assert msbasic_to_python(python_to_msbasic(v)) == pytest.approx(v, rel=1e-7)
 
 
-# --- float_alloc -------------------------------------------------------------
-
-
-def test_alloc_sets_type_tag(hfp):
-    hfp.call("float_alloc")
-    handle = hfp.read_word(RV)
-    assert hfp.mpu.memory[handle + H_TYPE] == TYPE_FLOAT
-
-
-def test_alloc_sets_h_size_with_header(hfp):
-    hfp.call("float_alloc")
-    handle = hfp.read_word(RV)
-    assert hfp.read_word(handle + H_SIZE) == O_HEADER + 5
-
-
-def test_alloc_sets_o_len_to_5(hfp):
-    hfp.call("float_alloc")
-    handle = hfp.read_word(RV)
-    obj = hfp.read_word(handle + H_PTR)
-    assert hfp.read_word(obj + O_LEN) == 5
-
-
-def test_alloc_canonical_zero(hfp):
-    hfp.call("float_alloc")
-    handle = hfp.read_word(RV)
-    assert read_float_bytes(hfp, handle) == bytes(5)
-
-
-def test_alloc_value_is_zero(hfp):
-    hfp.call("float_alloc")
-    handle = hfp.read_word(RV)
-    assert read_float_value(hfp, handle) == 0.0
-
-
 # --- pack/unpack via _fp_unpack_to_fac1 / _fp_pack_from_fac1 -----------------
 
 
@@ -778,13 +744,6 @@ def test_val_eq_int_vs_float_by_value(hfp):
     assert run_val_eq(hfp, hfp.sym["FALSE"], f) == 0
 
 
-def test_val_eq_float_zero_vs_static(hfp):
-    """A freshly-placed 0.0 byte-equals FLOAT_ZERO."""
-    f = place_python_float(hfp, hfp.scratch, 0.0)
-    fz = hfp.sym["FLOAT_ZERO"]
-    assert run_val_eq(hfp, f, fz) == 1
-
-
 # --- val_cmp dispatch on TYPE_FLOAT ------------------------------------------
 
 
@@ -843,10 +802,10 @@ def test_gc_collects_unrooted_floats(hfp):
     heap_floor = hfp.read_word(hfp.sym["HEAP_BASE"])   # hfp relocates the heap
     initial_next_data = hfp.read_word(NEXT_DATA_ZP)
     for _ in range(20):
-        hfp.call("float_alloc")
+        hfp.call("_fp_alloc")
         # Don't root RV — leave as garbage.
     after_alloc = hfp.read_word(NEXT_DATA_ZP)
-    assert after_alloc > initial_next_data, "float_alloc didn't bump heap"
+    assert after_alloc > initial_next_data, "_fp_alloc didn't bump heap"
     hfp.call("gc_collect")
     after_gc = hfp.read_word(NEXT_DATA_ZP)
     assert after_gc == heap_floor, (
@@ -856,7 +815,7 @@ def test_gc_collects_unrooted_floats(hfp):
 
 def test_gc_preserves_rooted_floats(hfp):
     """Roots survive GC, with payload intact."""
-    hfp.call("float_alloc")
+    hfp.call("_fp_alloc")
     handle = hfp.read_word(RV)
     # Write a recognizable value (1.0) into payload.
     obj = hfp.read_word(handle + H_PTR)
@@ -865,7 +824,7 @@ def test_gc_preserves_rooted_floats(hfp):
 
     # Burn some unrooted floats.
     for _ in range(10):
-        hfp.call("float_alloc")
+        hfp.call("_fp_alloc")
     hfp.call("gc_collect")
 
     # Same handle must still hold 1.0.
@@ -875,19 +834,9 @@ def test_gc_preserves_rooted_floats(hfp):
 # --- Statics -----------------------------------------------------------------
 
 
-def test_float_zero_static_value(hfp):
-    fz = hfp.sym["FLOAT_ZERO"]
-    assert read_float_value(hfp, fz) == 0.0
-
-
 def test_float_one_static_value(hfp):
     fo = hfp.sym["FLOAT_ONE"]
     assert read_float_value(hfp, fo) == 1.0
-
-
-def test_float_zero_static_type(hfp):
-    fz = hfp.sym["FLOAT_ZERO"]
-    assert hfp.mpu.memory[fz + H_TYPE] == TYPE_FLOAT
 
 
 def test_float_one_static_type(hfp):

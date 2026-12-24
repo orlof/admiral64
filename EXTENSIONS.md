@@ -137,8 +137,9 @@ discard the result — see how the wrappers in `examples/hires.admiral` end with
    - After any call that may allocate, every absolute pointer into a heap
      payload is stale — including `W0` and `lptr` results pointing into your
      own code. Re-derive heap pointers from their handle
-     (`SYS_DEREF_W0_TO_W2`), as `plugins/edit.asm` does after its save-time
-     allocation, and recompute `lptr` pointers. Handles you hold must be
+     (`SYS_DEREF_W0_TO_W2`), as `plugins/edit.asm` does after every key
+     wait and every growth of its buffer (`edit_rebase`), and recompute
+     `lptr` pointers. Handles you hold must be
      rooted on RS, or the collector frees the object.
 
 3. **Balance the hardware stack.** Every `PHA`/`PHP` paired before `RTS`. The
@@ -147,9 +148,11 @@ discard the result — see how the wrappers in `examples/hires.admiral` end with
 
 4. **Own your banking.** Steady state is `$01 = $34` (BASIC/KERNAL/I/O all
    banked *out*; the heap can live under those ROMs). Plain RAM and zero page
-   are reachable as-is. To touch I/O — VIC (`$D000-$D02E`), color RAM
-   (`$D800`), SID, CIA — flip `$01` to `$35` (or `$36` for KERNAL) yourself
-   and restore it before returning. Reads/writes of the bitmap region in
+   are reachable as-is. To touch I/O — sprites, SID, CIA — flip `$01` to `$35`
+   (or `$36` for KERNAL) yourself and restore it before returning. The VIC's
+   mode registers (`$D011`, `$D016`, `$D018`, `$D021`), the CIA2 bank bits and
+   color RAM (`$D800`) are the kernel's: it rewrites them whenever the view
+   changes (see *The view* below). Reads/writes of the bitmap region in
    graphics mode are plain RAM and need no flip.
 
 ---
@@ -233,9 +236,46 @@ See `PLANS/call-and-assembler.md` for the design rationale.
 
 Bitmap graphics live in a separate **memory configuration** entered with
 `BITMAP(TRUE)` (a core builtin). That reserves the top ~9 KB of RAM for a VIC
-bank-3 bitmap; the heap ceiling drops from `$FFF8` to `$DC00` (~21 KB heap).
+bank-3 bitmap; the heap ceiling drops from `$FFF8` to `$DC00` (~24 KB heap, for both shells).
 `BITMAP(FALSE)` returns to the full-heap text config. BITMAP is a warm restart
-(the workspace is wiped — `SAVE` first; programs/data persist on disk).
+(the workspace is wiped — `SAVE` first; programs/data persist on disk). The
+restart comes up on the text console with a cleared bitmap behind it.
+
+### The view
+
+There is one bitmap and both shells share it: either can draw into it and
+neither owns it. What the VIC shows — a text console or the bitmap — is the
+user's choice, and the kernel applies it:
+
+- **F8** shows / hides the bitmap, over whichever console you are on. The
+  keyboard and RUN/STOP stay with that console's shell while the bitmap is
+  up, so a drawing program can read keys.
+- **CTRL+C=** always goes to a console: from the bitmap, to the other one.
+- An error (a RUN/STOP break too) in the shell that has the keyboard brings
+  its console back.
+- `SHOW()` of a library selects the mode and — when its shell is the one
+  with the keyboard — brings the bitmap up. From the other shell it only
+  selects the mode: a background program does not take the screen.
+  `LOAD("TEXT").SHOW()` leaves the bitmap the same way.
+
+The libraries never write a VIC register. The bitmap view is described by
+three bytes (`src/sys.inc`) which the kernel puts in place whenever the
+bitmap comes on show (`view_apply`, at the caller's next yield point — within
+a time slice):
+
+| Cell | Address | Meaning |
+|------|---------|---------|
+| `GFX_VIS` | `$0394` | the view wanted: 0 text, 1 bitmap |
+| `VIC_ON` | `$0395` | the view applied; store `$FF` to have it applied again |
+| `GFX_CONFIG` | `$0396` | non-zero in the graphics config (read only) |
+| `GFX_MODE` | `$0397` | `$D016`: `$C8` hi-res, `$D8` multicolor |
+| `GFX_BG` | `$0398` | `$D021` of the bitmap view (multicolor ink 0); blue from boot |
+| `GFX_INK3` | `$0399` | color RAM of the bitmap view (multicolor ink 3) |
+
+Color RAM is shared with the text view and refilled on every change of view,
+so ink 3 is one colour for the whole picture. From Admiral:
+`POKE(920, 0)` then `POKE(917, 255)` gives the multicolor view a black
+background.
 
 Graphics memory (graphics config only):
 
@@ -263,13 +303,13 @@ Two ways to invoke each operation:
 ```
 BITMAP(TRUE)                 -- enter the graphics config (do this first)
 H = LOAD("HIRES")            -- mono 320x200 — file IS the dict, no ()
-H.SHOW()                     -- VIC -> hi-res (row table at $FF40 pre-built)
+H.SHOW()                     -- the bitmap is hi-res, and on show (F8 hides it)
 H.COLOR(FG=1, BG=6)          -- kwarg form, shell-quiet
 H.CLEAR()                    -- zero the bitmap   (CLS is a reserved word)
 H.PLOT(X=160, Y=100)         -- set a pixel
 H.DRAW(X0=0, Y0=0, X1=319, Y1=199)   -- Bresenham line
 H.TEXT(COL=5, ROW=3, S="HELLO")      -- glyphs from char ROM (charset 0); colour from matrix
-LOAD("TEXT").SHOW()          -- restore the text display
+LOAD("TEXT").SHOW()          -- back to the text console (what F8 does)
 ```
 
 Multicolor (160×200, 4 colors per cell — `00`=`$D021` bg, `01`/`10` from the
@@ -341,7 +381,9 @@ bytes, `ldws`/`stws`/`cmpws`/`cmpss`/`movss`/`incws`/`decws` for words —
 all clobber Y). The block is per task for free (FS is per task), invisible
 to the GC (no handles live there — root those on RS), and released by any
 panic along with the rest of the stacks. `plugins/edit.asm` is the worked
-example: 103 bytes of editor state including the clipboard.
+example: 87 bytes — the clipboard and a few scalars; what its inner loops
+work on (six pointers into the text) stays in the ZP registers, which the
+framed kernel calls it makes (`SYS_KBD_GETCHAR`, `SYS_HEAP_REALLOC`) keep.
 
 ### Long-lived state: kernel root slots and fixed RAM
 
@@ -358,8 +400,10 @@ Text output goes to the running task's console: the screen while that
 console is the shown one, else the hidden console's cells. A plugin must therefore
 write text through the `SYS_SCREEN_*` slots and `SYS_SCR_ROW_W2_A` (W2 = the
 row's base wherever it lives) rather than into `$0400` directly — unless it
-has just received a key from `SYS_KBD_GETCHAR`, which only the shown
-console's task gets (`plugins/edit.asm` scrolls `$0400` in place that way).
+has just received a key from `SYS_KBD_GETCHAR`, which only the task whose
+cells are in `$0400` gets. (`plugins/edit.asm` does not use the exception:
+it draws and scrolls through `SYS_SCR_ROW_W2_A` — a console's 25 rows are
+one run of 1000 bytes wherever they are.)
 A whole-screen plugin simply draws: each of the two tasks has a console of
 its own, always. (`SYS_CONSOLE`, the slot a task once asked for a console
 with, is kept in the table and does nothing.)
@@ -398,12 +442,30 @@ Build: `python3 tools/build_plugin.py plugins/foo.asm build/plugin_foo.bin`
 
 ### Worked example: the editor (`plugins/edit.asm`)
 
-`EDIT` is a plugin: a gap-buffer editor whose whole state (103 bytes,
-clipboard included) lives in an FS-locals block, whose text buffer is an
-RS-rooted string grown with `SYS_HEAP_REALLOC`, and which draws on the
-console of the task that called it. It waits for keys through
-`SYS_KBD_GETCHAR`, so the other task runs — and may collect — while it
-waits; it re-derives its buffer pointers from the handle after every key.
+`EDIT` is a plugin (1.7 KB): a gap-buffer editor whose gap is the cursor.
+The text is one RS-rooted string `[BS, BE)`: the bytes left of the cursor
+`[BS, GS)`, the gap, the bytes right of it `[GE, BE)`. Moving the cursor
+moves bytes across the gap, so there is no cursor apart from the gap, and
+the start of the cursor's line (`LN`) and of the view (`VS`) are plain
+pointers below `GS` — only the drawing steps over the gap. The six pointers
+live in `W0`..`B5` for the whole session; the clipboard and a few scalars
+are an FS-locals block.
+
+- **Memory.** The buffer is the seed's length plus 1 KB, grown by 1 KB with
+  `SYS_HEAP_REALLOC` when the gap is used up (a full heap drops the key, it
+  does not panic). F1 allocates nothing: it moves the gap to the end, sets
+  `O_LEN` and cuts the block to the text with the same slot — the buffer
+  *is* the result, and the cut tail is free at the next collection.
+- **The collector.** It waits for keys through `SYS_KBD_GETCHAR`, so the
+  other task runs — and may collect — while it waits; after every key and
+  every growth `edit_rebase` shifts the pointers by the distance the
+  payload moved (read from the handle).
+- **The screen.** It draws on the console of the task that called it. A
+  handler marks the rows it changed (`B6`..`B7`), scrolls the cells itself
+  when a line appears or the view moves (`edit_scroll`), and `edit_refresh`
+  draws the marked rows before the next key — a typed character costs one
+  row, RETURN a scroll and two rows.
+
 `IMPORT "EDIT"` makes it available to both tasks through `SYS`.
 (`make` does this for every `plugins/*.asm` and writes each record to the
 disk image as a SEQ file named after the source).

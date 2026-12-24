@@ -141,6 +141,27 @@ The bytes came from the renderers in builtins.asm: the container handle waits
 on FS instead of the HW stack (one push in `_bstr_seq_setup` instead of three
 copies of the PHA sequence), and the three recursion markers share a tail.
 
+## Done (2026-12-24): the operator round
+
+A review of the operator implementation, then its fixes; pinned by
+`tests/test_operators.py`. The visible changes:
+
+| What | Before | Now |
+|---|---|---|
+| `-7 // 2`, `-7 / 2`, `-7 % 3`, `7 % -3` (integers) | `-3`, `-3`, `-1`, `1` (truncated; the float operations floored) | `-4`, `-4`, `2`, `-2`: floored like Python, the same rule for INT and FLOAT (the user's decision) |
+| `1E38 == -1E38`, `1E38 < -1E38` | `?ERR 03` (the comparison subtracted) | `FALSE`: `float_cmp` compares sign, exponent, mantissa |
+| `X IN L == TRUE`, `1 IS 1 IS TRUE`, `A < B IN C` | parsed as a chain, with the truth value as an operand | `?ERR 0D`, like `A < B < C` (finding 3 of 2026-12-23 covered the six comparisons only) |
+| `1 << -1`, `-8 >> -1` | `0`, `-1` (the count read as huge) | `?ERR 03` |
+| `1 ** -1`, `(-1) ** -3`, `0 ** -1` | `0`, `0`, `0` | `1`, `-1`, `?ERR 02`; `2 ** -1` is still `0` |
+| `+"ABC"`, `+[1]`, `+TRUE` | `ABC`, `[1]`, `TRUE` | `?ERR 05`, `?ERR 05`, `1` |
+| `(1 +` *line end* `2)`, `F(A=1,` *line end* `B=2)`, `L[` *line end* `0]` | `?ERR 0D` (only after `(` `[` `<` `,` `:` of a literal) | a line end anywhere inside brackets is white space |
+| `{`, `}`, `@` | tokens nothing used: `?ERR 0D` | not tokens: `?ERR 04` |
+| a float result | could differ in its last bit with the operation before it (the ROM's rounding byte `$70` was never cleared) | the same bits every time |
+
+Not changed, and worth knowing: a float is truncated, not rounded to nearest,
+when it is stored (BASIC rounds), and `L[2:]` / `L[:2]` are still `?ERR 0D`
+(a slice needs both ends).
+
 ## Fixes that fit without giving up a heap page
 
 (As proposed; 1–5 are done, see above.)

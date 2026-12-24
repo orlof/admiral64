@@ -1,10 +1,12 @@
-"""Tests for heap_realloc — grow a boxed object's payload, in place when it is
-the topmost heap block, else by carve + copy (+ relink to the RESERVED tail).
+"""Tests for heap_realloc — resize a boxed object's payload: grown in place
+when it is the topmost heap block, else by carve + copy (+ relink to the
+RESERVED tail); cut where it is.
 
 Contract (src/alloc.asm): RS top = handle (consumed), ALLOC_SIZE = new
 payload byte count. Returns A = 1 on success, A = 0 when the heap cannot
-supply the bytes — no panic, nothing changed. O_LEN and payload bytes are
-preserved; no shrinking.
+supply the bytes — no panic, nothing changed. O_LEN and the payload bytes
+that still fit are preserved; a smaller size only lowers H_SIZE (the tail
+is free at the next compaction) and cannot fail.
 """
 from __future__ import annotations
 
@@ -123,19 +125,66 @@ def test_copy_then_compact_squeezes_out_the_orphan(h):
 
 # --- no-ops -------------------------------------------------------------------
 
-def test_same_or_smaller_size_is_a_successful_noop(h):
+def test_same_size_is_a_successful_noop(h):
     s = h.alloc_str(10)
     data = _fill(h, s, 10)
     blocker = h.alloc_str(5)
     ptr = h.read_word(s + H_PTR)
     nd = h.read_word(NEXT_DATA_ZP)
-    for size in (10, 3, 0):
-        assert _realloc(h, s, size) == 1
-        assert h.read_word(s + H_PTR) == ptr
-        assert h.read_word(s + H_SIZE) == 10 + O_HEADER
-        assert h.read_word(NEXT_DATA_ZP) == nd
+    assert _realloc(h, s, 10) == 1
+    assert h.read_word(s + H_PTR) == ptr
+    assert h.read_word(s + H_SIZE) == 10 + O_HEADER
+    assert h.read_word(NEXT_DATA_ZP) == nd
     assert h.read_bytes(_payload(h, s), 10) == data
     assert h.read_word(RESERVED_TAIL_ZP) == blocker
+
+
+def test_smaller_size_cuts_the_block_where_it_is(h):
+    """Nothing moves and nothing is allocated: H_SIZE alone says the block
+    is shorter. O_LEN is the caller's business."""
+    s = h.alloc_str(10)
+    data = _fill(h, s, 10)
+    blocker = h.alloc_str(5)
+    ptr = h.read_word(s + H_PTR)
+    nd = h.read_word(NEXT_DATA_ZP)
+    for size in (7, 3, 0):
+        assert _realloc(h, s, size) == 1
+        assert h.read_word(s + H_PTR) == ptr
+        assert h.read_word(s + H_SIZE) == size + O_HEADER
+        assert h.read_word(ptr + O_LEN) == 10
+        assert h.read_word(NEXT_DATA_ZP) == nd
+    assert h.read_bytes(_payload(h, s), 10) == data      # the bytes are still there
+    assert h.read_word(RESERVED_TAIL_ZP) == blocker       # list order untouched
+
+
+def test_cut_tail_is_free_after_the_next_collection(h):
+    """What EDIT relies on when it returns its buffer as the text: the cut
+    tail costs nothing once the heap is compacted."""
+    s = h.alloc_str(1000)
+    data = _fill(h, s, 10)
+    blocker = h.alloc_str(5)
+    h.write_bytes(_payload(h, blocker), [1, 2, 3, 4, 5])
+    h.rs_push(s)
+    h.rs_push(blocker)
+    h.write_word(h.read_word(s + H_PTR) + O_LEN, 10)
+    assert _realloc(h, s, 10) == 1
+    h.call("gc_collect", max_steps=2_000_000)
+    assert h.read_word(s + H_PTR) == h.heap_base
+    assert h.read_word(blocker + H_PTR) == h.heap_base + 10 + O_HEADER
+    assert h.read_word(NEXT_DATA_ZP) == h.heap_base + 10 + O_HEADER + 5 + O_HEADER
+    assert h.read_bytes(_payload(h, s), 10) == data
+    assert h.read_bytes(_payload(h, blocker), 5) == [1, 2, 3, 4, 5]
+
+
+def test_cut_topmost_block_can_grow_again(h):
+    """A cut topmost block is no longer the topmost one by the fast path's
+    test (H_PTR + H_SIZE != NEXT_DATA): growing it again copies it."""
+    s = h.alloc_str(100)
+    data = _fill(h, s, 10)
+    assert _realloc(h, s, 10) == 1
+    assert _realloc(h, s, 60) == 1
+    assert h.read_word(s + H_SIZE) == 60 + O_HEADER
+    assert h.read_bytes(_payload(h, s), 10) == data
 
 
 # --- GC retry -------------------------------------------------------------------

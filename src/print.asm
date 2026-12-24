@@ -35,8 +35,7 @@
 #import "int_util.asm"
 #import "float.asm"
 
-.const OUT_BUF   = $02A8        // $02A8-$02C7: unused KERNAL workspace
-.const OUT_SMALL = 32
+// OUT_BUF ($02A8) and OUT_SMALL (32) are in defs.asm.
 
 // -----------------------------------------------------------------------------
 // out_char — one byte of text to the current sink.

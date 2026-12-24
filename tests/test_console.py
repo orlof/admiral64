@@ -18,6 +18,7 @@ from conftest import (ERROR_CODE_ZP, CON, CON_VIS_ZP, TASK_BLOCK_SIZE,
                       run_through_panics, mem, poke, sym, scr, screen_rows,
                       con_rows, hidden_cells, task_blk)
 from test_parser import _stub_getin_queue
+from test_str import place_str
 from test_task import text, lines
 
 STEPS = 40_000_000
@@ -208,6 +209,36 @@ def test_kwait_is_cleared_when_the_key_arrives(h):
     assert mem(h, "t_kwait", 0) == 0
 
 
+def test_key_wait_serves_a_pending_switch_before_it_takes_a_key(h):
+    """Task 0 runs on, hidden; the chord gives it the keyboard and a key is
+    in the buffer before any task_switch has swapped the cells. A task that
+    gets a key from kbd_getchar must have its console in $0400 — EDIT
+    scrolls the screen in place on the strength of that."""
+    _stub_getin_queue(h, bytes([ord("A"), 0, 0]))
+    boot1(h, 'PRINT "T"\n' + STAY)
+    show(h, 1)                                          # console 1 shown, task 0 hidden
+    poke(h, "CON_VIS", 0)                               # the chord; nothing served yet
+    assert mem(h, "CON_ON") == 1
+    getin = h.sym["kbd_getin"]
+    seen = []
+    h.rs_push(place_str(h, h.scratch, list(b"A = GETC()\n")))
+    h.mpu.memory[0x0100 + h.mpu.sp] = 0xFF
+    h.mpu.memory[0x0100 + h.mpu.sp - 1] = 0xFE
+    h.mpu.sp = (h.mpu.sp - 2) & 0xFF
+    h.mpu.pc = h.sym["parser_eval"]
+    for _ in range(STEPS):
+        if h.mpu.pc == 0xFFFF:
+            break
+        if h.mpu.pc == getin:
+            seen.append(mem(h, "CON_ON"))               # where the cells are at every key read
+        h.mpu.step()
+    else:
+        raise TimeoutError
+    assert seen and set(seen) == {0}
+    assert scr(h, 0, 0) != 0x14                         # console 1 went to the hidden cells
+    assert con_rows(h, 1)[0][0] == 0x14
+
+
 def test_switch_during_a_key_wait(hd):
     """Task 0 waits for a key; the chord fires: it gives way, the screen
     switches, task 1 — whose console now shows — reads the next key. A second
@@ -330,6 +361,208 @@ def test_gc_during_an_edit_key_wait(hde):
     run(h, 'MEM()\nK = "Z" * 700\n')                    # compact: the buffer slides down
     turn(h, max_steps=STEPS)                            # 'A' at the end, then F1
     assert text(screen_rows(h)[20]) == "HELLOA"
+
+
+# --- the view: the bitmap over the consoles -----------------------------------------------
+
+COLOR_BG = 0x05
+TEXT_VIEW = (0x15, 0x1B, 0xC8, 0x03, COLOR_BG)      # $D018, $D011, $D016, bank, $D021
+VIEW_STALE = 0xFF
+
+
+def vic(h):
+    m = h.mpu.memory
+    return m[0xD018], m[0xD011], m[0xD016], m[0xDD00] & 0x03, m[0xD021]
+
+
+def colour_ram(h):
+    return bytes(h.mpu.memory[COLOR_BASE:COLOR_BASE + 1000])
+
+
+def describe(h, mode=0xD8, bg=0x06, ink3=0x07):
+    """What a graphics boot and the libraries leave in the view cells."""
+    poke(h, "GFX_CONFIG", 1)
+    poke(h, "GFX_MODE", mode)
+    poke(h, "GFX_BG", bg)
+    poke(h, "GFX_INK3", ink3)
+
+
+def test_view_apply_text(h):
+    h.mpu.memory[0xDD00] = 0x94
+    h.call("view_apply", a=0)
+    assert vic(h) == TEXT_VIEW and h.mpu.memory[0xDD00] == 0x97   # bank bits only
+    assert colour_ram(h) == bytes([COLOR_FG]) * 1000
+    assert mem(h, "VIC_ON") == 0
+
+
+def test_view_apply_bitmap(h):
+    describe(h)
+    h.mpu.memory[0xDD00] = 0x97
+    h.call("view_apply", a=1)
+    assert vic(h) == (0x78, 0x3B, 0xD8, 0x00, 0x06) and h.mpu.memory[0xDD00] == 0x94
+    assert colour_ram(h) == bytes([0x07]) * 1000
+    assert mem(h, "VIC_ON") == 1
+
+
+def test_nothing_to_serve_writes_nothing(h):
+    h.mpu.memory[0xD011] = 0x77
+    h.mpu.memory[COLOR_BASE] = 0x0E                     # a program's own colour
+    h.call("task_switch")
+    assert h.mpu.memory[0xD011] == 0x77 and h.mpu.memory[COLOR_BASE] == 0x0E
+
+
+def test_bitmap_view_is_served_at_a_task_switch_and_leaves_the_cells(h):
+    boot1(h, 'PRINT "T"\n' + STAY)
+    turn(h)
+    describe(h)
+    h.call("view_apply", a=0)
+    before = bytes(h.mpu.memory[0x0400:0x07E8])
+    poke(h, "GFX_VIS", 1)                               # F8
+    assert vic(h) == TEXT_VIEW
+    turn(h)
+    assert vic(h) == (0x78, 0x3B, 0xD8, 0x00, 0x06)
+    assert colour_ram(h) == bytes([0x07]) * 1000
+    assert bytes(h.mpu.memory[0x0400:0x07E8]) == before
+    assert mem(h, "CON_ON") == 0 and mem(h, "VIC_ON") == 1
+    poke(h, "GFX_VIS", 0)                               # F8 again: the same console
+    turn(h)
+    assert vic(h) == TEXT_VIEW and colour_ram(h) == bytes([COLOR_FG]) * 1000
+    assert bytes(h.mpu.memory[0x0400:0x07E8]) == before and mem(h, "CON_ON") == 0
+
+
+def test_tasks_print_on_their_consoles_under_the_bitmap(h):
+    boot1(h, 'SLEEP(1)\nCURSOR(0, 9)\nPRINT "T"\n' + STAY)
+    turn(h)
+    describe(h)
+    poke(h, "GFX_VIS", 1)
+    poke(h, "t_wake_lo", 0, 1)
+    turn(h)                                             # task 1 prints, hidden
+    run(h, 'CURSOR(0, 3)\nPRINT "V"\n')
+    assert scr(h, 0, 3) == 0x16 and con_rows(h, 1)[9][0] == 0x14
+    assert mem(h, "VIC_ON") == 1
+
+
+def test_cells_follow_the_keyboard_under_the_bitmap_too(h):
+    """F8 right after the chord, before the swap was served: the task that
+    gets the keys must still find its console in $0400 (EDIT writes there)."""
+    boot1(h, 'PRINT "T"\n' + STAY)
+    turn(h)
+    run(h, 'CURSOR(0, 0)\nPRINT "A"\n')
+    describe(h)
+    poke(h, "CON_VIS", 1)                               # the chord ...
+    poke(h, "GFX_VIS", 1)                               # ... and F8
+    turn(h)
+    assert mem(h, "CON_ON") == 1 and scr(h, 0, 0) == 0x14
+    assert con_rows(h, 0)[0][0] == 0x01
+    assert vic(h)[:4] == (0x78, 0x3B, 0xD8, 0x00) and mem(h, "VIC_ON") == 1
+    assert colour_ram(h) == bytes([0x07]) * 1000
+    poke(h, "GFX_VIS", 0)
+    turn(h)
+    assert mem(h, "CON_ON") == 1 and scr(h, 0, 0) == 0x14
+    assert vic(h) == TEXT_VIEW and colour_ram(h) == bytes([COLOR_FG]) * 1000
+
+
+def test_chord_leaves_the_bitmap_for_the_other_console(h):
+    boot1(h, 'PRINT "T"\n' + STAY)
+    turn(h)
+    describe(h)
+    poke(h, "GFX_VIS", 1)
+    turn(h)
+    assert mem(h, "VIC_ON") == 1
+    keys_row7(h, 0x24)                                  # CTRL + C=
+    irq(h)
+    assert mem(h, "GFX_VIS") == 0 and mem(h, "CON_VIS") == 1
+    assert mem(h, "VIC_ON") == 1 and mem(h, "CON_ON") == 0    # nothing happens in the IRQ
+    turn(h)
+    assert mem(h, "CON_ON") == 1 and scr(h, 0, 0) == 0x14
+    assert vic(h) == TEXT_VIEW and mem(h, "VIC_ON") == 0
+
+
+def test_chord_alone_keeps_the_bitmap(h):
+    """Task 0 alone: the chord does nothing, the view included."""
+    describe(h)
+    poke(h, "GFX_VIS", 1)
+    keys_row7(h, 0x24)
+    irq(h)
+    assert mem(h, "GFX_VIS") == 1 and mem(h, "CON_VIS") == 0
+
+
+def test_stale_view_is_applied_again(h):
+    describe(h, ink3=0x07)
+    poke(h, "GFX_VIS", 1)
+    h.call("task_switch")
+    poke(h, "GFX_INK3", 0x02)                           # MC.COLOR
+    poke(h, "GFX_MODE", 0xC8)                           # H.SHOW
+    h.call("task_switch")
+    assert colour_ram(h) == bytes([0x07]) * 1000        # nobody said so
+    poke(h, "VIC_ON", VIEW_STALE)
+    h.call("task_switch")
+    assert colour_ram(h) == bytes([0x02]) * 1000 and h.mpu.memory[0xD016] == 0xC8
+    assert mem(h, "VIC_ON") == 1
+
+
+def test_stale_text_view_is_applied_again(h):
+    h.mpu.memory[COLOR_BASE] = 0x0E
+    poke(h, "VIC_ON", VIEW_STALE)                       # MC.COLOR from behind the text view
+    h.call("task_switch")
+    assert vic(h) == TEXT_VIEW and h.mpu.memory[COLOR_BASE] == COLOR_FG
+
+
+def test_keys_go_to_the_console_under_the_bitmap(h):
+    _stub_getin_queue(h, bytes([ord("A"), 0, 0]))
+    boot1(h, 'CURSOR(0, 15)\nPRINT KEY()\n' + STAY)
+    describe(h)
+    poke(h, "GFX_VIS", 1)
+    turn(h)
+    run(h, 'A = GETC()\nCURSOR(0, 16)\nPRINT A\n')
+    assert scr(h, 0, 16) == 0x01                        # task 0: the bitmap was opened from its console
+    assert text(con_rows(h, 1)[15]) == "NONE"
+    assert mem(h, "VIC_ON") == 1
+
+
+def test_runstop_under_the_bitmap_breaks_the_task_with_the_keyboard(h):
+    boot1(h)
+    describe(h)
+    poke(h, "GFX_VIS", 1)
+    keys_row7(h, 0x80)
+    irq(h)
+    assert mem(h, "t_brk", 0) != 0 and mem(h, "t_brk", 1) == 0
+
+
+def panic_to_shell(h, src):
+    """Run src in task 0 through a panic and error_handler, up to the point
+    where the task's shell would start again."""
+    from test_str import place_str
+    h.rs_push(place_str(h, h.scratch, list(src.encode("ascii"))))
+    h.mpu.pc = h.sym["parser_eval"]
+    for _ in range(STEPS):
+        if h.mpu.pc == h.sym["shell_run"]:
+            return
+        if h.kernal_mock.step_hook():
+            continue
+        h.mpu.step()
+    raise TimeoutError(f"pc=${h.mpu.pc:04X}")
+
+
+def test_error_leaves_the_bitmap_view(hd):
+    describe(hd)
+    poke(hd, "GFX_VIS", 1)
+    hd.call("task_switch")
+    assert mem(hd, "VIC_ON") == 1
+    panic_to_shell(hd, 'A = 1 / 0\n')
+    assert mem(hd, "GFX_VIS") == 0                       # the message is on its console
+    assert any("?ERR" in l for l in lines(hd, 0))
+    hd.call("con_service")
+    assert vic(hd) == TEXT_VIEW
+
+
+def test_error_in_the_other_shell_keeps_the_bitmap_view(hd):
+    describe(hd)
+    poke(hd, "GFX_VIS", 1)
+    poke(hd, "CON_VIS", 1)                               # the user is with console 1
+    panic_to_shell(hd, 'A = 1 / 0\n')
+    assert mem(hd, "GFX_VIS") == 1
+    assert any("?ERR" in l for l in lines(hd, 0))
 
 
 # --- the plugin ABI's console slot -------------------------------------------------------

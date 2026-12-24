@@ -28,52 +28,13 @@
 #import "int_util.asm"
 
 // -----------------------------------------------------------------------------
-// basic_call(addr) / basic_binop(addr) — bank BASIC + KERNAL ROM in, JSR,
-// bank back out. Both bracket the call with `_basic_zp_save` /
-// `_basic_zp_restore` so the BASIC ROM can freely scribble on our pseudo-
-// register file without corrupting V4' frames or allocator state.
-//
-// BASIC sits at $A000-$BFFF when bit 0 of $01 is set; KERNAL at $E000-$FFFF
-// when bit 1 is set. We flip both in for the JSR window — some BASIC
-// routines call into KERNAL (POLY1/POLYX for transcendentals), so KERNAL
-// has to be present too.
-//
-// `basic_call` — single-FAC ops where the caller may have preloaded A/Y
-// (GIVAYF needs A=hi, Y=lo). The save/restore preserves A and Y across
-// the save (HW stack), so the caller's setup survives to the JSR.
-//
-// `basic_binop` — register-form binary ops (FADDT/FSUBT/FMULTT/FDIVT/FPWRT).
-// These need A=FAC1 exp and $6F=combined sign at JSR time. The macro sets
-// those up itself AFTER `_basic_zp_save`, so no caller registers need to
-// survive — `lda FAC1` at the bottom sets Z/N for the BNE/BEQ on A that
-// every register-form entry begins with.
-//
-// Bank flip via `inc $01` / `dec $01` (not `lda #$37 ; sta $01`) so A, X, Y
-// are preserved through the switch. Steady-state $01 is MEM_NORMAL
-// ($34, all ROMs + I/O out); three INCs reach $37 (all in), three DECs
-// return to $34.
-.macro basic_call(addr) {
-    pha
-    tya
-    pha
-    jsr _basic_zp_save
-    pla
-    tay
-    pla
-    inc $01
-    inc $01
-    inc $01
-    jsr addr
-    dec $01
-    dec $01
-    dec $01
-    jsr _basic_zp_restore
-}
-
-// basic_binop is now an alias for basic_op — register-form binops are the
-// canonical "needs sign-prep and A=FAC1" callers, and the unified envelope
-// always does both. Kept as a separate macro name for readability at the
-// FADDT/FSUBT/FMULTT/FDIVT/FPWRT call sites.
+// basic_op(addr) / basic_binop(addr) — a BASIC ROM floating-point routine,
+// called through the shared envelope further down (_fp_basic_xy): BASIC and
+// KERNAL banked in around the JSR, the zero page bytes the ROM writes saved
+// and restored. basic_binop is the same macro under the name the
+// register-form binary operations (FADDT / FSUBT / FMULTT / FDIVT / FPWRT)
+// are called by: the envelope always prepares ARISGN and A = FAC1's exponent.
+// -----------------------------------------------------------------------------
 .macro basic_binop(addr) { basic_op(addr) }
 
 // -----------------------------------------------------------------------------
@@ -100,6 +61,7 @@
 // -----------------------------------------------------------------------------
 _fp_unpack_to_fac1:
     ldx #0
+    stx FACOV                 // a fresh FAC1 has no bits below its mantissa
     beq _fp_unpack            // always taken (LDX #0 → Z=1)
 _fp_unpack_to_fac2:
     ldx #8
@@ -196,25 +158,31 @@ _fpp_pos:
     rts
 
 // -----------------------------------------------------------------------------
-// _fp_load_left_right — common front-half of binary ops.
-//   pre: RS deeper=left, top=right.
-//   post: FAC2 = left, FAC1 = right. RS unchanged.
-//   clobbers: A, X, Y, W0, W2
+// _fp_load_left_right — the two operands of a binary operation into the FACs.
+//   in:  RS deeper = left, top = right: each a FLOAT, an INT or a BOOL
+//        (anything else: ERR_TYPE). RS is left as it is.
+//   out: FAC2 = left, FAC1 = right.
+//   clobbers: A, X, Y, W0, W2, B0..B3, B5.
+// _fp_left_to_fac2 / _fp_right_to_fac2 — one of them, into FAC2 (float_mod).
+// An integer is converted in the FAC (_num_w0_to_fac): mixed arithmetic makes
+// no FLOAT object for it, and no ROM call.
 // -----------------------------------------------------------------------------
 _fp_load_left_right:
-    jsr rs1_deref_w2
-    jsr _fp_unpack_to_fac2
-
-    rs_peek_at(W0, 0)
-    jsr deref_W0_to_W2
-    jmp _fp_unpack_to_fac1
+    jsr _fp_left_to_fac2
+    jsr rs_peek_w0
+    jmp _num_w0_to_fac1
+_fp_left_to_fac2:
+    ldy #2
+    .byte $2C                 // BIT abs: skip the ldy #0
+_fp_right_to_fac2:
+    ldy #0
+    jsr rs_peek_at_w0
+    jmp _num_w0_to_fac2
 
 // -----------------------------------------------------------------------------
 // _fp_alloc_and_pack — allocate a fresh TYPE_FLOAT and pack FAC1 into it.
 //   out: RV = new handle. Payload populated from FAC1.
-//   clobbers: A, X, Y, W2 (alloc internals); W0/W1/B regs preserved enough
-//             for V4' bodies to continue (the alloc-call's V4' postamble
-//             restores caller's W/B).
+//   clobbers: A, X, Y, W2 (the allocator leaves the W/B file alone).
 // -----------------------------------------------------------------------------
 _fp_alloc_and_pack:
     jsr _fp_alloc
@@ -232,125 +200,136 @@ _fp_alloc:
     jsr alloc
     jmp deref_RV_to_W2
 
-// _fp_alloc_pack_post — `jsr _fp_alloc_and_pack ; jmp postamble` shortcut.
-// Saves 3 bytes per use across the 10 float builtins that pack and return.
+// _fp_alloc_pack_post — `jsr _fp_alloc_and_pack ; jmp postamble` shortcut for
+// the V4' routines that pack and return (str_to_float, the transcendentals).
 _fp_alloc_pack_post:
     jsr _fp_alloc_and_pack
     jmp postamble
 
 // -----------------------------------------------------------------------------
-// float_alloc — empty TYPE_FLOAT (5 zero bytes — canonical zero).
-//   in:  (none)
-//   out: RV = new handle.
-// -----------------------------------------------------------------------------
-float_alloc:
-    preamble_args(0, 0)
-    jsr _fp_alloc
-    ldy #4
-    lda #0
-_fa_zero:
-    sta (W2),y
-    dey
-    bpl _fa_zero
-
-    jmp postamble
-
-// -----------------------------------------------------------------------------
-// float_add / float_sub / float_mul / float_div — V4' arithmetic.
-//   in:  RS — left (deeper), right (top).
-//   out: RV = result handle. Args consumed.
+// float_add / float_sub / float_mul / float_pow / float_div / float_floordiv /
+// float_mod — the binary operations.
+//   in:  RS — left (deeper), right (top): numbers of any kind — FLOAT, INT,
+//        BOOL (ERR_TYPE otherwise). Both consumed.
+//   out: RV = the result, a new TYPE_FLOAT.
 //
-// FAC convention for register-form ops: left → FAC2, right → FAC1.
-//   FADDT:  FAC1 = FAC2 + FAC1 = left + right
-//   FSUBT:  FAC1 = FAC2 - FAC1 = left - right
-//   FMULTT: FAC1 = FAC2 * FAC1 = left * right
-//   FDIVT:  FAC1 = FAC2 / FAC1 = left / right
+// No frame, like the integer operations: W0, W2 and B0..B5 of the caller are
+// clobbered (W1, W3, B6, B7 are kept). The operands are values in the FACs
+// before anything allocates, so they need no root.
+//
+// FAC convention of the ROM's register-form routines: left → FAC2,
+// right → FAC1, result in FAC1 (FADDT: FAC2 + FAC1, FSUBT: FAC2 - FAC1,
+// FMULTT: FAC2 * FAC1, FDIVT: FAC2 / FAC1, FPWRT: FAC2 ** FAC1).
+// add / sub / mul / pow differ in the ROM address only: one body.
 // -----------------------------------------------------------------------------
 float_add:
-    preamble_args(2, 0)
-    jsr _fp_load_left_right
-    basic_binop(BASIC_FADDT)
-    jmp _fp_alloc_pack_post
-
+    ldx #<BASIC_FADDT
+    ldy #>BASIC_FADDT
+    bne _fp_binop             // always (no ROM routine in page 0)
 float_sub:
-    preamble_args(2, 0)
-    jsr _fp_load_left_right
-    basic_binop(BASIC_FSUBT)
-    jmp _fp_alloc_pack_post
-
+    ldx #<BASIC_FSUBT
+    ldy #>BASIC_FSUBT
+    bne _fp_binop
 float_mul:
-    preamble_args(2, 0)
+    ldx #<BASIC_FMULTT
+    ldy #>BASIC_FMULTT
+    bne _fp_binop
+float_pow:
+    ldx #<BASIC_FPWRT
+    ldy #>BASIC_FPWRT
+_fp_binop:
+    stx _fp_basic_target+1
+    sty _fp_basic_target+2
     jsr _fp_load_left_right
-    basic_binop(BASIC_FMULTT)
-    jmp _fp_alloc_pack_post
+    jsr _fp_basic_envelope
+// The exit of every binary operation: the operands off RS, RV = FAC1 as a
+// new FLOAT.
+_fp_binop_done:
+    jsr rs_drop2
+    jmp _fp_alloc_and_pack
 
+// float_div — `/` with a FLOAT on either side. A zero divisor is
+// ERR_DIV_ZERO, raised here before the ROM's own handler would be.
 float_div:
-    preamble_args(2, 0)
+    jsr _fp_load_divide
+    jmp _fp_binop_done
+
+// float_floordiv — floor(a / b), Python's `//`.
+float_floordiv:
+    jsr _fp_load_divide
+    basic_op(BASIC_INT)       // FAC1 = floor(FAC1)
+    jmp _fp_binop_done
+
+// FAC1 = left / right (ERR_DIV_ZERO if right is zero).
+_fp_load_divide:
     jsr _fp_load_left_right
-
-    // Range-check: divisor is FAC1 (right operand). Zero divisor → panic
-    // before BASIC's own div-by-zero handler can take us to its error vector.
-    lda FAC1
-    bne _fdiv_ok
+    lda FAC1                  // the divisor's exponent: 0 = the value 0
+    bne !+
     jmp panic_div_zero
-_fdiv_ok:
-
+!:
     basic_binop(BASIC_FDIVT)
-    jmp _fp_alloc_pack_post
+    rts
 
 // -----------------------------------------------------------------------------
-// _basic_zp_save / _basic_zp_restore — bracket every BASIC-ROM call so its
-// scratch writes can't corrupt our state. Saves the entire `BASIC_ZP_LO ..
-// BASIC_ZP_HI` range — every ZP location our code uses, contiguous from
-// FSP/RSP/FP/RV through allocator state, lexer state, and runtime scope.
-// We don't audit which BASIC routine touches what; we save it all and the
-// next addition to our ZP map is automatically protected.
+// _basic_zp_save / _basic_zp_restore — bracket every BASIC-ROM call: the ROM's
+// floating-point code keeps its own state at $4E-$72, but it also writes a
+// few bytes that are ours. Those — and only those — are saved and put back:
 //
-// The buffer lives in the code segment; total ~140 cycles per save +
-// restore pair, negligible against BASIC FP ops (~10K cycles each).
+//   $07        FP+1              CHARAC (INT, and what calls it: EXP, SIN, ...)
+//   $12        W1                TANSGN (SIN / COS / TAN)
+//   $22-$25    NEXT_DATA,        INDEX (the memory-form helpers the series
+//              ALLOC_SIZE        routines and FOUT / FIN use)
+//   $26-$2A    ALLOC_TYPE,       RESHO (the product / quotient of FMULT,
+//              ERROR_CODE,       FDIV, MUL10)
+//              FREE_HEAD,
+//              ALLOC_GC_TRIED
+//   $47        METHOD_RECEIVER+1 FOUT
 //
-// Leaf — does NOT preserve A/X/Y/flags. The basic_call macro saves A/Y on
-// HW stack across `_basic_zp_save` so caller-set-up registers survive to
-// the JSR; basic_binop sets up its registers AFTER the save and so doesn't
-// need to.
+// The list is every zero-page write below $48 that can be reached from the
+// ROM entries the kernel calls (FADDT FSUBT FMULTT FDIVT FPWRT INT FOUT FIN
+// EXP LOG SQR SIN COS TAN ATN): tests/test_operators.py walks the ROM from
+// every BASIC_* entry of defs.asm (and FIN) and fails if the ROM writes a
+// byte that is not in _basic_zp_tab; a second test runs programs and compares
+// the whole of $02-$47 around every bracket. A new ROM entry is a new
+// BASIC_* constant — and, if the walk says so, a new byte here.
+//
+// Leaf — clobbers A, X, Y. ~220 cycles each way (saving the whole of
+// $02-$47 took 987).
 // -----------------------------------------------------------------------------
-.const BASIC_ZP_LO  = $02
-.const BASIC_ZP_HI  = $47
-.const BASIC_ZP_LEN = BASIC_ZP_HI - BASIC_ZP_LO + 1
+_basic_zp_tab:
+    .byte $07, $12, $22, $23, $24, $25, $26, $27, $28, $29, $2A, $47
+.label BASIC_ZP_N = * - _basic_zp_tab
 
 _basic_zp_save:
-    ldy #BASIC_ZP_LEN - 1
+    ldx #BASIC_ZP_N - 1
 !loop:
-    lda BASIC_ZP_LO,y
-    sta _basic_zp_buf,y
-    dey
+    ldy _basic_zp_tab,x
+    lda $0000,y
+    sta _basic_zp_buf,x
+    dex
     bpl !loop-
     rts
 _basic_zp_restore:
-    ldy #BASIC_ZP_LEN - 1
+    ldx #BASIC_ZP_N - 1
 !loop:
-    lda _basic_zp_buf,y
-    sta BASIC_ZP_LO,y
-    dey
+    ldy _basic_zp_tab,x
+    lda _basic_zp_buf,x
+    sta $0000,y
+    dex
     bpl !loop-
     rts
 _basic_zp_buf:
-    .fill BASIC_ZP_LEN, 0
+    .fill BASIC_ZP_N, 0
 
 // -----------------------------------------------------------------------------
-// basic_op(addr) / _fp_basic_envelope — shared bank-flip + JSR + restore for
-// any single-FAC ROM call where the caller doesn't need A/Y preserved across
-// the ZP save. Replaces both the old `basic_call` (unary) and `basic_binop`
-// (register-form binop) inline expansions — the envelope unconditionally does
-// the binop-style ARISGN sign-prep and A=FAC1 preload, both of which are
-// harmless to unary ROM entries that ignore them.
+// basic_op(addr) / _fp_basic_envelope — the shared bank-flip + JSR + restore
+// around every ROM call. The envelope always does the binary operations'
+// ARISGN sign-prep and A = FAC1's exponent preload, both of which are
+// harmless to the unary entries that ignore them.
 //
 // Each call is `ldx/ldy/jsr _fp_basic_xy` (7 bytes) and shares the envelope.
-// Self-modifies the JMP target — single-threaded contexts only (no IRQ-time
-// entries into FP exist in admiral).
-//
-// `basic_call` (in the section above) is still required for GIVAYF — it
-// preserves A=hi/Y=lo across the ZP save via HW-stack pha/tya/pha.
+// Self-modifies the JMP target — nothing yields in here, and no IRQ-time
+// code enters the FP routines.
 // -----------------------------------------------------------------------------
 .macro basic_op(addr) {
     ldx #<addr
@@ -399,95 +378,47 @@ _fp_basic_target:
 fp_rom_error:
     lda #MEM_NORMAL
     sta $01
-    jsr _basic_zp_restore                // keeps X
-    cpx #20                              // ?DIVISION BY ZERO
+    txa
+    pha
+    jsr _basic_zp_restore
+    pla
+    cmp #20                              // ?DIVISION BY ZERO
     bne !+
     jmp panic_div_zero
 !:
     jmp panic_overflow
 
 // -----------------------------------------------------------------------------
-// float_pow — FAC1 = FAC2 ** FAC1 via BASIC FPWRT (which calls EXP/LOG and
-// the POLY helpers in KERNAL ROM).
-//   in:  RS — base (deeper), exponent (top).
-//   out: RV = new TYPE_FLOAT.
-// V4'.
-// -----------------------------------------------------------------------------
-float_pow:
-    preamble_args(2, 0)
-    jsr _fp_load_left_right
-    basic_binop(BASIC_FPWRT)
-    jmp _fp_alloc_pack_post
-
-// -----------------------------------------------------------------------------
-// float_floordiv — FAC1 = floor(a/b). FDIVT alone is safe; INT does not call
-// out to KERNAL POLY but we still save defensively so the same wrapper shape
-// applies to all transcendental-style results.
-//   in:  RS — a (deeper), b (top).
-//   out: RV = new TYPE_FLOAT.
-// V4'.
-// -----------------------------------------------------------------------------
-float_floordiv:
-    preamble_args(2, 0)
-    jsr _fp_load_left_right
-
-    // Divisor is FAC1 here; reject zero up front.
-    lda FAC1
-    bne _ffd_ok
-    jmp panic_div_zero
-_ffd_ok:
-    basic_binop(BASIC_FDIVT)         // FAC1 = a / b
-    basic_op(BASIC_INT)           // FAC1 = floor(FAC1)
-    jmp _fp_alloc_pack_post
-
-// -----------------------------------------------------------------------------
-// float_mod — Python-style float `%`: a - floor(a/b) * b. RS [a, b] is left
-// in place across the helper sequence so we can re-deref a / b for the
-// successive FAC reloads.
-//   in:  RS — a (deeper), b (top).
-//   out: RV = new TYPE_FLOAT.
-// V4'.
+// float_mod — Python-style float `%`: a - floor(a/b) * b (the sign of b).
+// RS [a, b] stays in place until the end, for the two reloads.
+// No frame (see float_add).
 // -----------------------------------------------------------------------------
 float_mod:
-    preamble_args(2, 0)
-    jsr _fp_load_left_right
-
-    lda FAC1
-    bne _fmod_ok
-    jmp panic_div_zero
-_fmod_ok:
-    basic_binop(BASIC_FDIVT)         // FAC1 = a / b
-    basic_op(BASIC_INT)           // FAC1 = floor(a/b)
-
-    // Reload b → FAC2, then FAC1 *= b.
-    rs_peek_at(W0, 0)
-    jsr deref_W0_to_W2
-    jsr _fp_unpack_to_fac2
+    jsr _fp_load_divide              // FAC1 = a / b
+    basic_op(BASIC_INT)              // FAC1 = floor(a/b)
+    jsr _fp_right_to_fac2            // FAC2 = b
     basic_binop(BASIC_FMULTT)        // FAC1 = floor(a/b) * b
-
-    // Reload a → FAC2, then FAC1 = a - FAC1.
-    jsr rs1_deref_w2
-    jsr _fp_unpack_to_fac2
+    jsr _fp_left_to_fac2             // FAC2 = a
     basic_binop(BASIC_FSUBT)         // FAC1 = a - floor(a/b)*b
-
-    jmp _fp_alloc_pack_post
+    jmp _fp_binop_done
 
 // -----------------------------------------------------------------------------
-// float_neg — V4' negation. Uses BASIC NEGOP, which just toggles FAC1's
-// sign byte (works correctly for zero — leaves it as zero).
-//   in:  RS top = float handle.
-//   out: RV = new handle holding -x. Arg consumed.
+// float_neg — -x for a FLOAT: the sign bit of a copy, no ROM call.
+//   in:  RS top = a FLOAT handle (consumed).
+//   out: RV = a new FLOAT holding -x (zero stays the canonical zero).
+// No frame: W0 and W2 of the caller are clobbered.
 // -----------------------------------------------------------------------------
 float_neg:
-    preamble_args(1, 0)
-
-    rs_peek_at(W0, 0)
+    jsr rs_pop_w0
     jsr deref_W0_to_W2
     jsr _fp_unpack_to_fac1
-
-    basic_op(BASIC_NEGOP)
-
-    jmp _fp_alloc_pack_post
+    lda FAC1
+    beq !+                           // 0.0 has no sign
+    lda FAC1+5
+    eor #$FF
+    sta FAC1+5
+!:
+    jmp _fp_alloc_and_pack
 
 // -----------------------------------------------------------------------------
 // float_random — return a TYPE_FLOAT in [0, 1).
@@ -533,165 +464,138 @@ float_random:
     jmp postamble
 
 // -----------------------------------------------------------------------------
-// float_cmp — V4' three-way compare of two NUMBERS: each a FLOAT, an INT or a
+// float_cmp — three-way compare of two NUMBERS: each a FLOAT, an INT or a
 // BOOL (val_cmp sends every pair with a float in it here, so `1 < 1.5` and
-// `1 == 1.0` need no conversion object). Computes left - right via FSUBT and
-// inspects FAC1: zero exp = equal; sign-byte bit 7 set = negative result =
-// left<right; otherwise left>right. A 32-bit integer is exact in the 32-bit
-// mantissa, so INT against FLOAT loses nothing.
+// `1 == 1.0` need no conversion object). The two unpacked FACs are compared
+// field by field — sign, then exponent and mantissa as one big-endian
+// magnitude — so nothing is computed and nothing can overflow (a subtraction
+// would: `1E38 > -1E38`). A 32-bit integer is exact in the 32-bit mantissa,
+// so INT against FLOAT loses nothing.
 //
-//   in:  RS — left (deeper), right (top).
-//   out: A = $FF / $00 / $01. Args consumed. No allocation.
+//   in:  RS — left (deeper), right (top). Both consumed.
+//   out: A = $FF / $00 / $01 (left < / == / > right). No allocation, no ROM.
+// No frame: W0, W2 and B0..B5 of the caller are clobbered (val_cmp calls it
+// inside its own frame).
 // -----------------------------------------------------------------------------
 float_cmp:
-    preamble_args(2, 0)
-
-    jsr rs_peek2_w0_w1
-    jsr _num_w0_to_fac1         // FAC1 = left
-    ldx #5
-!:
-    lda FAC1,x                  // ... waits on the HW stack: the conversion
-    pha                         // of an integer goes through FAC2
-    dex
-    bpl !-
-    lda W1
-    sta W0
-    lda W1+1
-    sta W0+1
-    jsr _num_w0_to_fac1         // FAC1 = right
+    jsr _fp_load_left_right     // FAC2 = left, FAC1 = right
+    jsr rs_drop2
+    lda FAC2+5
+    eor FAC1+5
+    bpl _fc_same_sign
+    lda FAC2+5                  // different signs: the negative one is less
+    bmi _fc_lt
+    bpl _fc_gt
+_fc_same_sign:
     ldx #0
 !:
-    pla
-    sta FAC2,x                  // FAC2 = left
+    lda FAC2,x                  // exponent, then the mantissa from the top
+    cmp FAC1,x
+    bne _fc_diff
     inx
-    cpx #6
+    cpx #5
     bne !-
-    basic_binop(BASIC_FSUBT)
-
-    lda FAC1
-    bne _fc_nonzero
-    jmp postamble_a_zero
-
-_fc_nonzero:
-    lda FAC1+5
-    bmi _fc_neg
-    jmp postamble_a_one
-
-_fc_neg:
-    jmp postamble_a_ff
+    lda #0
+    rts
+_fc_diff:
+    ror                         // bit 7 = C: |left| > |right|
+    eor FAC2+5                  // ... which is the smaller of two negatives
+    bmi _fc_gt
+_fc_lt:
+    lda #$FF
+    rts
+_fc_gt:
+    lda #1
+    rts
 
 // -----------------------------------------------------------------------------
-// int_to_float — V4' conversion: TYPE_INT (or BOOL) → TYPE_FLOAT.
-//
-// Algorithm: get magnitude (negate if negative); for each magnitude byte from
-// MSB to LSB, FAC1 = FAC1*256 + byte; finally negate if input was negative.
-// Multiplication by 256 is done by bumping the exponent ($61) by 8 (zero
-// values stay zero).
-//
-//   in:  RS top = int handle.
+// int_to_float — TYPE_INT (or BOOL) → a new TYPE_FLOAT.
+//   in:  RS top = the number (consumed). A FLOAT is copied.
 //   out: RV = new TYPE_FLOAT handle.
+// No frame: W0, W2, B0..B3 and B5 of the caller are clobbered. Only FLOAT()
+// needs the object; arithmetic and comparison convert in the FAC.
 // -----------------------------------------------------------------------------
 int_to_float:
-    preamble_args(1, 0)
+    jsr rs_pop_w0
+    jsr _num_w0_to_fac1
+    jmp _fp_alloc_and_pack
 
-    rs_peek_at(W0, 0)
-    jsr _int_w0_to_fac1
-    jmp _fp_alloc_pack_post
-
-// _num_w0_to_fac1 — FAC1 = the number in W0: a FLOAT, an INT or a BOOL
-// (anything else: ERR_TYPE). No allocation.
-// _int_w0_to_fac1 — the same for an INT / BOOL only.
-//   clobbers: A, X, Y, W2, B0..B7, FAC2.
+// -----------------------------------------------------------------------------
+// _num_w0_to_fac1 / _num_w0_to_fac2 — FAC1 / FAC2 = the number in W0: a
+// FLOAT, an INT or a BOOL (anything else: ERR_TYPE). No allocation, no ROM.
+//   clobbers: A, X, Y, W2; for an integer also B0..B3 and B5.
+//
+// An integer is normalised by hand: its magnitude is the 32-bit mantissa of
+// a number with exponent $A0 (2^32 times the fraction), shifted left — the
+// exponent stepping down — until the top bit is set. Exact, and a few
+// hundred cycles where the ROM's GIVAYF, and FADDT for every byte, took
+// 5 000 - 9 000.
+// -----------------------------------------------------------------------------
 _num_w0_to_fac1:
+    lda #0
+    sta FACOV                   // a fresh FAC1 has no bits below its mantissa
+    .byte $2C                   // BIT abs: skip the next lda
+_num_w0_to_fac2:
+    lda #FAC2 - FAC1
+    pha                         // the FAC's offset from FAC1
     ldy #H_TYPE
     lda (W0),y
     cmp #TYPE_FLOAT
-    bne _int_w0_to_fac1
+    bne _i2f_int
     jsr deref_W0_to_W2
-    jmp _fp_unpack_to_fac1
-_int_w0_to_fac1:
-    jsr int_load_a              // B0..B3 = 32-bit value (LE)
-
-    // Sign → B7; magnitude into B0..B3 (negate if negative).
+    pla
+    tax
+    jmp _fp_unpack
+_i2f_int:
+    jsr int_load_a              // B0..B3 = the value (ERR_TYPE unless INT / BOOL)
+    jsr int_abs_b0              // B0..B3 = |value|, B5 = $FF if it was negative
+    pla
+    tax
+    lda B5
+    sta FAC1+5,x                // the sign byte (0 for zero)
+    ldy #$A0
+    lda B0
+    ora B1
+    ora B2
+    ora B3
+    bne _i2f_norm
+    tay                         // zero: exponent 0, mantissa 0
+    beq _i2f_store              // always
+_i2f_norm:
     lda B3
-    bpl _i2f_pos
-    lda #$FF
-    sta B7
-    jsr neg_b0
-    jmp _i2f_build
-_i2f_pos:
-    lda #0
-    sta B7
-
-_i2f_build:
-    // FAC1 = 0
-    lda #0
-    ldx #5
-_i2f_zero_fac1:
-    sta FAC1,x
-    dex
-    bpl _i2f_zero_fac1
-
-    // Process bytes MSB-first (B3,B2,B1,B0): FAC1 = FAC1*256 + byte.
-    // B5 = byte index 3 → 0; X used transiently to index B0,x ($18..$1B).
-    lda #3
-    sta B5
-_i2f_byte_loop:
-    lda FAC1                    // FAC1 *= 256 (skip when still zero)
-    beq _i2f_no_x256
-    clc
-    adc #8
-    sta FAC1
-_i2f_no_x256:
-    ldx B5
-    lda B0,x
-    beq _i2f_no_add
-    sta B6                      // byte to add
-
-    ldx #5                      // FAC2 = FAC1
-_i2f_mov:
-    lda FAC1,x
-    sta FAC2,x
-    dex
-    bpl _i2f_mov
-
-    lda #0
-    ldy B6
-    basic_call(BASIC_GIVAYF)    // FAC1 = byte (A=hi=0, Y=lo=byte)
-    basic_binop(BASIC_FADDT)    // FAC1 = FAC2 + FAC1
-_i2f_no_add:
-    dec B5
-    bpl _i2f_byte_loop
-
-    lda B7                      // apply sign
-    bpl _i2f_done
-    basic_op(BASIC_NEGOP)
-_i2f_done:
+    bmi _i2f_store
+    jsr shl_b0
+    dey
+    bne _i2f_norm               // always: a bit is set, Y stays above $80
+_i2f_store:
+    sty FAC1,x
+    lda B3
+    sta FAC1+1,x
+    lda B2
+    sta FAC1+2,x
+    lda B1
+    sta FAC1+3,x
+    lda B0
+    sta FAC1+4,x
     rts
 
 // -----------------------------------------------------------------------------
 // float_to_int — V4' conversion: TYPE_FLOAT → TYPE_INT (truncated toward zero).
 //
-// Manual mantissa+exponent extraction — symmetric with `int_to_float`. A
-// magnitude of 2^31 or more wraps mod 2^32 like all integer arithmetic
-// (PLANS/fixed-32-integers.md); 2^64 and up gives 0. Replaces an earlier QINT-based path that capped
-// at signed-32-bit and would have fallen into BASIC's error vector outside
-// that range.
+// By hand from the mantissa and the exponent, the mirror of the integer path
+// of _num_w0_to_fac. A magnitude of 2^31 or more wraps mod 2^32 like all
+// integer arithmetic (PLANS/fixed-32-integers.md); 2^64 and up gives 0.
+// (The ROM's QINT stops at signed 32 bits and leaves through BASIC's error
+// vector beyond.)
 //
-// Algorithm:
-//   1. Special cases: exp = 0 (canonical zero) or N = exp - 128 ≤ 0
-//      (|value| < 1, truncates to 0).
-//   2. byte_count = ceil(N / 8); allocate max(byte_count + 1, 5) bytes
-//      (need ≥ 5 because we drop the 32-bit mantissa in at offsets 0..3
-//      before shifting; the +1 reserves a sign byte for two's-complement).
-//   3. Place mantissa LE at offsets 0..3 with the explicit hidden bit.
-//   4. Shift the entire payload (LE) by (N - 32) bits — left if positive,
-//      right (= shift right by 32 - N) if negative.
-//   5. If FAC1 sign byte indicates negative, two's-complement-negate.
-//   6. `int_normalize` trims redundant sign-extension bytes.
+//   1. exponent 0 (the value 0) or N = exponent - 128 <= 0 (|value| < 1): 0.
+//   2. The 32-bit mantissa, hidden bit explicit, is the integer shifted by
+//      N - 32 bits: left if positive, right if negative; 32 or more either
+//      way leaves 0.
+//   3. A negative value is negated.
 //
 //   in:  RS top = float handle.
-//   out: RV = new TYPE_INT handle (normalized, signed two's-complement LE).
+//   out: RV = new TYPE_INT handle.
 // -----------------------------------------------------------------------------
 float_to_int:
     preamble_args(1, 0)

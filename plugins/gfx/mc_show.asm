@@ -17,28 +17,22 @@
 lib_base:
         jsr SYS_LENTER          // +0 signature (W0 := entry = MC_SHOW)
 
-// ===== MC_SHOW: VIC -> multicolor bitmap mode (row table from BITMAP) ======
-// Also sets $D021 (ink-0 / bg) to blue as a sensible default. Color RAM at
-// $D800 (ink-3) is left to MC.COLOR — filling it from here would write under
-// VIC bank 3's bitmap RAM where the heap also lives (RAM and color RAM share
-// $D800 addresses but live on different planes selected by $01; the tests run
-// without banking so the auto-fill would clobber heap handles).
+// ===== MC_SHOW: the bitmap view is multicolor; show it ======================
+// As HIRES_SHOW (see there): GFX_MODE and a request, no VIC register. The
+// background (ink 0) is GFX_BG — blue from boot; ink 3 is GFX_INK3, set by
+// MC_COLOR. The kernel puts both in place whenever the bitmap comes on show.
 MC_SHOW:
-        inc $01
-        lda $DD02
-        ora #$03
-        sta $DD02
-        lda $DD00
-        and #$FC
-        sta $DD00               // bank 3
-        lda #$78
-        sta $D018
-        lda #$3B
-        sta $D011               // BMM+DEN+RSEL
-        lda #$D8
-        sta $D016               // 40-col, MCM=1
-        lda #$06
-        sta $D021               // ink-0 bg = blue
-        dec $01
+        lda GFX_CONFIG
+        beq ms_done
+        lda #GFX_MC
+        sta GFX_MODE
+        lda #VIEW_STALE
+        sta VIC_ON              // a bitmap that is on show changes mode
+        jsr SYS_TASK_CUR
+        cmp CON_VIS
+        bne ms_done
+        lda #1
+        sta GFX_VIS
+ms_done:
         clc                     // unified ABI: C clear = int return (value unused)
         rts

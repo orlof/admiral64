@@ -813,37 +813,22 @@ _ag_done:
 array_merge:
     preamble_args(2, 0)               // RS: [a, b]
 
-    // Validate types and stash the (output) type in B6. TYPE_NAME and
-    // TYPE_STR share their payload layout, so we normalize NAME→STR for
-    // the type-equality check; the resulting handle is always TYPE_STR
-    // when either input is string-shaped.
-    rs_peek_at(W0, 1)
+    // The two types must be one, and a sequence's: B6 = it, the result's
+    // type. (type_class: TYPE_NAME and TYPE_STR share their payload layout
+    // and count as STR — the result is a TYPE_STR either way; a number's
+    // class is no sequence.)
+    jsr rs_peek2_w0_w1
     ldy #H_TYPE
     lda (W0),y
-    cmp #TYPE_NAME
-    bne !s+
-    lda #TYPE_STR
-!s:
-    sta B6                            // B6 = a.type (normalized; output type)
-    rs_peek_at(W1, 0)
-    ldy #H_TYPE                       // rs_peek_at clobbered Y — restore.
+    jsr type_class
+    sta B6
     lda (W1),y
-    cmp #TYPE_NAME
-    bne !s+
-    lda #TYPE_STR
-!s:
+    jsr type_class
     cmp B6
-    beq !ok+
-    jmp _amrg_type_err
-!ok:
-
-    lda B6
-    cmp #TYPE_STR
+    bne _amrg_type_err0
+    jsr _is_seq_type                  // STR / LIST / TUPLE
     beq _amrg_type_ok
-    cmp #TYPE_LIST
-    beq _amrg_type_ok
-    cmp #TYPE_TUPLE
-    beq _amrg_type_ok
+_amrg_type_err0:
     jmp _amrg_type_err
 _amrg_type_ok:
 
@@ -910,48 +895,32 @@ _amrg_alloc_str:
     jsr alloc_str                          // RV = new TYPE_STR; O_LEN already = total.
 
 _amrg_do_copy:
-    jsr deref_RV_to_W2                // dst = RV's payload base
-
-    // Phase 1: copy B4:B7 bytes from a's payload to W2 (16-bit count).
-    rs_peek_at(W0, 1)
-    jsr deref_W0_to_W3                // src = a's payload base
-_amrg_loop_a:
+    // B4:B7 bytes of a, then B5:B3 bytes of b, into the new payload. Both
+    // sources are derefed here, after the allocation (a collection may have
+    // moved them); mem_copy_down moves the destination on by what it copied.
+    jsr deref_RV_to_W2
+    lda W2
+    sta GC_DEST
+    lda W2+1
+    sta GC_DEST+1
     lda B4
-    ora B7
-    beq _amrg_a_done
-    ldy #0
-    lda (W3),y
-    sta (W2),y
-    jsr inc_w2_w
-    jsr inc_w3_w
-    lda B4
-    bne !+
-    dec B7
-!:
-    dec B4
-    jmp _amrg_loop_a
-_amrg_a_done:
-
-    // Phase 2: copy B5:B3 bytes from b's payload.
-    rs_peek_at(W0, 0)
-    jsr deref_W0_to_W3                // src = b's payload base
-_amrg_loop_b:
+    ldx B7
+    ldy #2                            // a
+    jsr _amrg_copy
     lda B5
-    ora B3
-    beq _amrg_b_done
-    ldy #0
-    lda (W3),y
-    sta (W2),y
-    jsr inc_w2_w
-    jsr inc_w3_w
-    lda B5
-    bne !+
-    dec B3
-!:
-    dec B5
-    jmp _amrg_loop_b
-_amrg_b_done:
+    ldx B3
+    ldy #0                            // b
+    jsr _amrg_copy
     jmp postamble
+
+// A:X bytes of the payload of the RS slot at Y (2 * its depth) to (GC_DEST).
+//   clobbers: A, X, Y, W0, W2, W3. Also array_repeat's copy.
+_amrg_copy:
+    sta W3
+    stx W3+1
+    jsr rs_peek_at_w0
+    jsr deref_W0_to_W2
+    jmp mem_copy_down
 
 _amrg_overflow:
     jmp panic_oom
@@ -1008,11 +977,7 @@ _arep_have_n:
     ldy #H_TYPE
     lda (W0),y
     sta B6
-    cmp #TYPE_STR
-    beq _arep_type_ok
-    cmp #TYPE_LIST
-    beq _arep_type_ok
-    cmp #TYPE_TUPLE
+    jsr _is_seq_type                  // STR / LIST / TUPLE
     beq _arep_type_ok
     jmp _arep_type_err
 _arep_type_ok:
@@ -1086,47 +1051,25 @@ _arep_alloc_str:
     jsr alloc_str
 
 _arep_do_copy:
-    jsr deref_RV_to_W2                // dst = RV's payload base
-
-    // If N == 0, nothing to copy.
+    jsr deref_RV_to_W2                // the new payload: the destination
+    lda W2
+    sta GC_DEST
+    lda W2+1
+    sta GC_DEST+1
+_arep_outer:
     lda B5
     ora B3
-    beq _arep_done
-
-_arep_outer:
-    // src = container's payload (re-read each iter to handle GC relocation
-    // during the str_alloc / _array_alloc_init_w above).
-    rs_peek_at(W0, 1)
-    jsr deref_W0_to_W3
-    // Per-iter remaining count B2:B6 = copy of B4:B7 (decremented in inner).
+    beq _arep_done                    // N rounds done (or N == 0)
     lda B4
-    sta B2
-    lda B7
-    sta B6
-_arep_inner:
-    lda B2
-    ora B6
-    beq _arep_inner_done
-    ldy #0
-    lda (W3),y
-    sta (W2),y
-    jsr inc_w2_w
-    jsr inc_w3_w
-    lda B2
-    bne !+
-    dec B6
-!:
-    dec B2
-    jmp _arep_inner
-_arep_inner_done:
+    ldx B7
+    ldy #2                            // the container, derefed every round:
+    jsr _amrg_copy                    // mem_copy_down steps the source pointer
     lda B5
     bne !+
     dec B3
 !:
     dec B5
-    lda B5
-    ora B3
-    bne _arep_outer
+    jmp _arep_outer
 _arep_done:
     jmp postamble
 

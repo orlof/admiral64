@@ -262,7 +262,9 @@ panic_type:
 //      at its end less [root scope], which the task keeps rooted for good
 //      (shell_main / task_boot1). Variables defined before the panic survive
 //      with the scope.
-//   2. Printing "?ERR <hex>" so the user can tell what went wrong.
+//   2. Printing "?ERR <hex>" so the user can tell what went wrong — on
+//      the task's console, as ever. The bitmap view is left when the task is
+//      the one with the keyboard (RUN/STOP comes through here too).
 //   3. Running the task's shell again (shell_run).
 //
 // A panic before shell_main has pushed the root scope (boot-time allocation)
@@ -272,6 +274,11 @@ error_handler:
     ldx #$FF
     txs
     ldx ts_cur
+    cpx CON_VIS
+    bne !+
+    lda #0                           // the message goes to this task's
+    sta GFX_VIS                      // console: show it when it is the one
+!:                                   // with the keyboard
     lda #1
     jsr _tb_end                      // W0 = this task's FS end
     lda W0
@@ -493,11 +500,10 @@ _el_pow_hi: .byte >10, >100, >1000, >10000
 // Heap-config cells + selector. `cold` sets GFX_CONFIG=0 (text); BITMAP(bool)
 // sets it from the arg's truthiness. _heap_apply (called by boot before
 // alloc_init) reads it and sets HEAP_TOP — the handle-table ceiling alloc_init
-// carves down from. These resident RAM cells survive the warm restart; they
-// avoid ZP $FB-$FE (used by builtin_call/int_divmod) and the cassette buffer
-// (used by the REPL).
+// carves down from. GFX_CONFIG is a fixed cell (sys.inc: the graphics
+// plugins read it) that no boot step but `cold` clears, so it survives the
+// warm restart.
 // -----------------------------------------------------------------------------
-GFX_CONFIG: .byte 0
 HEAP_TOP:   .word 0
 HEAP_BASE:  .word 0          // data-heap floor (alloc_init / gc_compact)
 // Real-hardware data floor: the first page above the kernel. Nothing fixed
@@ -555,33 +561,49 @@ _ha_yloop:
     dey
     bne _ha_yloop
 
-    // Fill the screen RAM at $DC00-$DFE7 with $16 (high nibble = white, low
-    // nibble = blue per 8x8 cell). VIC reads this for cell colors in BOTH
-    // bitmap modes — mono uses it as fg/bg, multicolor as ink-1/ink-2 — so
-    // initializing it here covers both modes with a sensible default.
-    // (Color RAM at $D800 is multicolor-only and gets initialized by MC.SHOW.)
-    // Plain RAM write at $01=$34 — no banking needed.
-    lda #0
-    sta $10
+    // The bitmap view as a boot leaves it: mono hi-res, background blue,
+    // ink 3 the text colour (sys.inc; the libraries' SHOW / COLOR change it).
+    ldx #2
+!:
+    lda _ha_view,x
+    sta GFX_MODE,x
+    dex
+    bpl !-
+
+    // The matrix $DC00-$DFE7 := $16 (high nibble white, low nibble blue per
+    // 8x8 cell: fg/bg in mono, ink 1 / ink 2 in multicolor), then the bitmap
+    // $E000-$FF3F := 0 — it held heap data until now, and F8 shows it before
+    // any program has cleared it. One run: the 24 bytes between the two are
+    // nobody's. Plain RAM at $01=$34 — no banking needed.
+    inx                                // X = 0
+    stx $10
     lda #>GFX_MATRIX_BASE
     sta $11
-    ldx #3
     ldy #0
+    ldx #>(GFX_BITMAP_BASE - GFX_MATRIX_BASE)
     lda #$16
-_ha_mpg:
+    jsr _ha_fill                       // $DC00-$DFFF
+    ldx #>($FF00 - GFX_BITMAP_BASE)
+    tya                                // 0
+    jsr _ha_fill                       // $E000-$FEFF
+    ldy #$3F
+!:
+    sta $FF00,y                        // the last 64 bytes: the row table is next
+    dey
+    bpl !-
+    rts
+// _ha_fill — X pages from ($10) := A. In: Y = 0. Out: Y = 0, A kept.
+_ha_fill:
     sta ($10),y
     iny
-    bne _ha_mpg
+    bne _ha_fill
     inc $11
     dex
-    bne _ha_mpg
-    ldy #0
-_ha_mtail:
-    sta $DF00,y
-    iny
-    cpy #$E8
-    bne _ha_mtail
+    bne _ha_fill
     rts
+_ha_view: .byte GFX_HIRES, $06, COLOR_FG
+.errorif GFX_BG != GFX_MODE + 1 || GFX_INK3 != GFX_MODE + 2, "_ha_view is GFX_MODE, GFX_BG, GFX_INK3"
+.errorif GFX_BITMAP_BASE + 8000 != $FF40 || GFX_YTBL != $FF40, "_heap_apply clears the bitmap up to the row table"
 
 // -----------------------------------------------------------------------------
 // irq_handler — RAM-resident IRQ vector. Two entry paths:
@@ -640,8 +662,8 @@ irq_handler:
     sta t_brk,y                       // press: break the shown console's task
 _irq_stop_same:
 
-    // CTRL+C= chord shows the other console (con_next flips CON_VIS; the
-    // screen swap happens at the next task_switch). CTRL and C= sit in
+    // CTRL+C= chord shows the other console (con_next flips CON_VIS and
+    // leaves the bitmap view; the screen follows at the next task_switch). CTRL and C= sit in
     // matrix row 7 (bit 2 = CTRL, bit 5 = C=), so the read above covers
     // them. Modifiers alone produce no PETSCII — nothing lands in the key
     // buffer. Edge-detected (rising) through CBM_LAST.
@@ -689,12 +711,12 @@ _irq_wake_next:
 
     jsr KERNAL_SCNKEY                 // populate $0277 buffer for kbd_getchar
 
-    // F8 = "peek at the text REPL" toggle. KERNAL just decoded shift state and
-    // wrote PETSCII into the buffer at $0277-$0280 (count at $C6). If F8
-    // ($8C) is anywhere in the buffer, drop the whole buffer (F8 is consumed)
-    // and flip VIC between the live state and the saved state — see
-    // _vic_toggle below. Works from anywhere (REPL, mid-eval, mid-CALL)
-    // because we ride the existing 60 Hz IRQ.
+    // F8 = the bitmap view on / off (console.asm). KERNAL just decoded
+    // shift state and wrote PETSCII into the buffer at $0277-$0280 (count at
+    // $C6). If F8 ($8C) is anywhere in the buffer, drop the whole buffer (F8
+    // is consumed) and flip GFX_VIS — in the graphics configuration only:
+    // without it there is no bitmap to show. One byte; the VIC follows at
+    // the next task_switch (con_service).
     ldx $C6
     beq _irq_no_tg
 _irq_tg_scan:
@@ -708,7 +730,11 @@ _irq_tg_scan:
 _irq_tg_hit:
     lda #0
     sta $C6
-    jsr _vic_toggle
+    lda GFX_CONFIG
+    beq _irq_no_tg
+    lda GFX_VIS
+    eor #1
+    sta GFX_VIS
 _irq_no_tg:
 
     lda $DC0D                         // ack CIA1 timer-A IRQ source
@@ -720,61 +746,6 @@ _irq_no_tg:
     tax
     pla
     rti
-
-// -----------------------------------------------------------------------------
-// _vic_toggle — swap VIC between live and saved state. Called from irq_handler
-// at $01=$36 (KERNAL+I/O on). If currently in a bitmap mode ($D011 BMM set),
-// captures the live VIC regs into SAVED_* and writes the text-mode values; if
-// currently in text, restores SAVED_* to the VIC regs. The cells are seeded
-// with the standard hi-res values, so a first toggle from a freshly booted
-// graphics config takes the user straight to hi-res. After any HIRES.SHOW or
-// MC.SHOW, the toggle round-trips correctly because the *current* registers
-// are captured on the way out.
-// -----------------------------------------------------------------------------
-_vic_toggle:
-    lda $D011
-    and #$20                          // BMM bit
-    beq _vt_to_gfx
-    // currently graphics → save state, switch to text
-    lda $D018
-    sta SAVED_D018
-    lda $D011
-    sta SAVED_D011
-    lda $D016
-    sta SAVED_D016
-    lda $DD00
-    and #$03
-    sta SAVED_DD00_BANK
-    lda #$15
-    sta $D018
-    lda #$1B
-    sta $D011
-    lda #$C8
-    sta $D016
-    lda $DD00
-    ora #$03
-    sta $DD00
-    rts
-_vt_to_gfx:
-    lda SAVED_D018
-    sta $D018
-    lda SAVED_D011
-    sta $D011
-    lda SAVED_D016
-    sta $D016
-    lda $DD00
-    and #$FC
-    ora SAVED_DD00_BANK
-    sta $DD00
-    rts
-
-// Cells assembled with default hi-res values so the first text→gfx toggle
-// after boot (or after the user has never SHOWN anything) lands in clean
-// mono hi-res. Subsequent toggles capture whatever mode was actually live.
-SAVED_D018:      .byte $78          // matrix $DC00, bitmap $E000
-SAVED_D011:      .byte $3B          // BMM+DEN+RSEL, yscroll 3
-SAVED_D016:      .byte $C8          // 40-col, MCM=0 (mono)
-SAVED_DD00_BANK: .byte $00          // CIA2 bank bits = bank 3
 
 // -----------------------------------------------------------------------------
 // nmi_handler — RESTORE key = pause. Press RESTORE once to freeze execution
@@ -845,8 +816,6 @@ _nmi_exit:
 #import "int_bitwise.asm"
 #import "int_shift.asm"
 #import "int_divmod.asm"
-#import "int_mod.asm"
-#import "int_sgn.asm"
 #import "float.asm"
 #import "str_to_float.asm"
 #import "val.asm"

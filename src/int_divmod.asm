@@ -1,22 +1,38 @@
 // -----------------------------------------------------------------------------
-// int_divmod — fixed 32-bit signed long division, BOTH quotient and remainder.
-// Truncating (C/Java) semantics:  sign(q)=sign(a)^sign(b), sign(r)=sign(a),
-// q*b + r == a.
+// int_div / int_mod — fixed 32-bit signed division, FLOORED like Python's
+// `//` and `%` (and like the float operations): the quotient is rounded
+// toward minus infinity and the remainder has the sign of the divisor,
+// q * b + r == a.
+//
+//     7 //  2 =  3     7 %  2 =  1
+//    -7 //  2 = -4    -7 %  2 =  1
+//     7 // -2 = -4     7 % -2 = -1
+//    -7 // -2 =  3    -7 % -2 = -1
 //
 //   in:  2 handles on RS — a (dividend, deeper), b (divisor, top)
-//   out: RV  = signed quotient (inline int)
-//        RV2 = signed remainder (inline int)
+//   out: RV = the quotient (int_div) / the remainder (int_mod), an inline int.
+// Division by zero panics (ERR_DIV_ZERO). -2^31 // -1 wraps to -2^31.
+// No frame: W0..W3 and B0..B7 of the caller are clobbered. One object each —
+// the half of the result nobody asked for is not allocated.
 //
-// Division by zero panics (ERR_DIV_ZERO).
+// divmod32 — both, on raw values.
+//   in:  B0..B3 = a, B4..B7 = b.
+//   out: B0..B3 = floor(a / b), W0:W1 ($10..$13) = a - q * b.
+//   clobbers: A, X, Y, W2, W3, B4..B7, $FB, $FC.
 //
-// Operands reduced to unsigned magnitudes, then classic restoring division of
-// the 64-bit (rem:quot) shift register: 32 iterations of "shift left; if
-// rem>=divisor, rem-=divisor and set quot bit0". quot starts as |a| and ends
-// as |q|; rem ends as |r|. Signs applied afterward.
+// The operands are reduced to magnitudes, then the classic restoring division
+// of the 64-bit (rem:quot) shift register runs: "shift left; if rem >=
+// divisor: rem -= divisor, set quot bit 0". quot starts as |a| and ends as
+// |a| / |b|, truncated. Whole zero bytes at the top of |a| are shifted in a
+// byte at a time first (rem stays 0 through them), so a dividend below 256
+// takes eight rounds, not 32. Then the signs: when they differ and the
+// remainder is not zero, flooring moves the truncated quotient one further
+// from zero and the remainder becomes |b| - rem.
 //
 // Register map during the loop:
-//   B0..B3 = quot   B4..B7 = divisor   W0:W1 = rem   W2:W3 = trial-subtract
-//   $FB = sign_a    $FC = sign_q    (spare ZP, untouched by GC and sub-calls)
+//   B0..B3 = quot   B4..B7 = |b|   W0:W1 = rem   W2:W3 = trial-subtract
+//   $FB = sign of b    $FC = sign of a XOR sign of b    (bit 7; spare ZP,
+//   untouched by the allocator — nothing yields in here)
 // -----------------------------------------------------------------------------
 
 #importonce
@@ -25,50 +41,70 @@
 #import "preamble.asm"
 #import "int_util.asm"
 
-// int_div — floor division is int_divmod with RV2 (the remainder) ignored:
-// the same routine under a second name.
 int_div:
-int_divmod:
     jsr int_enter2               // a → B0..B3, b → B4..B7; both off RS
+    jsr divmod32
+    jmp alloc_int_b0             // RV = the quotient
 
-    // Divisor zero?
+int_mod:
+    jsr int_enter2
+    jsr divmod32
+    ldx #W0
+    jmp alloc_int_x              // RV = the remainder
+
+divmod32:
     lda B4
     ora B5
     ora B6
     ora B7
-    bne _dm_nonzero
+    bne !+
     jmp panic_div_zero
-_dm_nonzero:
-
-    // sign_a (bit7 of B3), sign_q = sign_a XOR sign_b.
-    lda B3
-    sta $FB
-    eor B7
-    sta $FC
-
-    // |a|
-    lda B3
-    bpl _dm_a_pos
-    jsr neg_b0
-_dm_a_pos:
-    // |b|
+!:
     lda B7
-    bpl _dm_b_pos
+    sta $FB                      // sign of b
+    eor B3
+    sta $FC                      // signs differ
+    lda B3
+    bpl !+
+    jsr neg_b0                   // |a|
+!:
+    lda B7
+    bpl !+
     ldx #B4
-    jsr neg32_x
-_dm_b_pos:
-
-    // rem = 0
-    lda #0
+    jsr neg32_x                  // |b|
+!:
+    lda #0                       // rem = 0
     sta W0
     sta W0+1
     sta W1
     sta W1+1
 
+    // The leading zero bytes of |a|: 8 rounds each that only shift.
     ldy #32
+_dm_skip:
+    lda B3
+    bne _dm_loop
+    lda B2
+    sta B3
+    lda B1
+    sta B2
+    lda B0
+    sta B1
+    lda #0
+    sta B0
+    tya
+    sec
+    sbc #8
+    tay
+    bne _dm_skip
+    beq _dm_signs                // a is zero: q = r = 0
+
 _dm_loop:
     // (rem:quot) <<= 1
-    jsr shl_b0
+    asl B0
+    rol B1
+    rol B2
+    rol B3
     rol W0
     rol W0+1
     rol W1
@@ -86,46 +122,52 @@ _dm_loop:
     sta W3
     lda W1+1
     sbc B7
-    sta W3+1
     bcc _dm_nosub                // borrow → rem < divisor
-    lda W2
-    sta W0
-    lda W2+1
-    sta W0+1
+    sta W1+1
     lda W3
     sta W1
-    lda W3+1
-    sta W1+1
-    lda B0
-    ora #1
-    sta B0
+    lda W2+1
+    sta W0+1
+    lda W2
+    sta W0
+    inc B0                       // the quotient's bit (bit 0 is 0 after the shift)
 _dm_nosub:
     dey
     bne _dm_loop
 
-    // Apply sign_q to quotient (B0..B3).
+_dm_signs:
     lda $FC
-    bpl _dm_q_pos
-    jsr neg_b0
-_dm_q_pos:
-    // Apply sign_a to remainder (W0:W1).
+    bpl _dm_rsign                // same signs: the truncated quotient is the floor
+    lda W0
+    ora W0+1
+    ora W1
+    ora W1+1
+    beq _dm_qneg                 // exact: only the sign
+    // floor: |q| + 1, rem = |b| - rem
+    inc B0
+    bne !+
+    inc B1
+    bne !+
+    inc B2
+    bne !+
+    inc B3
+!:
+    sec
+    ldx #0
+    ldy #4
+!:
+    lda B4,x
+    sbc W0,x
+    sta W0,x
+    inx
+    dey
+    bne !-
+_dm_qneg:
+    jsr neg_b0                   // the quotient is negative
+_dm_rsign:
     lda $FB
-    bpl _dm_r_pos
-    ldx #W0                      // W0:W1 are 4 contiguous ZP bytes
+    bpl !+
+    ldx #W0                      // the remainder takes the divisor's sign
     jsr neg32_x
-_dm_r_pos:
-
-    // Alloc the quotient, root it, then alloc the remainder. The remainder
-    // in W0:W1 survives the first allocation: it is a raw value (nothing for
-    // GC to move) and the allocators leave the W file alone.
-    jsr alloc_int_b0             // RV = quotient (from B0..B3)
-    rs_push(RV)                  // root quotient across the remainder alloc
-    ldx #W0
-    jsr alloc_int_x              // RV = remainder (from W0:W1)
-
-    // Harvest: RV2 = remainder, RV = quotient (popped from RS).
-    lda RV
-    sta RV2
-    lda RV+1
-    sta RV2+1
-    jmp rs_pop_rv
+!:
+    rts

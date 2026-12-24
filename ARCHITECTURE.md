@@ -48,7 +48,7 @@ The whole kernel is one `admiral.prg` assembled from `src/admiral.asm`, which `#
 |---|---|
 | `$0000-$0001` | CPU port — bank configuration |
 | `$0002-$0056` | **Our zero page** (all in use) — see the next section |
-| `$0057-$008F` | BASIC floating-point workspace (FAC1 `$61`, FAC2 `$69`, CHRGET routine `$73-$8A`). The ROM also scribbles lower, so every ROM FP call saves and restores `$02-$47` |
+| `$0057-$008F` | BASIC floating-point workspace (FAC1 `$61`, FAC2 `$69`, CHRGET routine `$73-$8A`). The ROM also writes twelve bytes below `$48` that are the kernel's; every ROM FP call saves and restores exactly those (`_basic_zp_tab`, `float.asm`) |
 | `$0090-$00FF` | KERNAL zero page (keyboard, IEC). Untouched |
 | `$0100-$01FF` | 6510 hardware stack — the *running* task's; the other task's is in the rest image |
 | `$0200-$03FF` | KERNAL workspace and vectors, with four areas of ours: `$02A8-$02C7` `OUT_BUF` (the first 32 bytes of a string being built by `STR` & co — scratch, see "The renderer"), `$02D0-$02D7` `KROOTS` (4 GC root slots), `$0300` BASIC's error vector → `fp_rom_error`, `$033C-$03DA` the datasette buffer (below) |
@@ -56,16 +56,16 @@ The whole kernel is one `admiral.prg` assembled from `src/admiral.asm`, which `#
 | `$0801-$080C` | BASIC stub: `10 SYS2233` |
 | `$0810-$081F` | Plugin ABI **data directory**: addresses of `NONE`, `TRUE`, `FALSE`, `INT_0`, `INT_1` |
 | `$0820-$08B8` | Plugin ABI **jump table**: 51 three-byte `jmp` slots (`sys.inc`, `systab.asm`). Append-only |
-| `$08B9 … kernel_end` | Kernel code and its variables. Currently ends at `$6FD9` (26 586 bytes) |
-| `HEAP_BASE … NEXT_DATA` | Heap **data**, growing up. `HEAP_BASE` = `kernel_end` rounded up to a page (currently `$6300`) |
+| `$08B9 … kernel_end` | Kernel code and its variables. Currently ends at `$5FEC` (22 509 bytes) |
+| `HEAP_BASE … NEXT_DATA` | Heap **data**, growing up. `HEAP_BASE` = `kernel_end` rounded up to a page (currently `$6000`) |
 | `NEXT_HANDLE … ceiling − $1977` | **Handle table**, growing down |
 | `ceiling − $1977 … ceiling` | The **task area** (6 519 bytes): the stacks of the two tasks, the rest image, the hidden console's cells |
 | `$FFF8` | Handle ceiling in the text configuration |
 | `$FFFA-$FFFF` | NMI / RESET / IRQ vectors, in RAM (the ROM's copies are used when KERNAL is banked in) |
 
-The heap spans the RAM under BASIC ROM (`$A000`), the `$C000` gap, the RAM under I/O (`$D000`) and under KERNAL (`$E000`) — all plain RAM in the steady state. Handles and data share what is left between `HEAP_BASE` and the task area: 33 665 bytes now. **The rule: at least 32 KB in the text configuration** — an `.errorif` in `admiral.asm` fails the build when the kernel or the task area grows past it.
+The heap spans the RAM under BASIC ROM (`$A000`), the `$C000` gap, the RAM under I/O (`$D000`) and under KERNAL (`$E000`) — all plain RAM in the steady state. Handles and data share what is left between `HEAP_BASE` and the task area: 34 433 bytes now. **The rule: at least 32 KB in the text configuration** — an `.errorif` in `admiral.asm` fails the build when the kernel or the task area grows past it.
 
-`BITMAP(TRUE)` restarts the system with the ceiling at `$DC00` (`HEAP_HANDLE_START_GFX`), leaving `$DC00-$FFFF` to a colour matrix, an 8000-byte bitmap and a row table for the graphics libraries (`plugins/gfx/`). The kernel only moves the ceiling (`_heap_apply`, `GFX_CONFIG`); the VIC mode switch is user-space code.
+`BITMAP(TRUE)` restarts the system with the ceiling at `$DC00` (`HEAP_HANDLE_START_GFX`), leaving `$DC00-$FFFF` to a colour matrix, an 8000-byte bitmap and a row table for the graphics libraries (`plugins/gfx/`). `_heap_apply` moves the ceiling (`GFX_CONFIG`), builds the row table, fills the matrix and clears the bitmap. Drawing is user-space code; showing the bitmap is the kernel's (see *Consoles*: the view).
 
 ### The datasette buffer (`$033C-$03DA`)
 
@@ -76,7 +76,8 @@ Tape is never used, so its buffer holds state that must not depend on the PRG's 
 | `$033C-$037B` | `repl_line_buf` — the 64-byte line the line editor is working on (per task: part of the context) |
 | `$037C-$0387` | Set by `task_boot0`: `t_blk` (the two stack blocks, the rest image `ts_img`, the hidden console's cells `con_base`), `fs_floor` / `rs_floor` (the stack guards of the running task) |
 | `$0388-$0393` | Cleared by `task_init`: `t_shell_retry`, `t_wake`, `t_brk`, `t_kwait` (one entry per task), `ts_hwsp`, `ts_two` |
-| `$0394-$03C7` | Free |
+| `$0394-$0399` | The view (`sys.inc`, an address the graphics plugins use): `GFX_VIS`, `VIC_ON` — cleared by `task_init` with the tables —, `GFX_CONFIG` (set by `cold` / `BITMAP`, survives the warm boot), `GFX_MODE`, `GFX_BG`, `GFX_INK3` (set by `_heap_apply` on a graphics boot) |
+| `$039A-$03C7` | Free |
 | `$03C8-$03DA` | The lexer's state outside zero page: `indent_stack` (16), `indent_depth`, `lex_pdepth`, `lex_dict_lvl` (per task: part of the context) |
 
 `task_init` clears its tables in one loop; `lexer_init` sets the lexer's bytes. `$03DB` is `FLOW`, the parser's control-flow byte (see the parser); `$03DC-$03FD` is free (the test harness puts its `parser_eval` stub there).
@@ -116,7 +117,7 @@ Names are `.const`s in `src/defs.asm`.
 | `RESERVED_HEAD`, `RESERVED_TAIL` | `$2B`, `$2D` | 2, 2 | Live-handle list |
 | `GC_DEST` | `$2F` | 2 | Compaction destination; also `mem_copy_down`'s destination |
 | — | `$30` | 1 | Scratch (`REPLACE`) |
-| `RV2` | `$31` | 2 | Second return value (`int_divmod`'s remainder) — volatile |
+| `RV2` | `$31` | 2 | Scratch outside the saved register file (the dict a `dict_find` walk is in, the lexer's string copy) — volatile |
 | `SCREEN_ROW`, `SCREEN_COL` | `$33`, `$34` | 1, 1 | Cursor |
 | `LEX_SRC_HANDLE` … `LEX_INDENT_CURRENT` | `$35-$41` | 13 | Lexer state: source handle, four payload pointers, token kind, indent |
 | `CURRENT_SCOPE`, `ROOT_SCOPE` | `$42`, `$44` | 2, 2 | Scope dicts |
@@ -132,7 +133,7 @@ Three groupings matter:
 
 - **Per task** — `$02-$1F` and `$31-$47`. A task switch swaps exactly these (plus the lexer's non-ZP state and the line editor) with the rest image.
 - **Shared** — `$20-$30` and `$48-$4C`: one heap, one screen.
-- **Not safe across a ROM float call** — `$4E` and above: BASIC's `FPWRT` parks an exponent at `$4E-$52`. Only transient pointers live there. `CON_VIS`/`CON_ON` are below it and outside the `$02-$47` range that `float.asm` saves and restores, because the IRQ writes `CON_VIS` and a restore would undo that.
+- **Not safe across a ROM float call** — `$4E` and above: BASIC's `FPWRT` parks an exponent at `$4E-$52`. Only transient pointers live there. `CON_VIS`/`CON_ON` are below it and not among the bytes `float.asm` saves and restores around a ROM call (`_basic_zp_tab`) — the IRQ writes `CON_VIS`, and a restore would undo that.
 
 **Register discipline (V4').** `W0..W3` and `B0..B7` are preserved across every V4' call. `RV`, `RV2` and `A` are volatile: read them before the next call. Leaf helpers document their own clobbers.
 
@@ -210,11 +211,18 @@ Both stacks are guarded. `preamble` compares `FP` against `fs_floor` (the bottom
 
 ### Integers
 
-Fixed 32-bit, signed, wrapping mod 2³² — a decision recorded in `PLANS/fixed-32-integers.md`. Only division by zero traps; float → int conversion wraps too. An operation loads its operands into `B0..B3` and `B4..B7` (`int_load_a`, `int_load_b` — INT, or BOOL as 1/0, anything else `ERR_TYPE`), computes in place and boxes the result with `alloc_int_b0`, which takes a handle and nothing from the data heap. The binary operations (`int_add`, `int_sub`, `int_mul`, `int_div` / `int_divmod`, `int_mod`, the bitwise ones, the shifts) build **no frame**: `int_enter2` takes both operands off RS, and the operation runs in the caller's register file, all of which it may clobber — what the parser's LEDs want. A caller that keeps registers across the call (`RND`, `int_pow`) uses the framed twins `int_add_f`, `int_sub_f`, `int_mul_f`, `int_mod_f`. `int_div` is `int_divmod` with the remainder ignored; `int_mod` wraps it. A decimal literal is accumulated by `int_parse_dec`, in one byte while the value is below 26.
+Fixed 32-bit, signed, wrapping mod 2³² — a decision recorded in `PLANS/fixed-32-integers.md`. Only division by zero traps (and a negative shift count: `ERR_OVERFLOW`); float → int conversion wraps too. An operation loads its operands into `B0..B3` and `B4..B7` (`int_load_a`, `int_load_b` — INT, or BOOL as 1/0, anything else `ERR_TYPE`), computes in place and boxes the result with `alloc_int_b0` / `alloc_int_x`, which take a handle and nothing from the data heap. Every binary operation (`int_add`, `int_sub`, `int_mul`, `int_div`, `int_mod`, `int_pow`, the bitwise ones, the shifts) builds **no frame**: `int_enter2` takes both operands off RS, and the operation runs in the caller's register file, all of which it may clobber — what the parser's LEDs want. A caller with something to keep parks it on RS (`RND`).
+
+The arithmetic itself is on raw values, so a routine that multiplies or divides more than once makes one object, at its end: `mul32` (`int_mul.asm`; shift-add that stops when the multiplier runs out of bits) and `divmod32` (`int_divmod.asm`; restoring division of the magnitudes that skips the dividend's leading zero bytes, then the signs). **Division is floored**, like Python's and like the float operations: the quotient rounds toward minus infinity and the remainder has the divisor's sign (`-7 // 2` is `-4`, `-7 % 3` is `2`); `/` on two integers is the same operation. `int_div` and `int_mod` are `divmod32` plus one allocation each. `int_pow` squares through `mul32` with its running power in `OUT_BUF`; a negative exponent gives 0 (1 or -1 for those bases, `ERR_DIV_ZERO` for 0). A decimal literal is accumulated by `int_parse_dec`, in one byte while the value is below 26.
 
 ### Floats
 
-`float.asm` wraps the BASIC ROM: unpack operands into FAC1/FAC2, call the ROM routine through one shared envelope (`basic_op` → `_fp_basic_xy`: save `$02-$47`, set `ARISGN`, bank in, call, bank out, restore), pack FAC1 into a new object. `FIN` parses text (`str_to_float`, which rejects anything that is not wholly a number), `FOUT` prints.
+`float.asm` wraps the BASIC ROM: operands into FAC1/FAC2, the ROM routine through one shared envelope (`basic_op` → `_fp_basic_xy` / `_fp_basic_envelope`: save the ROM's zero-page writes, set `ARISGN`, bank in, call, bank out, restore), FAC1 packed into a new object. `FIN` parses text (`str_to_float`, which rejects anything that is not wholly a number), `FOUT` prints.
+
+- **The binary operations take any two numbers and build no frame.** `float_add` / `_sub` / `_mul` / `_pow` are an address and one shared body (`_fp_binop`); `float_div`, `float_floordiv` and `float_mod` share `_fp_load_divide`. An operand that is an INT or a BOOL is put into the FAC by hand (`_num_w0_to_fac1` / `_fac2`: its magnitude as the mantissa of a number with exponent `$A0`, shifted up until the top bit is set — exact, a few hundred cycles), so mixed arithmetic makes no conversion object: `A + F` is one allocation. They clobber `W0`, `W2`, `B0..B5` of the caller. `int_to_float` (what `FLOAT()` calls) is the same loader plus the allocation.
+- **No ROM where none is needed.** `float_neg` flips the sign byte; `float_cmp` compares sign, exponent and mantissa — it never subtracts, so `1E38 > -1E38` cannot overflow, and it allocates nothing.
+- **The ROM's zero page.** The FP code keeps its own state at `$4E-$72` but also writes twelve bytes below `$48` that are the kernel's (`$07`, `$12`, `$22-$2A`, `$47`); `_basic_zp_save` / `_basic_zp_restore` bracket every call with exactly those (`_basic_zp_tab`, ~220 cycles each way where saving all of `$02-$47` took 987). `tests/test_operators.py` walks the ROM from every `BASIC_*` entry of `defs.asm` and compares the whole of `$02-$47` around every call of a set of programs, so a new entry that writes a new byte fails a test, not a program.
+- **FAC1's rounding byte** (`FACOV`, `$70`) is cleared wherever FAC1 is loaded from an object: the ROM leaves the last operation's residue there and `FADDT` / `FMULTT` would take it for bits of the new operand.
 
 A ROM error — overflow, illegal quantity, division by zero — would normally print a BASIC error and drop to `READY.`. BASIC leaves through the vector at `$0300`, which boot points at `fp_rom_error`: it restores `$01` and zero page and panics with `ERR_DIV_ZERO` or `ERR_OVERFLOW`.
 
@@ -247,12 +255,14 @@ A **dict** is the same array with a binary search on top (`dict_find`, in `val_c
 ### Equality, ordering, truth (`val.asm`)
 
 - **Numbers are one class.** INT, BOOL (1 / 0) and FLOAT compare by value with each other, in both routines: `1 == 1.0`, `TRUE == 1`, `2 < 2.5`, and therefore `1.0 IN [1]` and `D[1.0]` finding the key `1`. `type_class` maps a type tag to its comparison class (`is_num_type` asks only "a number?").
-- `val_eq` — a frameless front answers the two cheapest cases (the same handle; two INTs, compared from their handles — what `X IN list` and `==` on numbers mostly ask), the rest takes the V4' body: same handle → equal; different classes → not equal; numbers through `val_cmp`; containers element-wise; everything else by length and bytes.
-- `val_cmp` — `$FF` / `0` / `1`. Different classes order by class: numbers first, then the other types by tag. Two INTs — every `I < N` — are compared straight from their handles by a frameless front (about 200 cycles; it uses `RV` and `GC_DEST`, no W/B register); everything else takes the V4' body: two numbers without a FLOAT as 32-bit integers, with one through `float_cmp` (which converts an integer operand in FAC and allocates nothing), strings bytewise (`str_cmp`), containers element-wise with the shorter one first.
+- `val_cmp` — `$FF` / `0` / `1`. A frameless front (it uses `A`, `Y`, `RV` and `GC_DEST`, no W/B register) decides what needs no look at a payload: two INTs — every `I < N` — straight from their handles (about 200 cycles); two values of different classes from the class tags (numbers first, then the other types by tag: `X == NONE`, `K != ""`); one object compared with itself. Everything else takes the V4' body: two numbers without a FLOAT as 32-bit integers, with one through `float_cmp`, strings bytewise (`str_cmp`), containers element-wise with the shorter one first.
+- `val_eq` — `val_cmp`, and "equal" when it says neither less nor greater: one definition of equality for `==`, `IN`, `INDEX` and the dict keys.
 - `str_cmp` — the leaf under both: two byte strings given as pointer + 16-bit length (W2 / B0:B1 and W3 / B2:B3), unsigned bytes, the shorter one first on a common prefix. No frame; about 75 cycles for a short name.
 - `val_truthy` — NONE false; INT by value; BOOL and FLOAT by their first payload byte; anything else by length.
 
-The comparison operators call `val_cmp` / `val_eq` directly — no promotion in the parser, no temporary float. (Arithmetic still promotes: `cast_common_number_type`, `parser.asm`, with a fast path for two INTs.) Dict keys are kept in `val_cmp` order, so the numeric keys of a dict are one ordered run before its strings.
+`val_cmp` and `val_eq` keep the W/B file and allocate nothing (`dict_search`, the sort and the sequence compare hold raw pointers across them; `SYS_VAL_CMP` is plugin ABI).
+
+Neither comparison nor arithmetic promotes in the parser: `num_pair` only looks whether one of the two operands is a FLOAT and sends the pair to the float or the integer routine, which type-check where they read (`ERR_TYPE` for anything that is no number). Dict keys are kept in `val_cmp` order, so the numeric keys of a dict are one ordered run before its strings.
 
 ## Calling convention (V4')
 
@@ -336,7 +346,9 @@ The routines below exist so that a sequence is written once. Reach for them befo
 | `kbd_getin` (keyboard) | One non-blocking KERNAL `GETIN` with the bank flip; leaf |
 | `int_enter2` (int_util) | Entry of a frameless binary integer operation: both operands off RS into B0..B3 / B4..B7 |
 | `alloc_int_b0`, `alloc_int_x` (alloc), `int_post_b0` (int_util) | Box B0..B3 (or the four ZP bytes at X) as an INT; the same, then the V4' return |
-| `int_add_f`, `int_sub_f`, `int_mul_f`, `int_mod_f` (int_util) | The binary operation in a frame of its own, for a caller that keeps registers |
+| `mul32` (int_mul), `divmod32` (int_divmod) | 32-bit multiply / floored divide + remainder on raw values in B0..B7: no RS, no allocation |
+| `num_pair` (parser) | The two operands of an arithmetic operator: Z = 1 when one is a FLOAT |
+| `_num_w0_to_fac1`, `_num_w0_to_fac2` (float) | Any number (INT / BOOL / FLOAT) in W0 into FAC1 / FAC2, no allocation, no ROM |
 | `int_load_a`, `int_load_b` (int_util) | W0 → B0..B3, W1 → B4..B7, type-checked |
 | `shl_b0`, `neg_b0`, `int_abs_b0` (int_util) | 32-bit shift, negate, absolute value of B0..B3 |
 | `array_index` (array) | Checked subscript |
@@ -378,7 +390,7 @@ Data is bump-allocated upward from `HEAP_BASE`; handles are carved downward from
 | `alloc_str` | `alloc` with `TYPE_STR` |
 | `alloc_inline_int`, `alloc_int_b0`, `alloc_int_x` | W2:W3 / B0..B3 / the four zero-page bytes at X → a `TYPE_INT` handle. No data, no frame |
 | `heap_carve_payload` | Bump `NEXT_DATA` without a handle (used when a loaded placeholder becomes a real object) |
-| `heap_realloc` | Grow the object on RS top to `ALLOC_SIZE` bytes: in place when it is the topmost block, otherwise carve, copy and `_relink_to_tail`. Returns A = 0 instead of panicking when there is no room. List growth and the editor's buffer use it |
+| `heap_realloc` | Resize the object on RS top to `ALLOC_SIZE` bytes. Larger: in place when it is the topmost block, otherwise carve, copy and `_relink_to_tail`; returns A = 0 instead of panicking when there is no room. Smaller: `H_SIZE` alone is lowered — the tail is free at the next compaction, and it cannot fail. List growth and the editor's buffer use it (the editor returns its buffer cut to the text) |
 | `_relink_to_tail` | Move a handle whose `H_PTR` just became the highest to the tail of the reserved list, keeping the list sorted |
 
 **Room check.** `need = ALLOC_SIZE + O_HEADER (+ SIZEOF_HANDLE when the free list is empty)` must fit in `NEXT_HANDLE − NEXT_DATA`. On failure the allocator runs `gc_collect` once and checks again; a second failure is `ERR_OOM`. Callers never test the result.
@@ -419,8 +431,8 @@ The other task is not involved: its stacks, its console and its shell stay as th
 | Code | Name | Raised by |
 |---|---|---|
 | `$01` | `ERR_OOM` | Allocation after a GC retry; a string result longer than 64 KB |
-| `$02` | `ERR_DIV_ZERO` | `int_divmod`; float division by zero |
-| `$03` | `ERR_OVERFLOW` | Any other BASIC ROM float error (`EXP(1000)`, `LOG(-1)`, `SQRT(-1)`); `CHR` outside 0..255. Integer arithmetic never raises it |
+| `$02` | `ERR_DIV_ZERO` | `divmod32` (`/`, `//`, `%`), `0 ** -n`; float division by zero |
+| `$03` | `ERR_OVERFLOW` | Any other BASIC ROM float error (`EXP(1000)`, `LOG(-1)`, `SQRT(-1)`); `CHR` outside 0..255; a negative shift count. Integer arithmetic otherwise never raises it |
 | `$04` | `ERR_LEX` | The lexer: an illegal character, an unterminated string, a malformed number, indentation too deep |
 | `$05` | `ERR_TYPE` | Wrong operand or argument type, unknown method, text that is not a number in `INT` / `FLOAT` |
 | `$06` | `ERR_ARITY` | Wrong number of arguments |
@@ -443,8 +455,8 @@ A pull tokenizer over a `TYPE_STR`. One current token lives in zero page as a ki
 - **Dispatch.** One 128-byte table, `lex_class`, holds per character two flag bits (identifier char, hex digit) and a 6-bit code. A code below `LEX_NH` indexes nine handlers (end, newline, comment, string, letter, digit, `.`, `!`, illegal). Any other code *is* a token kind: punctuation is emitted straight from the table, and one routine, `_lh_op`, derives every operator form from the kind of the bare operator — `op=` is the kind plus a constant, `<=` `>=` the kind plus one, and `**` `//` `<<` `>>` come from a four-entry table. `.errorif`s pin the token numbering this relies on.
 - **Escapes.** `\n` `\r` `\t` `\\` `\"` `\'` `\0` `\xNN`, the letter in either case (`_lex_esc_find` folds it): `\N` and `\X4A` are what an unshifted C64 keyboard types, and what the pack tools store on the disk.
 - **Keywords.** A generated table bucketed by first letter (`kw_idx` / `kw_tab`, see "Static name tables" below). A one-char name, and a name whose first letter starts no keyword, are settled by the index alone; any other identifier is compared against that letter's records — one to four, most of them rejected by their length byte — by `name_scan1`. The check costs about 150 cycles per identifier of two letters or more (it was about 360 when the table was grouped by length and a record was skipped char by char).
-- **Lines.** A line end (LF or CR) is `TK_NEWLINE`; `_lex_next_line` then runs on to the first line with content, blank and comment-only lines being transparent, and `_lex_set_indent_target` turns that line's column into a depth through `indent_stack`. `lexer_next` emits one `TK_INDENT` / `TK_DEDENT` per call until the current depth meets it. The end of the source counts as a line at column 0.
-- **Skipping.** `lexer_skip_block` skips an indented block as text: a string cannot hold a line end and no expression spans lines, so a block is exactly the lines at its depth or deeper, and those are measured rather than tokenized. What is skipped is therefore not checked for lexical errors.
+- **Lines.** A line end (LF or CR) is `TK_NEWLINE`; `_lex_next_line` then runs on to the first line with content, blank and comment-only lines being transparent, and `_lex_set_indent_target` turns that line's column into a depth through `indent_stack`. `lexer_next` emits one `TK_INDENT` / `TK_DEDENT` per call until the current depth meets it. The end of the source counts as a line at column 0. **Inside brackets a line end is white space**: while `lex_pdepth` (open `(` / `[`) or `lex_dict_lvl` (a dict literal the parser is in) is non-zero, `_lh_newline` consumes the line end, the blank and comment lines after it and the next line's indentation, and goes on to the next token — no `TK_NEWLINE`, no change of depth. The parser therefore knows nothing about layout inside a literal or a call (it restores `lex_dict_lvl` before it consumes a literal's closing `>`, so the line end after it counts again).
+- **Skipping.** `lexer_skip_block` skips an indented block as text: a string cannot hold a line end, so a block is the lines at its depth or deeper, and those are measured rather than tokenized. What is skipped is therefore not checked for lexical errors — and a bracketed expression that spans lines must keep its continuation lines at the block's depth or deeper to be skipped with it.
 - **Snapshots.** `lexer_save` pushes the whole state as one 32-byte block on FS: 13 bytes of zero page with the four pointers turned into offsets, 19 bytes of indent and nesting state. `lexer_reload` returns to the snapshot and keeps it — a loop returns to its head this way for every iteration — `lexer_restore` returns and pops, `lexer_drop` pops unused. Loops and function calls nest by stacking snapshots.
 
 ### Parser (`parser.asm`)
@@ -467,7 +479,7 @@ A Pratt parser with no tree: `nud_*` (prefix) and `led_*` (infix) handlers take 
 - **Control flow** is one byte, `FLOW` (`$03DB`): `BREAK`, `CONTINUE` and `RETURN` set it, every suite stops as soon as it is non-zero, and the loop (`_loop_flow`) or the call (`run_stmts`) it belongs to clears it. `RETURN`'s value stays in `RV`. Nothing is allocated, and a statement's result is never tested for being a control marker. `BREAK` / `CONTINUE` that reach the end of a function body or of the program are `ERR_SYNTAX`; a top-level `RETURN` ends the program. The byte is 0 whenever a task can be switched out — at a statement boundary and inside an expression — so one cell serves every task; `task_init` and `error_handler` clear it.
 - **Dict literals** are written `<k: v, ...>`. While one is open at the current nesting depth, `_lbp_cur` gives `<`, `>`, `<<`, `>>` no binding power, so the `>` closes the literal; inside parentheses or brackets they are operators again (`lex_pdepth`, `lex_dict_lvl`).
 - `X NOT IN C` is an operator of its own (`led_not`, the comparison level); `NOT X IN C` still works.
-- Comparisons do not chain: after its right operand a comparison (`<` `<=` `>` `>=` `==` `!=`) checks the next token, and another operator of the comparison level is `ERR_SYNTAX` — `A < B < C` would otherwise compare the truth value of `A < B` with `C`.
+- Nothing of the comparison level chains: after its right operand a comparison (`<` `<=` `>` `>=` `==` `!=`), `IN` / `NOT IN` and `IS` / `IS NOT` check the next token (`_cmp_end`), and another operator of the level is `ERR_SYNTAX` — `A < B < C` would otherwise compare the truth value of `A < B` with `C`, and `X IN L == TRUE` would be no clearer.
 - After a `.` any keyword is an attribute name (`O.IN`, `O.PRINT`).
 - `TRY`, `EXCEPT`, `FINALLY` and `RAISE` are lexed as keywords but have no statement behind them (reserved: `ERR_SYNTAX`).
 
@@ -534,16 +546,19 @@ Exactly two tasks, and both are shells: task 0 and task 1, each with its own con
 
 ### Interrupts (`admiral.asm`)
 
-- **IRQ** (jiffy, ~60 Hz): poll RUN/STOP directly from the CIA, detect the CTRL+C= chord (`con_next`), run KERNAL's `SCNKEY`, count the time slice and the `SLEEP` timers down. It only writes bytes — no allocation, no screen copy.
+- **IRQ** (jiffy, ~60 Hz): poll RUN/STOP directly from the CIA, detect the CTRL+C= chord (`con_next`), run KERNAL's `SCNKEY`, take F8 out of the key buffer (`GFX_VIS ^= 1` in the graphics configuration), count the time slice and the `SLEEP` timers down. It only writes bytes — no allocation, no screen copy.
 - **NMI** (RESTORE): pause everything with a red border until pressed again; ignored while a disk operation is in flight (`PAUSE_BLOCKED`).
 
 ## Consoles (`console.asm`, `screen.asm`)
 
 One fullscreen 40×25 text console per task; console N belongs to task N, for good. Nothing names a console: a task prints on its own, and there is no call that opens or closes one (`SYS_CONSOLE`, the plugin slot from the time a task had to ask, is an `rts`). Two zero-page bytes: `CON_VIS`, the console the user wants shown and the only one whose task reads keys, and `CON_ON`, the console whose cells are actually in `$0400`. The cells of the other one are in the task area (`con_base`).
 
-- The CTRL+C= chord only flips `CON_VIS` (`con_next`, in the IRQ). `con_service` — the first thing `task_switch` does — acts when `CON_VIS ≠ CON_ON`: it swaps the 1000 screen cells with the hidden ones in place and refills colour RAM.
+- The CTRL+C= chord only flips `CON_VIS` and clears `GFX_VIS` (`con_next`, in the IRQ). `con_service` — the first thing `task_switch` does — acts when `CON_VIS ≠ CON_ON`: it swaps the 1000 screen cells with the hidden ones in place, then applies the view, which refills colour RAM.
 - `screen.asm` writes through `scr_row_offset_to_w2`, which picks `$0400` or the hidden cells *on every row access* (`ts_cur == CON_ON`). No pointer is cached, and the hidden cells are not a heap object, so neither the GC nor a switch leaves anything to refresh.
-- Keyboard: `kbd_getchar` gives way until `ts_cur == CON_VIS`; `KEY()` returns `NONE` on the hidden console.
+- Keyboard: `kbd_getchar` serves a pending switch itself (`con_service`) and gives way until `ts_cur == CON_ON` — so a task that got a key from it has its cells in `$0400` (the one case in which a plugin may write the screen directly; `EDIT` itself goes through the row slot). `KEY()` goes by `CON_VIS` and returns `NONE` on the hidden console.
+- **The view.** In the graphics configuration the VIC shows either the text screen or the bitmap. There is one bitmap and it belongs to neither task: both draw into it. `GFX_VIS` is the view wanted, `VIC_ON` the view applied; `con_service` compares them after the cell swap and calls `view_apply` (screen.asm), the only code that writes the VIC mode registers, the CIA2 bank bits and colour RAM. Text: bank 0, `$D018` = `$15`, `COLOR_BG`, colour RAM = `COLOR_FG`. Bitmap: bank 3, `$D018` = `$78`, `$D016` = `GFX_MODE`, `$D021` = `GFX_BG`, colour RAM = `GFX_INK3`. Colour RAM cannot be moved and both views need it, so it is refilled on every change — which is why multicolor ink 3 is one colour, not one per cell.
+- Who changes `GFX_VIS`: F8 (IRQ; toggles, over whichever console), the chord (clears: it always shows a console), `error_handler` (clears, when the failing task is the one with the keyboard — the message is on its console), and the graphics libraries' `SHOW` (sets / clears, only when the calling task has the keyboard). A library that changes `GFX_MODE` or `GFX_INK3` stores `VIEW_STALE` in `VIC_ON`, and the view is applied again.
+- Under the bitmap nothing else changes: both tasks print on their consoles, `CON_VIS` still names the task that reads keys and that RUN/STOP breaks, and that task's cells are in `$0400`.
 
 ## Disk (`disk.asm`)
 
@@ -578,8 +593,8 @@ A plugin is a `TYPE_CODE` object: machine code loaded from disk (`EDIT`, `SORT`,
 - **GC cost.** A mark + sweep every 256 allocations is 6–9 % of the cycles of an allocation-heavy loop; the mark phase repeats whole passes over the reserved list (see `PLANS/optimization-todo.md`, E1).
 - **`_relink_to_tail`** walks the singly linked reserved list to find the predecessor — O(N) per list growth and per loaded container.
 - **Quadratic corners**: GC tracing (repeated passes), `SAVE`/`LOAD` ID lookup.
-- **Buffers inside the image**: `_basic_zp_buf` (70 bytes) and `str2float_buf` (25) are zero-filled bytes in the PRG that could live in free low RAM.
-- **Test-only code in the kernel**: a few routines are called only by tests (`float_alloc`, for one).
+- **Buffers inside the image**: `_basic_zp_buf` (12 bytes) and `str2float_buf` (25) are zero-filled bytes in the PRG that could live in free low RAM.
+- **Floats are truncated, not rounded, when packed**: `_fp_pack_from_fac1` drops FAC1's rounding byte where BASIC's own `MOVMF` rounds to nearest, so a result can be one unit in the last place below what BASIC V2 would store.
 - **Stale plugin slots** cannot be reclaimed — the table is ABI.
 
 ## File layout
@@ -596,12 +611,12 @@ A plugin is a `TYPE_CODE` object: machine code loaded from disk (`EDIT`, `SORT`,
 | `src/handle.asm` | Handle → payload helpers |
 | `src/alloc.asm` | Allocator, `heap_realloc`, reserved-list maintenance |
 | `src/gc.asm` | Mark, sweep, compact, `mem_copy_down` |
-| `src/int_util.asm`, `src/int_*.asm` | 32-bit integer helpers and one file per operation (`add`, `sub`, `mul`, `divmod`, `mod`, `pow`, `negate`, `bitwise`, `shift`, `cmp`, `sgn`), `int_parse` |
+| `src/int_util.asm`, `src/int_*.asm` | 32-bit integer helpers and one file per operation (`add`, `sub`, `mul`, `divmod`, `pow`, `negate`, `bitwise`, `shift`), `int_parse` |
 | `src/float.asm`, `src/str_to_float.asm` | Floats over the BASIC ROM; text → float |
 | `src/str.asm` | String allocation, the substring search (`str_scan`), `str_build` |
 | `src/array.asm`, `src/list.asm`, `src/tuple.asm`, `src/dict.asm` | The container substrate, two allocators, and the dict's search layer |
 | `src/val.asm` | `val_eq`, `val_cmp`, `val_truthy` |
-| `src/statics.asm` | Static handles: `INT_0`, `INT_1`, `TRUE`, `FALSE`, `NONE`, `MISSING`, `FLOAT_ZERO`, `FLOAT_ONE`, the strings the renderers and scopes need |
+| `src/statics.asm` | Static handles: `INT_0`, `INT_1`, `TRUE`, `FALSE`, `NONE`, `MISSING`, `FLOAT_ONE`, the strings the renderers and scopes need |
 | `src/lexer.asm` | Tokenizer, indent tracking, block skip, snapshots |
 | `src/parser.asm` | Expressions, statements, calls, method dispatch, `IMPORT` |
 | `src/assign.asm` | `eval` and `assign` over lazy values |

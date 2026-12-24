@@ -17,21 +17,25 @@
 lib_base:
         jsr SYS_LENTER          // +0 signature (W0 := entry = HIRES_SHOW)
 
-// ===== HIRES_SHOW: VIC -> mono hi-res (row table built by BITMAP(TRUE)) ====
+// ===== HIRES_SHOW: the bitmap view is mono hi-res; show it ==================
+// The kernel owns the VIC (sys.inc, "The view"): this only says what the
+// bitmap view is (GFX_MODE) and asks for it (GFX_VIS) — the registers follow
+// at the caller's next yield point, within a time slice. The view changes
+// only when the caller's task has the keyboard; from the other shell SHOW
+// sets the mode and the user gets there with F8. Nothing in the text
+// configuration: there is no bitmap.
 HIRES_SHOW:
-        inc $01                 // I/O in
-        lda $DD02
-        ora #$03
-        sta $DD02
-        lda $DD00
-        and #$FC                // CIA2 bank bits = %00 -> bank 3
-        sta $DD00
-        lda #$78
-        sta $D018               // matrix $DC00, bitmap $E000
-        lda #$3B
-        sta $D011               // BMM+DEN+RSEL
-        lda #$C8
-        sta $D016               // 40-col, MCM=0 (mono)
-        dec $01
+        lda GFX_CONFIG
+        beq hs_done
+        lda #GFX_HIRES
+        sta GFX_MODE
+        lda #VIEW_STALE
+        sta VIC_ON              // a bitmap that is on show changes mode
+        jsr SYS_TASK_CUR
+        cmp CON_VIS
+        bne hs_done
+        lda #1
+        sta GFX_VIS
+hs_done:
         clc                     // unified ABI: C clear = int return (value unused)
         rts

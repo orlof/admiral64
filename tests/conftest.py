@@ -1061,10 +1061,11 @@ ROOT = Path(__file__).resolve().parent.parent
 #   edit_plugin_record — the LOAD()-able TYPE_CODE record (interpreter tests)
 #   edit_plugin_image  — (payload, syms) assembled at EDIT_IMAGE_BASE, for
 #                        unit tests that drive edit_* routines by label.
-# The editor's state is an SB-relative FS-locals block (`.label edit_pos =
-# off`): inject_edit_image points SB at EDIT_STATE_BASE and rebases those
-# offset symbols onto it, so tests read h.sym["edit_pos"] as before. LH
-# points at a fake handle so lcall/ljmp resolve to the injected image.
+# The editor keeps its pointers in zero page (`.label edit_gap_start = W0`,
+# …) and the rest in an SB-relative FS-locals block (`.label lv_shift = 3`):
+# inject_edit_image points SB at EDIT_STATE_BASE and maps the `lv_*`
+# offsets onto it, so tests read h.sym["lv_shift"] as an address. LH points
+# at a fake handle so lcall/ljmp resolve to the injected image.
 
 EDIT_IMAGE_BASE = 0xE000
 EDIT_STATE_BASE = 0xDF00
@@ -1119,9 +1120,13 @@ def inject_edit_image(h: "Harness", image: tuple[bytes, dict[str, int]]) -> "Har
     payload, syms = image
     for i, byte in enumerate(payload):
         h.mpu.memory[EDIT_IMAGE_BASE + i] = byte
+    # Only the plugin's public names: its local labels (`_rd_row`, …) must
+    # not shadow kernel symbols of the same name.
     for name, val in syms.items():
-        # code labels sit in the image; small values are SB-relative offsets
-        h.sym[name] = val if val >= EDIT_IMAGE_BASE else EDIT_STATE_BASE + val
+        if name.startswith("lv_"):
+            h.sym[name] = EDIT_STATE_BASE + val       # a local: SB-relative
+        elif name.startswith("edit_"):
+            h.sym[name] = val                         # a routine, or a zero-page pointer
     # trampolines resolve against (LH)->H_PTR + O_HEADER: fake a code handle
     h.write_word(EDIT_FAKE_HANDLE, EDIT_IMAGE_BASE - 2)
     h.write_word(LH_ZP, EDIT_FAKE_HANDLE)
@@ -1171,8 +1176,11 @@ def seed_gfx(h: "Harness", records: dict[bytes, bytes]) -> "Harness":
 #
 # py65 caveats: no IRQ runs (tests poke CON_VIS / t_brk / TASK_SWITCH_PENDING
 # by hand, run irq_handler once with irq(), or use run_preempted); $D800
-# colour RAM is plain RAM here (only the fill is checked; the handle table
-# must stay outside $D800-$DBFF, see the py65-colour-ram-overlap note).
+# colour RAM and the VIC / CIA2 registers view_apply writes are plain RAM
+# here (only the values are checked; the handle table must stay outside
+# $D000-$DDFF, see the py65-colour-ram-overlap note). Under the graphics
+# ceiling ($DC00) that range is task 0's stack block: there a view change
+# is served only between runs, when the stacks are empty (test_gfx._serve).
 #
 # The second task: _boot() leaves task 0 alone, as the kernel is until
 # shell_main runs. boot1(h, src) creates task 1 and makes src its shell (SH

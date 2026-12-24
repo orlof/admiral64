@@ -3,8 +3,9 @@
 These run the library sources, which LOAD() their TYPE_CODE primitives
 (plugins/gfx/*.asm) from the mocked 1541, and check the primitives' memory
 effects in py65. py65 has no VIC and no $01 banking, but the routines write
-plain RAM — including the VIC registers ($D018 etc., which are just RAM here)
-— so SHOW/CLS/COLOR/PLOT are all verifiable. Actual on-screen rendering is
+plain RAM, so CLS/COLOR/PLOT are all verifiable. SHOW writes no VIC register:
+it describes the bitmap view (GFX_MODE, GFX_VIS — sys.inc) and the kernel's
+con_service applies it, registers that are just RAM here. Actual on-screen rendering is
 confirmed under VICE.
 
 Each test runs in the graphics heap config (handle ceiling $DC00) so the heap
@@ -17,7 +18,7 @@ import os
 
 import pytest
 
-from conftest import seed_gfx
+from conftest import CON_VIS_ZP, run_src, seed_gfx
 
 _EX = os.path.join(os.path.dirname(__file__), "..", "examples")
 
@@ -56,15 +57,47 @@ def h(hd, gfx_records):
 HIRES = _body("hires.admiral", "H")
 
 
-def test_hires_show_sets_vic_and_table(h):
+def _cell(h, name: str) -> int:
+    return h.mpu.memory[h.sym[name]]
+
+
+def _vic(h):
+    m = h.mpu.memory
+    return m[0xD018], m[0xD011], m[0xD016], m[0xDD00] & 0x03
+
+
+def _serve(h):
+    """The caller's next yield point: con_service applies the view. (Its
+    colour-RAM fill lands on task 0's — by now empty — stacks in py65.)"""
+    h.call("con_service", max_steps=200_000)
+
+
+def test_hires_show_asks_for_the_bitmap_view(h):
+    h.mpu.memory[0xD011] = 0x1B
     _run(h, HIRES + "\nH.SHOW()\n0")
-    assert _byte(h, 0xD018) == 0x78          # matrix $DC00, bitmap $E000
-    assert _byte(h, 0xD011) == 0x3B          # BMM+DEN+RSEL
-    assert _byte(h, 0xD016) == 0xC8          # 40-col, mono
-    assert (_byte(h, 0xDD00) & 0x03) == 0x00  # VIC bank 3
+    assert _cell(h, "GFX_MODE") == 0xC8      # 40-col, mono
+    assert _cell(h, "GFX_VIS") == 1
+    assert h.mpu.memory[0xD011] == 0x1B      # the plugin wrote no VIC register
+    _serve(h)
+    assert _vic(h) == (0x78, 0x3B, 0xC8, 0x00)   # matrix $DC00, bitmap $E000, BMM, bank 3
+    assert _cell(h, "VIC_ON") == 1
     # Row table: $FF40[0] = $E000, $FF40[24] = $E000 + 24*320 = $FE00.
     assert h.read_word(0xFF40) == 0xE000
     assert h.read_word(0xFF40 + 48) == 0xE000 + 24 * 320
+
+
+def test_show_from_the_other_shell_sets_the_mode_only(h):
+    """Only the task with the keyboard changes what the user looks at."""
+    h.mpu.memory[CON_VIS_ZP] = 1             # console 1 has the keyboard; task 0 runs
+    _run(h, MC + "\nM.SHOW()\n0")
+    assert _cell(h, "GFX_MODE") == 0xD8 and _cell(h, "GFX_VIS") == 0
+
+
+def test_show_does_nothing_in_the_text_config(hd, gfx_records):
+    seed_gfx(hd, gfx_records)
+    run_src(hd, MC + "\nM.SHOW()\n0", max_steps=30_000_000)
+    assert _cell(hd, "GFX_VIS") == 0 and _cell(hd, "VIC_ON") == 0
+    assert _cell(hd, "GFX_MODE") == 0        # untouched
 
 
 def test_hires_color_fills_matrix(h):
@@ -99,27 +132,59 @@ TEXT = _body("text.admiral", "T")
 MC = _body("mc.admiral", "M")
 
 
-def test_text_show_sets_text_mode(h):
+def test_text_show_leaves_the_bitmap_view(h):
+    _run(h, HIRES + "\nH.SHOW()\n0")
+    _serve(h)
     _run(h, TEXT + "\nT.SHOW()\n0")
-    assert _byte(h, 0xD018) == 0x15          # screen $0400, charset ROM
-    assert _byte(h, 0xD011) == 0x1B          # text (BMM=0)
-    assert _byte(h, 0xD016) == 0xC8          # MCM=0
-    assert (_byte(h, 0xDD00) & 0x03) == 0x03  # VIC bank 0
+    assert _cell(h, "GFX_VIS") == 0 and _cell(h, "VIC_ON") == 1    # asked, not applied yet
+    _serve(h)
+    assert _vic(h) == (0x15, 0x1B, 0xC8, 0x03)   # screen $0400, charset ROM, text, bank 0
+    assert h.mpu.memory[0xD021] == 0x05          # the text background is back
+
+
+def test_text_show_from_the_other_shell_does_nothing(h):
+    h.mpu.memory[h.sym["GFX_VIS"]] = 1
+    h.mpu.memory[CON_VIS_ZP] = 1
+    _run(h, TEXT + "\nT.SHOW()\n0")
+    assert _cell(h, "GFX_VIS") == 1
 
 
 def test_mc_show_sets_multicolor(h):
     _run(h, MC + "\nM.SHOW()\n0")
-    assert _byte(h, 0xD018) == 0x78
-    assert _byte(h, 0xD011) == 0x3B          # BMM+DEN+RSEL
-    assert _byte(h, 0xD016) == 0xD8          # MCM=1
-    assert (_byte(h, 0xDD00) & 0x03) == 0x00  # bank 3
+    assert _cell(h, "GFX_MODE") == 0xD8 and _cell(h, "GFX_VIS") == 1
+    _serve(h)
+    assert _vic(h) == (0x78, 0x3B, 0xD8, 0x00)   # BMM+DEN+RSEL, MCM=1, bank 3
+    assert h.mpu.memory[0xD021] == 0x06          # ink 0: GFX_BG, blue from boot
     assert h.read_word(0xFF40) == 0xE000
 
 
-def test_mc_color_fills_matrix_and_colorram(h):
+def test_show_changes_the_mode_of_a_shown_bitmap(h):
+    _run(h, HIRES + "\nH.SHOW()\n0")
+    _serve(h)
+    assert h.mpu.memory[0xD016] == 0xC8
+    _run(h, MC + "\nM.SHOW()\n0")
+    assert _cell(h, "VIC_ON") == 0xFF            # stale: applied again
+    _serve(h)
+    assert h.mpu.memory[0xD016] == 0xD8 and _cell(h, "VIC_ON") == 1
+
+
+def test_mc_color_fills_matrix_and_leaves_ink3_to_the_kernel(h):
+    # py65: colour RAM is plain RAM, and under the graphics ceiling it is
+    # where task 0's stacks are — check two cells neither stack gets down to.
+    m = h.mpu.memory
+    for a in (0xD800, 0xDA10):
+        m[a] = 0xEE
     _run(h, MC + "\nM.COLOR(C01=1, C10=2, C11=3)\n0")
     assert _byte(h, 0xDC00) == 0x12          # (1<<4)|2
     assert _byte(h, 0xDFE7) == 0x12
+    assert _cell(h, "GFX_INK3") == 0x03
+    assert (m[0xD800], m[0xDA10]) == (0xEE, 0xEE)    # colour RAM is the text view's now
+    assert _cell(h, "VIC_ON") == 0xFF
+
+
+def test_mc_color_reaches_colour_ram_when_the_bitmap_shows(h):
+    _run(h, MC + "\nM.SHOW()\nM.COLOR(C01=1, C10=2, C11=3)\n0")
+    _serve(h)
     assert (_byte(h, 0xD800) & 0x0F) == 0x03  # color RAM low nibble
     assert (_byte(h, 0xDBE7) & 0x0F) == 0x03
 

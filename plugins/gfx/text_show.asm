@@ -17,21 +17,16 @@
 lib_base:
         jsr SYS_LENTER          // +0 signature (W0 := entry = TEXT_SHOW)
 
-// ===== TEXT_SHOW: VIC -> 40x25 text, bank 0, screen $0400, charset ROM =======
+// ===== TEXT_SHOW: leave the bitmap view — back to the text console ==========
+// What F8 does from the keyboard. Only for the task that has the keyboard:
+// the other shell does not change what the user is looking at. The kernel
+// applies the view (sys.inc, "The view").
 TEXT_SHOW:
-        inc $01                 // $34 -> $35 (I/O in)
-        lda $DD02
-        ora #$03
-        sta $DD02
-        lda $DD00
-        ora #$03                // CIA2 bank bits = %11 -> bank 0
-        sta $DD00
-        lda #$15
-        sta $D018               // screen $0400, charset ROM
-        lda #$1B
-        sta $D011               // DEN+RSEL, BMM=0 (text)
-        lda #$C8
-        sta $D016               // 40-col, MCM=0
-        dec $01                 // $35 -> $34
+        jsr SYS_TASK_CUR
+        cmp CON_VIS
+        bne ts_done
+        lda #0
+        sta GFX_VIS
+ts_done:
         clc                     // unified ABI: C clear = int return (value unused)
         rts

@@ -10,6 +10,12 @@
 // task waiting for one gives way on every empty poll, marked t_kwait
 // (task.asm): on the hidden console it is then not runnable at all, so an
 // idle shell takes no time from the other task. Neither routine allocates.
+//
+// kbd_getchar promises more than KEY(): a task that got a key from it has
+// its console's cells in $0400 (a plugin may write the screen directly on
+// the strength of that). So it serves a pending console switch itself before
+// it looks at the keyboard, and goes by CON_ON — where the cells are — not
+// by CON_VIS, which the IRQ may have just flipped.
 // -----------------------------------------------------------------------------
 
 #importonce
@@ -18,9 +24,9 @@
 #import "preamble.asm"
 
 // -----------------------------------------------------------------------------
-// kbd_getchar — blocking: yield until this task's console is the shown one
-// and GETIN returns a non-zero PETSCII byte, then return it in A. V4'.
-//   out: A = PETSCII byte (never 0).
+// kbd_getchar — blocking: yield until this task's console is the one in
+// $0400 and GETIN returns a non-zero PETSCII byte, then return it in A. V4'.
+//   out: A = PETSCII byte (never 0). CON_ON = ts_cur.
 // -----------------------------------------------------------------------------
 kbd_getchar:
     ldx ts_cur
@@ -32,8 +38,12 @@ kbd_getchar_spin:
     // A break request ends the wait (ERR_BREAK). Left unpolled here, a
     // RUN/STOP pressed at an idle prompt stayed latched and broke the NEXT
     // command instead.
-    jsr task_brk_check               // X = ts_cur
-    cpx CON_VIS
+    jsr task_brk_check
+    // The chord may have given this task the keyboard since the last
+    // task_switch (it ran on, hidden): its cells are not in $0400 yet.
+    jsr con_service
+    ldx ts_cur
+    cpx CON_ON
     beq _kgc_read
 _kgc_yield:
     ldx ts_cur

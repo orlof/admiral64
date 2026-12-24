@@ -17,7 +17,7 @@
 lib_base:
         jsr SYS_LENTER          // +0 signature (W0 := entry = MC_COLOR)
 
-// ===== MC_COLOR(c01=W1, c10=W2, c11=W3): matrix nibbles + color RAM ==========
+// ===== MC_COLOR(c01=W1, c10=W2, c11=W3): matrix nibbles + ink 3 =============
 MC_COLOR:
         ldy #0
         lda (W1),y              // c01
@@ -55,29 +55,12 @@ mcc_tail:
         iny
         cpy #$E8
         bne mcc_tail
-        // fill color RAM $D800-$DBE7 (1000) with B5 (needs I/O)
-        inc $01
-        lda #0
-        sta W0
-        lda #$D8
-        sta W0+1
-        ldx #3
-        ldy #0
+        // ink 3 is colour RAM, which the text view uses too: the kernel
+        // fills it with GFX_INK3 whenever the bitmap comes on show. Have the
+        // view applied again in case it is on show now.
         lda B5
-mcc_cpg:
-        sta (W0),y
-        iny
-        bne mcc_cpg
-        inc W0+1
-        dex
-        bne mcc_cpg
-        ldy #0
-        lda B5
-mcc_ctail:
-        sta $DB00,y             // $DB00-$DBE7 (232 bytes)
-        iny
-        cpy #$E8
-        bne mcc_ctail
-        dec $01
+        sta GFX_INK3
+        lda #VIEW_STALE
+        sta VIC_ON
         clc                     // unified ABI: C clear = int return (value unused)
         rts

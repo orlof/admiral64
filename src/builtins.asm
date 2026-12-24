@@ -256,7 +256,7 @@ _bint_value_error:
 // =============================================================================
 // builtin_float(x) — coerce INT / BOOL / FLOAT / STR to TYPE_FLOAT.
 //   FLOAT → return same handle.
-//   INT/BOOL → int_to_float.
+//   INT/BOOL → int_to_float (the one place that needs the number as an object).
 //   STR → str_to_float (BASIC FIN).
 // =============================================================================
 builtin_float:
@@ -279,15 +279,15 @@ _bflt_same:
 // builtin_exp / builtin_log / builtin_sqrt / builtin_sin / builtin_cos /
 // builtin_tan / builtin_atan — INT / BOOL / FLOAT → TYPE_FLOAT.
 //
-// All seven funnel through one body (`_b_trig_body`) that handles the entire
-// arc: preamble, coerce-to-float, unpack into FAC1, bank in BASIC + KERNAL,
-// JSR into a *self-modified* ROM target, bank out, alloc + pack, postamble.
-// Each user-facing entry is a 3-byte stub that loads its index 0..6 into A
-// and falls into `_b_trig_dispatch`, which patches the JSR target from a
-// 7-entry lo/hi table.
+// All seven funnel through one body: each entry is a 3-byte stub that loads
+// its index 0..6 into A and falls into `_b_trig_dispatch`, which patches the
+// envelope's ROM target from a 7-entry lo/hi table, puts the argument into
+// FAC1 (_num_w0_to_fac1: an integer is converted there, no FLOAT object is
+// made for it; anything but a number is ERR_TYPE), calls the ROM and packs
+// the result.
 //
-// Domain errors (LOG(x<=0), SQR(x<0), TAN at π/2 + nπ, EXP overflow) trip
-// BASIC's own error vector — same exposure `**` already has via FPWRT.
+// Domain errors (LOG(x<=0), SQR(x<0), TAN at π/2 + nπ, EXP overflow) leave
+// through BASIC's error vector — fp_rom_error, like `**`'s FPWRT.
 // =============================================================================
 // (Each `.byte $2C` — BIT abs — skips the next entry's `lda #n`: its read
 // of $01A9..$06A9 is RAM, nothing happens.)
@@ -306,52 +306,21 @@ builtin_tan:  lda #5
 builtin_atan: lda #6
               // fall through
 
-// Patch `_fp_basic_target` AFTER coerce, not before — int_to_float (called
-// by the INT-coerce path) internally invokes basic_op(GIVAYF / FADDT / ...),
-// which rewrites the target. Patching first would lose our ROM address.
-// HW-stack PHA/PLA survives preamble_call_1_1_w0 + the coerce subroutine
-// because preamble's own PHAs are balanced 1:1 with PLAs.
 _b_trig_dispatch:
-    pha                              // save index 0..6 across coerce
-    jsr preamble_call_1_1_w0
-    jsr _coerce_arg0_to_rs_float
-    pla
     tax
     lda _b_trig_lo,x
     sta _fp_basic_target+1
     lda _b_trig_hi,x
     sta _fp_basic_target+2
-
-    rs_peek_at(W0, 0)
-    jsr deref_W0_to_W2
-    jsr _fp_unpack_to_fac1
-
+    jsr preamble_call_1_1_w0         // W0 = the argument
+    jsr _num_w0_to_fac1
     jsr _fp_basic_envelope
-
-    jsr _fp_alloc_and_pack
-    jmp postamble
+    jmp _fp_alloc_pack_post
 
 _b_trig_lo:
     .byte <BASIC_EXP, <BASIC_LOG, <BASIC_SQR, <BASIC_SIN, <BASIC_COS, <BASIC_TAN, <BASIC_ATN
 _b_trig_hi:
     .byte >BASIC_EXP, >BASIC_LOG, >BASIC_SQR, >BASIC_SIN, >BASIC_COS, >BASIC_TAN, >BASIC_ATN
-
-// _coerce_arg0_to_rs_float — after preamble_call_1_1_w0, W0 = arg-0 handle.
-// Pushes a TYPE_FLOAT equivalent onto RS:
-//   FLOAT      → push the original handle.
-//   INT / BOOL → int_to_float (BOOL's 1-byte payload reads as a tiny int).
-//   anything else → panic_type. `float(s)` is the explicit STR path.
-_coerce_arg0_to_rs_float:
-    ldy #H_TYPE
-    lda (W0),y
-    cmp #TYPE_FLOAT
-    beq _c2f_float
-    jsr int_load_a                   // ERR_TYPE unless INT / BOOL (B0..B3)
-    jsr arg0_w0_push
-    jsr int_to_float
-    jmp rs_push_rv                   // tail
-_c2f_float:
-    jmp arg0_w0_push                 // tail
 
 // =============================================================================
 // builtin_str(x)  — the text of any value as a TYPE_STR: a string is itself
@@ -381,9 +350,9 @@ builtin_repr:
 //   rnd()              → FLOAT in [0, 1)
 //   rnd(end)           → INT in [0, end)              if end is INT
 //                      → FLOAT in [0, end)            if end is FLOAT
-//   rnd(start, end)    → INT or FLOAT in [start, end). Mixed INT+FLOAT auto-
-//                        casts to FLOAT (via cast_common_number_type), like
-//                        Admiral's `built_in_rnd_2`.
+//   rnd(start, end)    → INT or FLOAT in [start, end): FLOAT if either bound
+//                        is one (num_pair; the float operations take the
+//                        mixed pair as it is), like Admiral's `built_in_rnd_2`.
 //
 // BOOL is rejected with ERR_TYPE in any bounded form (matches Admiral's
 // `ifc c, TYPE_INT + TYPE_FLOAT` check). STR / containers also panic.
@@ -417,20 +386,20 @@ _brnd_two:
     arg_get(1, W0)
     jsr _brnd_push_num
 _brnd_common:
-    jsr cast_common_number_type       // both INT or both FLOAT
-    jsr rs_peek_w0_type
-    cmp #TYPE_FLOAT
+    jsr num_pair                      // Z = 1: a FLOAT among the two
     beq _brnd_float
 
     // -------- INT: start + rand31 % (end - start) --------
+    // (The operations run in this frame's register file: nothing is kept in
+    // it from here on — the operands wait on RS.)
     jsr _brnd_push_end_start          // RS: [args, start, end, end, start]
-    jsr int_sub_f                     // RV = diff (framed: W3 = the args)
+    jsr int_sub                       // RV = diff
     rs_push(RV)                       // RS: [args, start, end, diff]
     jsr _brnd_alloc_rand              // RV = rand31
     jsr _brnd_push_rv_diff            // RS: [.., diff, rand, diff]
-    jsr int_mod_f                     // RV = rand % diff; RS: [.., diff]
+    jsr int_mod                       // RV = rand % diff; RS: [.., diff]
     jsr _brnd_push_start_rv           // RS: [.., diff, start, mod]
-    jsr int_add_f
+    jsr int_add
     jmp postamble
 
 _brnd_float:
@@ -842,8 +811,9 @@ builtin_exec:
 // boot resets the HW stack + RS/FS. The
 // workspace is wiped (it's a restart) — programs/data persist on disk.
 // (Named for the VIC's bitmap mode the reservation enables; this function
-// only sets up the memory map — the actual VIC mode flip happens later via
-// HIRES.SHOW() / MC.SHOW() / TEXT.SHOW() in user-space extensions.)
+// only sets up the memory map. The restart comes up on the text view, with
+// a cleared bitmap behind it: F8 — or HIRES.SHOW() / MC.SHOW() — brings it
+// on show, see "The view" in sys.inc.)
 // =============================================================================
 builtin_bitmap:
     jsr preamble_call_1_1_w0     // W0 = arg0 handle

@@ -75,8 +75,8 @@
 // The token numbering the code below computes with.
 .errorif H_PTR != 0 || O_LEN != 0, "lexer_init reads H_PTR / O_LEN at offset 0"
 .errorif TK_EOF != 0, "_lh_eof emits X = 0"
-.errorif (TK_LPAREN & 1) != 0 || TK_RPAREN != TK_LPAREN + 1 || TK_LBRACK != TK_LPAREN + 2 || TK_RBRACK != TK_LPAREN + 3 || TK_LCURLY != TK_RBRACK + 1, "bracket kinds: open = even, close = odd, below TK_LCURLY"
-.errorif TK_AT >= TK_PLUS || TK_ASSIGN + LEX_NH > LXC_CODE, "punctuation kinds below TK_PLUS, every kind fits the class code"
+.errorif (TK_LPAREN & 1) != 0 || TK_RPAREN != TK_LPAREN + 1 || TK_LBRACK != TK_LPAREN + 2 || TK_RBRACK != TK_LPAREN + 3 || TK_COMMA != TK_RBRACK + 1, "bracket kinds: open = even, close = odd, below TK_COMMA"
+.errorif TK_DOT >= TK_PLUS || TK_ASSIGN + LEX_NH > LXC_CODE, "punctuation kinds below TK_PLUS, every kind fits the class code"
 .errorif TK_LE != TK_LT + 1 || TK_GE != TK_GT + 1, "<= and >= follow < and >"
 .const TK_AUG = TK_AUGASS_BASE - TK_PLUS
 .errorif TK_MINUSEQ != TK_MINUS + TK_AUG || TK_STAREQ != TK_STAR + TK_AUG || TK_SLASHEQ != TK_SLASH + TK_AUG || TK_DSLASHEQ != TK_DSLASH + TK_AUG || TK_PERCENTEQ != TK_PERCENT + TK_AUG || TK_POWEREQ != TK_POWER + TK_AUG, "augmented kinds = plain kind + TK_AUG"
@@ -194,8 +194,8 @@ _ln_match:
     sbc #LEX_NH                  // A = the token kind
     cmp #TK_PLUS
     bcs !op+
-    cmp #TK_LCURLY
-    bcs _lex_emit_adv            // , : ; @
+    cmp #TK_COMMA
+    bcs _lex_emit_adv            // , : ;
     // ( ) [ ] also keep lex_pdepth, the count of brackets open at the current
     // token — what tells expr_a whether a `>` closes the dict literal it
     // is inside or is a comparison in a bracketed sub-expression (`_lbp_cur`).
@@ -348,6 +348,15 @@ _lh_comment:
     tay
     beq _ln_nl_end
 _lh_newline:
+    // Inside brackets — `(` `[` (lex_pdepth) or a dict literal's `<`
+    // (lex_dict_lvl, set by the parser) — a line end is white space: no
+    // token, and the next line's indentation means nothing.
+    lda lex_pdepth
+    ora lex_dict_lvl
+    beq !+
+    jsr _lex_next_line
+    jmp lexer_next
+!:
     jsr _lex_next_line           // X = column of the next content line
     bne _ln_nl_set
 _ln_nl_end:
@@ -431,9 +440,11 @@ _lex_set_indent_target:
 //   in:  the current token is the TK_INDENT that opens the block.
 //   out: the lexer is where token-by-token skipping to the matching DEDENT
 //        would have left it: that DEDENT consumed, the token after it current.
-// A string cannot hold a line end and no expression spans lines, so a block is
-// exactly the lines that stay at its depth or deeper; they are measured, not
-// tokenized. (What is skipped is therefore not checked for lexical errors.)
+// A string cannot hold a line end, so a block is the lines that stay at its
+// depth or deeper; they are measured, not tokenized. (What is skipped is
+// therefore not checked for lexical errors — and a bracketed expression that
+// spans lines must keep its continuation lines at the block's depth or deeper
+// to be skipped with it: here the brackets are not seen.)
 // Leaf. Clobbers A, X, Y.
 // -----------------------------------------------------------------------------
 lexer_skip_block:
@@ -708,13 +719,10 @@ _lh_letter:
     .if (c == $3C) { .eval v = LEX_NH + TK_LT }
     .if (c == $3D) { .eval v = LEX_NH + TK_ASSIGN }
     .if (c == $3E) { .eval v = LEX_NH + TK_GT }
-    .if (c == $40) { .eval v = LEX_NH + TK_AT }
     .if (c == $5B) { .eval v = LEX_NH + TK_LBRACK }
     .if (c == $5D) { .eval v = LEX_NH + TK_RBRACK }
     .if (c == $5E) { .eval v = LEX_NH + TK_CARET }
-    .if (c == $7B) { .eval v = LEX_NH + TK_LCURLY }
     .if (c == $7C) { .eval v = LEX_NH + TK_PIPE }
-    .if (c == $7D) { .eval v = LEX_NH + TK_RCURLY }
     .if (c == $7E) { .eval v = LEX_NH + TK_TILDE }
     .return v
 }

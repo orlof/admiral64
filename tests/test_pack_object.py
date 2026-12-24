@@ -51,7 +51,9 @@ def test_pack_then_load_hires_dict(hd, gfx_records):
     hd.rs_push(handle)
     hd.call("parser_eval", max_steps=30_000_000)
 
-    # SHOW set VIC registers; COLOR filled the matrix; PLOT and DRAW set bits.
-    assert hd.mpu.memory[0xD018] == 0x78
+    # SHOW asked for the hi-res bitmap view (the kernel applies it: no VIC
+    # register here); COLOR filled the matrix; PLOT and DRAW set bits.
+    assert hd.mpu.memory[hd.sym["GFX_MODE"]] == 0xC8
+    assert hd.mpu.memory[hd.sym["GFX_VIS"]] == 1
     assert hd.mpu.memory[0xDC00] == 0x76                # (7<<4)|6
     assert hd.mpu.memory[0xE000] == 0xF0                # PLOT(0,0) | DRAW(0..3, 0)

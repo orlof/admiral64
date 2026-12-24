@@ -119,19 +119,6 @@ NONE_OBJ:
 
 .label MISSING = NONE + 4
 
-// FLOAT_ZERO — pre-allocated 0.0 for cheap "is x zero?" pivots and as a
-// default initialiser. Packed MS-Basic zero is 5 bytes of $00 (exp=0 means
-// the value is exactly zero).
-FLOAT_ZERO:
-    .word FLOAT_ZERO_OBJ
-    .word 7                  // O_HEADER + 5
-    .word 0
-    .byte TYPE_FLOAT
-    .byte 0
-FLOAT_ZERO_OBJ:
-    .word 5                  // O_LEN = 5
-    .byte $00, $00, $00, $00, $00
-
 // FLOAT_ONE — packed 1.0. Exp = $81 (excess-128 form of 2^0 = 1); mantissa
 // MSB byte $00 (sign clear; hidden bit implicit); rest zero.
 FLOAT_ONE:

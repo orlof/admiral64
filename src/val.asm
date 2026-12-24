@@ -1,20 +1,19 @@
 // -----------------------------------------------------------------------------
-// val.asm — generic equality (val_eq) and 3-way comparison (val_cmp).
+// val.asm — the 3-way comparison of any two values (val_cmp), equality on
+// top of it (val_eq), truthiness, and the byte-string compare they share.
 //
-// Both routines share the same dispatch shape:
-//   1. Same handle? → trivially equal.
-//   2. Cross-type? → val_eq returns 0; val_cmp orders by type-tag.
-//   3. Same type → per-type body.
-//
-// Type-specific bodies:
-//   TYPE_INT  → val_cmp's frameless front (signed 32-bit, inline values)
-//   TYPE_STR  → byte-wise lexicographic (unsigned)
-//   TYPE_BOOL → byte compare (TRUE=1, FALSE=0)
-//   TYPE_NONE → always equal (only one NONE; reaches here only via two
-//               distinct NONE-typed handles, which are still semantically equal)
-//   TYPE_TUPLE / TYPE_LIST / TYPE_DICT → element-wise recursion. Dict's
-//               elements are 2-tuples, so the recursion bottoms out via
-//               tuple → key/value, naturally.
+// val_cmp's dispatch:
+//   1. Two INTs → signed 32-bit, straight from the handles (no frame).
+//   2. Different type classes → the class tags decide (no frame).
+//   3. The same handle → equal (no frame).
+//   4. One class → its body:
+//        numbers    INT with BOOL as integers; anything with a FLOAT in
+//                   float_cmp (by value, no conversion object)
+//        STR / NAME / CODE → byte-wise lexicographic (unsigned), str_cmp
+//        TUPLE / LIST / DICT → element-wise recursion (a dict's elements
+//                   are its pairs, so the recursion bottoms out via
+//                   tuple → key / value)
+//        NONE       always equal
 // -----------------------------------------------------------------------------
 
 #importonce
@@ -110,7 +109,7 @@ is_num_type:
     rts
 
 // _val_ab — the two operands on RS, left there: RV = a (the deeper one),
-// GC_DEST = b. The entry of val_eq's and val_cmp's frameless fronts.
+// GC_DEST = b. The entry of val_cmp's frameless front.
 //   clobbers: A, Y.
 _val_ab:
     ldy #0
@@ -129,150 +128,23 @@ _val_ab:
 
 // =============================================================================
 // val_eq — boolean equality. Returns A = 1 if equal, 0 otherwise.
-//   in: RS — a (deeper), b (top).
-// Numbers are equal by value across INT / BOOL / FLOAT; every other pair of
-// different types is unequal. Allocates nothing.
+//   in: RS — a (deeper), b (top). Both consumed.
+// Equality is val_cmp's "neither less nor greater" — one definition for `==`,
+// `IN`, INDEX and the dict keys: numbers are equal by value across INT /
+// BOOL / FLOAT, every other pair of different types is unequal. Two INTs —
+// what a membership test over a list of numbers compares, once an element —
+// and two operands of different types never get past val_cmp's frameless
+// front. Allocates nothing; keeps the W/B file.
 // =============================================================================
 val_eq:
-    // The frameless front (as val_cmp has one): the same handle, or two
-    // INTs — what a membership test over a list of numbers compares, once
-    // per element. Runs in A, Y, RV and GC_DEST only.
-    jsr _val_ab                  // RV = a, GC_DEST = b
-    lda RV
-    cmp GC_DEST
-    bne !+
-    lda RV+1
-    cmp GC_DEST+1
-    beq _veq_yes                 // one object
-!:
-    ldy #H_TYPE
-    lda (RV),y
-    cmp #TYPE_INT
-    bne _veq_framed
-    cmp (GC_DEST),y
-    bne _veq_framed
-    ldy #3
-!:
-    lda (RV),y
-    cmp (GC_DEST),y
-    bne _veq_no
-    dey
-    bpl !-
-_veq_yes:
-    lda #1
-    .byte $2C                    // BIT abs: skip the lda
-_veq_no:
-    lda #0
-    pha
-    jsr rs_drop2                 // both consumed
-    pla
-    rts
-
-_veq_framed:
-    preamble_args(2, 0)
-
-    jsr rs_peek2_w0_w1
-
-    // The two type classes (type_class: a lazy name is a string, every
-    // number is one class) must match.
-    ldy #H_TYPE
-    lda (W0),y
-    jsr type_class
-    sta B0
-    lda (W1),y
-    jsr type_class
-    cmp B0
-    beq _veq_types_match
-    jmp postamble_a_zero
-
-_veq_types_match:
-    // Numbers are equal when they compare equal: `1 == 1.0`, `TRUE == 1` —
-    // val_cmp knows how (two INTs cost no frame there).
-    cmp #TYPE_INT
-    bne _veq_not_int
-    rs_push(W0)
-    rs_push(W1)
     jsr val_cmp
-    cmp #0
-    bne _veq_not_equal
-    jmp postamble_a_one
-_veq_not_int:
-    jsr deref_W0_len_b0                       // B0:B1 = length of W0 (16-bit)
-    jsr deref_W1_to_W3           // A:X = O_LEN word of W1
-    cmp B0
-    bne _veq_not_equal
-    cpx B1
-    bne _veq_not_equal
-
-_veq_lengths_match:
-    // B0:B1 = matched length (16-bit count of bytes for STR or elements for
-    // LIST/TUPLE/DICT — see _veq_array for the 2x stride on arrays).
-    ldy #H_TYPE
-    lda (W0),y
-    cmp #TYPE_TUPLE
-    beq _veq_array
-    cmp #TYPE_LIST
-    beq _veq_array
-    cmp #TYPE_DICT
-    beq _veq_array
-
-    // Leaf: the payload bytes, both B0:B1 long.
-    lda B0
-    sta B2
-    lda B1
-    sta B3
-    jsr str_cmp
-    bne _veq_not_equal
-
-_veq_equal:
-    jmp postamble_a_one
-
-_veq_not_equal:
-    jmp postamble_a_zero
-
-    // Sequence/dict recursion: element-wise val_eq.
-_veq_array:
-_veq_array_loop:
-    lda B0
-    ora B1
-    beq _veq_equal
-
-    ldy #0
-    lda (W2),y
-    sta W0
-    iny
-    lda (W2),y
-    sta W0+1
-    ldy #0
-    lda (W3),y
-    sta W1
-    iny
-    lda (W3),y
-    sta W1+1
-
-    rs_push(W0)
-    rs_push(W1)
-    jsr val_eq
-    cmp #1
-    bne _veq_not_equal
-
-    clc
-    lda W2
-    adc #2
-    sta W2
-    bcc !+
-    inc W2+1
+    tax                          // (flags from the result)
+    beq !+
+    lda #0
+    rts
 !:
-    clc
-    lda W3
-    adc #2
-    sta W3
-    bcc !+
-    inc W3+1
-!:
-    jsr dec_b01_w
-    jmp _veq_array_loop
-
+    lda #1
+    rts
 
 // =============================================================================
 // val_cmp — 3-way compare. Returns A = $FF if a<b, $00 if a==b, $01 if a>b.
@@ -285,20 +157,25 @@ _veq_array_loop:
 // string, and so on. This is also the key order of a dict.
 //
 // Allocates nothing (the sequence compare below, dict_search and the sort
-// hold raw pointers across it).
+// hold raw pointers across it) and keeps the W/B file.
 //
-// Two INTs — every `I < N` — are compared straight from their handles (the
-// value is inline, H_PTR + H_SIZE): no frame, no register of the W/B file;
-// RV and GC_DEST are the two pointers. Everything else takes the V4' body.
+// The frameless front decides what needs no look at a payload, in A, Y, RV
+// and GC_DEST only:
+//   two INTs               every `I < N`: straight from the handles (the
+//                          value is inline, H_PTR + H_SIZE)
+//   different type classes `X == NONE`, `K != ""` with K a number: the tags
+//   one object             `X == NONE` with X none, `F == TRUE`: equal
+// Everything else — strings, containers, a FLOAT or a BOOL among two numbers —
+// takes the V4' body.
 // =============================================================================
 val_cmp:
     jsr _val_ab                  // RV = a, GC_DEST = b
     ldy #H_TYPE
     lda (RV),y
     cmp #TYPE_INT
-    bne _vc_framed
+    bne _vc_other
     cmp (GC_DEST),y
-    bne _vc_framed
+    bne _vc_other
     jsr rs_drop2                 // both consumed
     // Signed 32-bit: differing sign bits decide; else unsigned from the top.
     ldy #3
@@ -314,6 +191,7 @@ _vci_bytes:
     bne _vci_diff
     dey
     bpl _vci_bytes
+_vci_eq:
     lda #0
     rts
 _vci_diff:
@@ -325,37 +203,41 @@ _vci_gt:
     lda #1
     rts
 
+    // Not two INTs. b's class is patched into the compare (nothing yields
+    // in here), so the front needs no register.
+_vc_other:
+    lda (GC_DEST),y
+    jsr type_class
+    sta _vc_bclass + 1
+    lda (RV),y
+    jsr type_class
+_vc_bclass:
+    cmp #$00                     // (patched) a's class - b's class
+    beq _vc_one_class
+    php                          // C = 1: a's class is the greater
+    jsr rs_drop2
+    plp
+    bcs _vci_gt
+    bcc _vci_lt
+_vc_one_class:
+    lda RV
+    cmp GC_DEST
+    bne _vc_framed
+    lda RV+1
+    cmp GC_DEST+1
+    bne _vc_framed
+    jsr rs_drop2                 // one object
+    jmp _vci_eq
+
 _vc_framed:
     preamble_args(2, 0)
 
     jsr rs_peek2_w0_w1
 
-    // 1. Same handle → 0.
-    lda W0
-    cmp W1
-    bne _vc_diff_handles
-    lda W0+1
-    cmp W1+1
-    bne _vc_diff_handles
-    jmp postamble_a_zero
-
-_vc_diff_handles:
-    // 2. Different type classes (type_class) → the class tags decide.
-    // b's class goes into B0, then a's into A, so `cmp B0` computes a - b
-    // (carry set when a >= b).
+    // One class, two objects. A = the class tag.
     ldy #H_TYPE
-    lda (W1),y
-    jsr type_class
-    sta B0
     lda (W0),y
     jsr type_class
-    cmp B0
-    beq _vc_same_type
-    bcs _vc_pos
-    jmp postamble_a_ff
-
-_vc_same_type:
-    // 3. One class. A = the class tag.
     cmp #TYPE_INT
     beq _vc_num
     cmp #TYPE_STR
@@ -407,9 +289,8 @@ _vc_num_diff:
 _vc_neg:
     jmp postamble_a_ff
 
-// float_cmp pops two handles from RS — exactly the args still rooted at our
-// frame. Same target_RSP as our preamble, so its postamble lands us where
-// ours expects.
+// float_cmp takes the two operands off RS and runs in this frame's register
+// file; the postamble puts RSP where it belongs either way.
 _vc_float:
     jsr float_cmp
     jmp postamble

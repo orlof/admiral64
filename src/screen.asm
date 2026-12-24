@@ -18,14 +18,50 @@
 
 #importonce
 #import "defs.asm"
+#import "sys.inc"
 
 // -----------------------------------------------------------------------------
-// screen_color_fill — colour RAM ($D800-$DBE7) := COLOR_FG. Leaf.
+// view_apply — point the VIC at a view: A = 0 the text screen ($0400, bank
+// 0), else the bitmap (bank 3, matrix $DC00, bitmap $E000, the mode in
+// GFX_MODE). Sets the view's background and fills colour RAM with the view's
+// colour: COLOR_FG, or GFX_INK3 — colour RAM is global, so every change of
+// view refills it. VIC_ON := A. The only code that writes these registers
+// (the border is set once, by screen_init). Leaf.
 //   clobbers: A, X.
-screen_color_fill:
+view_apply:
+    sta VIC_ON
     inc $01                          // $34 → $35 (I/O in)
-    ldx #0
+    tax
+    beq _va_text
+    lda $DD00
+    and #$FC                         // CIA2 bank bits %00: bank 3
+    sta $DD00
+    lda #$78
+    sta VIC_MEMPTR                   // matrix $DC00, bitmap $E000
+    lda #$3B                         // BMM + DEN + RSEL
+    sta $D011
+    lda GFX_MODE
+    sta $D016
+    lda GFX_BG
+    sta VIC_BG
+    lda GFX_INK3
+    jmp _va_fill
+_va_text:
+    lda $DD00
+    ora #$03                         // bank 0
+    sta $DD00
+    lda #$15
+    sta VIC_MEMPTR                   // screen $0400, the ROM's unshifted charset
+                                     // (uppercase + graphics, as BASIC boots)
+    lda #$1B                         // DEN + RSEL, BMM off
+    sta $D011
+    lda #GFX_HIRES                   // 40 columns, MCM off
+    sta $D016
+    lda #COLOR_BG
+    sta VIC_BG
     lda #COLOR_FG
+_va_fill:
+    ldx #0
 !loop:
     sta COLOR_BASE,x
     sta COLOR_BASE + $100,x
@@ -37,27 +73,23 @@ screen_color_fill:
     rts
 
 // -----------------------------------------------------------------------------
-// screen_init — set border/bg/charset, fill colour RAM, then clear the
-// screen (console 0 is the shown one at boot: task_init ran first).
+// screen_init — set the border, show the text view, then clear the screen
+// (console 0 is the shown one at boot: task_init ran first, and VIC_ON = 0
+// is true from here on). A warm boot out of the bitmap view (BITMAP) comes
+// through here too.
 // Leaf helper: no preamble, no alloc.
 //   clobbers: A, X, Y, W2.
 // -----------------------------------------------------------------------------
 screen_init:
     // VIC registers and color RAM live in I/O space at $D000-$DFFF, which is
-    // RAM under MEM_NORMAL ($34). Bank I/O in for the writes; bank out before
-    // the screen_clear fall-through (SCREEN_BASE at $0400 is plain RAM and
-    // doesn't need I/O on).
+    // RAM under MEM_NORMAL ($34). Bank I/O in for the write; view_apply
+    // brackets its own.
     inc $01                          // $34 → $35 (I/O in)
     lda #COLOR_BORDER
     sta VIC_BORDER
-    lda #COLOR_BG
-    sta VIC_BG
-    // Select unshifted charset (uppercase + graphics) — same as C64 BASIC v2
-    // boots into.
-    lda #$15
-    sta VIC_MEMPTR
     dec $01                          // $35 → $34 (I/O out)
-    jsr screen_color_fill
+    lda #0
+    jsr view_apply
     // Fall into screen_clear (fills the console with $20 + resets cursor).
 
 // -----------------------------------------------------------------------------

@@ -1149,10 +1149,9 @@ _skipe_dict:
     stx lex_dict_lvl
     jsr lexer_next                    // consume `<`
 _skipe_dict_loop:
-    jsr _skip_layout
     jsr _dict_split_rshift
     lda LEX_TOKEN_KIND
-    beq _skipe_dict_end               // EOF: malformed — bail
+    beq _skipe_dict_close             // EOF: malformed — bail
     cmp #TK_GT
     beq _skipe_dict_close
     cmp #TK_COLON
@@ -1166,10 +1165,9 @@ _skipe_dict_sep:
     jsr lexer_next
     jmp _skipe_dict_loop
 _skipe_dict_close:
-    jsr lexer_next                    // consume `>`
-_skipe_dict_end:
     pla
-    sta lex_dict_lvl
+    sta lex_dict_lvl                  // (before the token after `>` is lexed)
+    jsr lexer_next                    // consume `>` (at EOF: stays there)
     pla
     sta B6
     lda #0
@@ -1177,75 +1175,32 @@ _skipe_dict_end:
     jmp _skipe_after
 
 // -----------------------------------------------------------------------------
-// _skip_layout — consume any TK_NEWLINE / TK_INDENT / TK_DEDENT tokens at the
-// current position. Used inside literal bodies (`[...]`, `{...}`, `(...)`) so
-// they may span multiple physical lines. The lexer doesn't track bracket
-// depth itself, so we make layout transparent at known boundaries (after the
-// open, before the close, around `,` and `:`).
+// num_pair — which routine do the two operands of an arithmetic operator
+// go to? An operator that takes other types too (`+`, `*`) dispatches
+// around this BEFORE calling here.
 //
-// Leaf helper — does not preserve W/B (calls only V4'-wrapped lexer_next,
-// which does its own save/restore). Uses A as scratch.
-// -----------------------------------------------------------------------------
-_skip_layout:
-    .errorif TK_EOF != 0 || TK_DEDENT != TK_INT - 1, "_skip_layout: EOF is 0, the layout tokens lie below TK_INT"
-    lda LEX_TOKEN_KIND
-    beq !+                           // EOF stays
-    cmp #TK_INT
-    bcs !+
-    jsr lexer_next
-    jmp _skip_layout
-!:
-    rts
-
-// -----------------------------------------------------------------------------
-// cast_common_number_type — promote two RS-top numeric handles to a common
-// type for arithmetic. Accepts INT, BOOL (an integer: 1 / 0) or FLOAT; any
-// other operand is ERR_TYPE — an operator that takes other types (`+` `*`
-// `%`) dispatches around this BEFORE calling here.
+//   in:  RS [a, b] — top is b. Left as they are.
+//   out: Z = 1: at least one is a FLOAT — the float routine takes the pair
+//        as it is (it converts an integer in the FAC: float.asm).
+//        Z = 0: the integer routine.
+//        W0 = a, W1 = b.
+//   clobbers: A, Y.
 //
-//   in:  RS [a, b] — top is b.
-//   out: RS [a', b'] — both integers (INT / BOOL), or both FLOAT; the one
-//        that was converted is a new handle.
-//
-// No frame; clobbers W0, W1 (int_to_float is V4' and keeps the rest).
-// The comparisons do not come here: val_cmp compares numbers of different
-// types itself, without making an object.
+// Nothing is converted here, no object is made and no type is checked: the
+// routines do that where they read the operands — the integer ones take INT
+// and BOOL (int_load_a / _b), the float ones every number (_num_w0_to_fac),
+// and both panic with ERR_TYPE for anything else.
 // -----------------------------------------------------------------------------
-cast_common_number_type:
+num_pair:
     jsr rs_peek2_w0_w1
     ldy #H_TYPE
     lda (W0),y
-    cmp #TYPE_INT
-    bne !+
-    cmp (W1),y
-    beq _ccnt_done                // two INTs, the usual pair: nothing to do
+    cmp #TYPE_FLOAT
+    beq !+
+    lda (W1),y
+    cmp #TYPE_FLOAT
 !:
-    lda (W1),y
-    jsr is_num_type
-    bne _ccnt_type_error
-    lda (W0),y
-    jsr is_num_type
-    bne _ccnt_type_error
-    cmp #TYPE_FLOAT
-    beq _ccnt_a_float
-    lda (W1),y
-    cmp #TYPE_FLOAT
-    bne _ccnt_done                // two integers — no cast
-    // a is an integer, b a FLOAT → promote a.
-    rs_pop(W1)                    // pop b → W1; RS: [a]
-    jsr int_to_float              // consumes a; RV = a as a FLOAT
-    jsr rs_push_rv                // RS: [a_float]
-    jmp rs_push_w1                // RS: [a_float, b]
-_ccnt_a_float:
-    lda (W1),y
-    cmp #TYPE_FLOAT
-    beq _ccnt_done                // two FLOATs — no cast
-    jsr int_to_float              // b is on top: consumed; RV = b as a FLOAT
-    jmp rs_push_rv                // RS: [a, b_float]
-_ccnt_done:
     rts
-_ccnt_type_error:
-    jmp panic_type
 
 // -----------------------------------------------------------------------------
 // infix_eval — shared prologue for every binary LED. Reads the current
@@ -1288,9 +1243,9 @@ _infix_lhs:
 // routine, which consumes both operands from RS and returns RV.
 //
 // led_binop  — integer-only operators (`& | ^ << >>`).
-// led_arith  — type-promoting: after infix_eval both operands are cast to a
-//              common numeric type (INT or FLOAT), then `int_op` or
-//              `float_op` runs. led_arith_r is the right-associative `**`.
+// led_arith  — numeric: after infix_eval, num_pair says whether the pair goes
+//              to `int_op` (two integers) or to `float_op` (a FLOAT on either
+//              side). led_arith_r is the right-associative `**`.
 // -----------------------------------------------------------------------------
 .macro led_binop(op_routine) {
     jsr infix_eval                    // RS: [LHS, RHS]
@@ -1299,7 +1254,7 @@ _infix_lhs:
 
 .macro led_arith(int_op, float_op) {
     jsr infix_eval
-    jsr _arith_cast                   // Z = 1: both FLOAT now
+    jsr num_pair                      // Z = 1: a FLOAT among them
     beq !float+
     jmp int_op
 !float:
@@ -1308,20 +1263,12 @@ _infix_lhs:
 
 .macro led_arith_r(int_op, float_op) {
     jsr infixr_eval
-    jsr _arith_cast
+    jsr num_pair
     beq !float+
     jmp int_op
 !float:
     jmp float_op
 }
-
-// _arith_cast — RS [a, b] → the same two as one numeric type (ERR_TYPE if
-// either is not a number). out: Z = 1 if they are FLOATs, Z = 0 for INTs.
-_arith_cast:
-    jsr cast_common_number_type
-    jsr rs_peek_w0_type
-    cmp #TYPE_FLOAT
-    rts
 
 // -----------------------------------------------------------------------------
 // nud_int / nud_hex / nud_bin — the current TK_INT / TK_HEX / TK_BIN span
@@ -1358,8 +1305,9 @@ _lex_span_w0:
 // -----------------------------------------------------------------------------
 // Binary arithmetic LEDs — each is one macro line. infix_eval reads the
 // per-token LBP, parses+evaluates the RHS, and leaves [LHS, RHS] on RS.
-// `/` and `//` both currently map to integer division; when TYPE_FLOAT
-// participates, `/` will switch to float division.
+// `/` and `//` are the same operator on two integers (floored division, an
+// INT); with a FLOAT on either side `/` is the true quotient and `//` its
+// floor, both FLOATs.
 // -----------------------------------------------------------------------------
 // led_plus dispatches by operand types:
 //   - If EITHER side is STR, the result is STR concatenation. The non-STR
@@ -1368,16 +1316,15 @@ _lex_span_w0:
 //     to keep user code short on a 64K box. Symmetric: STR + INT, INT + STR,
 //     STR + LIST, LIST + STR all work.
 //   - LIST + LIST and TUPLE + TUPLE go straight to array_merge.
-//   - Numeric operands (INT/BOOL/FLOAT, any combination) take the
-//     cast-and-arith path.
-//   - Anything else surfaces as ERR_TYPE via array_merge or
-//     cast_common_number_type.
+//   - Numeric operands (INT/BOOL/FLOAT, any combination) take num_pair's
+//     way.
+//   - Anything else surfaces as ERR_TYPE via array_merge or num_pair.
 led_plus:
     jsr infix_eval                    // RS: [LHS, RHS]; RV = RHS
     ldy #H_TYPE
     lda (RV),y
     sta B1                            // B1 = RHS type tag
-    rs_peek_at(W0, 1)                 // (inline: `+` is the hottest operator)
+    rs_peek_at(W0, 1)
     ldy #H_TYPE
     lda (W0),y                        // A = LHS type tag
 
@@ -1395,7 +1342,7 @@ led_plus:
     beq _lp_merge
 
     // Numeric.
-    jsr _arith_cast
+    jsr num_pair
     beq _lp_float
     jmp int_add
 _lp_float:
@@ -1442,7 +1389,7 @@ _lp_coerce_lhs:
 led_minus:
     led_arith(int_sub, float_sub)
 
-// led_star dispatches by operand types. Numeric × numeric uses cast+arith.
+// led_star dispatches by operand types. Numeric × numeric goes by num_pair.
 // container × INT, INT × container both delegate to array_repeat (with a
 // swap when the container is on the right). Container × container is
 // rejected by array_repeat's n-type check.
@@ -1458,7 +1405,7 @@ led_star:
     beq _ls_swap_repeat               // RHS is: swap it to the deeper slot
 
     // Numeric path.
-    jsr _arith_cast
+    jsr num_pair
     beq _ls_float
     jmp int_mul
 _ls_float:
@@ -1485,9 +1432,9 @@ _is_seq_type:
 led_slash:
     led_arith(int_div, float_div)
 led_dslash:
-    led_arith(int_div, float_floordiv)   // int floor-div / Python-style float //
+    led_arith(int_div, float_floordiv)   // floored, like Python's //
 led_percent:
-    led_arith(int_mod, float_mod)        // float `%` is Python a - floor(a/b)*b
+    led_arith(int_mod, float_mod)        // a - floor(a/b)*b: the divisor's sign
 led_power:
     led_arith_r(int_pow, float_pow)      // right-assoc; FPWRT for float operands
 led_amp:
@@ -1503,26 +1450,21 @@ led_rshift:
 
 // -----------------------------------------------------------------------------
 // nud_minus / nud_plus — unary - and +. Parse operand at LBP_UNARY (binds
-// tighter than * / so `-2*3` is `(-2)*3`). Unary `+` is the identity; we
-// just return the operand value untouched.
+// tighter than * / so `-2*3` is `(-2)*3`; `**` binds tighter still: `-2**2`
+// is -4). Both take a number only (ERR_TYPE otherwise) and a BOOL as an
+// integer: `-TRUE` is -1, `+TRUE` is 1.
 // -----------------------------------------------------------------------------
 nud_minus:
     jsr lexer_next
     lda #LBP_UNARY
     jsr expr_value                    // RV = the operand's value
     jsr rs_push_rv
-    // Dispatch on operand type. INT/BOOL → int_negate; FLOAT → float_neg;
-    // anything else panics ERR_TYPE. Either consumes the operand.
+    // A FLOAT → float_neg; anything else → int_negate, which takes INT and
+    // BOOL and panics with ERR_TYPE for the rest. Either consumes the operand.
     ldy #H_TYPE
     lda (RV),y
     cmp #TYPE_FLOAT
     beq _nm_float
-    cmp #TYPE_INT
-    beq _nm_int
-    cmp #TYPE_BOOL
-    beq _nm_int
-    jmp panic_type
-_nm_int:
     jmp int_negate
 _nm_float:
     jmp float_neg
@@ -1530,7 +1472,17 @@ _nm_float:
 nud_plus:
     jsr lexer_next
     lda #LBP_UNARY
-    jmp expr_value                    // the operand's value, as it is
+    jsr expr_value                    // RV = the operand's value
+    ldy #H_TYPE
+    lda (RV),y
+    cmp #TYPE_FLOAT
+    beq _nup_done                     // a FLOAT is its own +
+    jsr rs_push_rv
+    jsr rs_pop_w0
+    jsr int_load_a                    // INT, BOOL as 1 / 0; else ERR_TYPE
+    jmp alloc_int_b0
+_nup_done:
+    rts
 
 // -----------------------------------------------------------------------------
 // nud_lparen — `(...)` overload:
@@ -1547,7 +1499,6 @@ nud_plus:
 // -----------------------------------------------------------------------------
 nud_lparen:
     jsr lexer_next                // consume '('
-    jsr _skip_layout              // newlines OK after `(`
     lda #0
     sta B7                        // B7 = items on RS
     lda LEX_TOKEN_KIND
@@ -1555,7 +1506,6 @@ nud_lparen:
     beq _nlp_close                // `()`
     lda #LBP_COMMA                // the comma is ours, not led_comma's
     jsr expr_sub                  // RV = the first item (lazy ok)
-    jsr _skip_layout              // newlines OK before `,` / `)`
     lda LEX_TOKEN_KIND
     cmp #TK_COMMA
     beq _nlp_item
@@ -1564,14 +1514,12 @@ nud_lparen:
 _nlp_next:
     lda #LBP_COMMA
     jsr expr_sub
-    jsr _skip_layout
 _nlp_item:
     jsr _item_push
     lda LEX_TOKEN_KIND
     cmp #TK_COMMA
     bne _nlp_close
     jsr lexer_next                // consume ','
-    jsr _skip_layout              // newlines OK after `,`
     lda LEX_TOKEN_KIND
     cmp #TK_RPAREN
     bne _nlp_next                 // (a trailing comma is allowed)
@@ -1649,17 +1597,13 @@ nud_dict_lt:
     stx lex_dict_lvl
 
     jsr lexer_next                // consume '<'
-    jsr _skip_layout              // newlines OK after open
     jsr dict_alloc                // RV = empty dict
     rs_push(RV)                   // RS: [dict]
 
     jsr _dict_split_rshift        // `>>` → `>` if empty-dict close stuck
     lda LEX_TOKEN_KIND
     cmp #TK_GT
-    bne _ndc_loop
-    jsr lexer_next                // empty `<>`
-    rs_pop(RV)
-    jmp _ndc_restore_and_return
+    beq _ndc_close                // empty `<>`
 
 _ndc_loop:
     // Push a dict copy so dict_set's 3-arg consume leaves the persistent
@@ -1668,16 +1612,13 @@ _ndc_loop:
 
     // Parse key — rbp=LBP_COMMA so `,` doesn't bind here.
     jsr expr_value_comma          // force key to value
-    jsr _skip_layout              // newlines OK before `:`
     rs_push(RV)                   // RS: [dict, dict_copy, key]
 
     lda #TK_COLON
     jsr lexer_advance
-    jsr _skip_layout              // newlines OK after `:`
 
     // Parse value.
     jsr expr_value_comma          // force value
-    jsr _skip_layout              // newlines OK before `,` / `>`
     rs_push(RV)                   // RS: [dict, dict_copy, key, value]
 
     jsr dict_set                  // consumes 3 → RS: [dict]
@@ -1687,7 +1628,6 @@ _ndc_loop:
     cmp #TK_COMMA
     bne _ndc_close
     jsr lexer_next                // consume ','
-    jsr _skip_layout              // newlines OK after `,`
     jsr _dict_split_rshift        // `>>` after `,` → close
     // Trailing comma `<a: 1,>` is allowed.
     lda LEX_TOKEN_KIND
@@ -1695,13 +1635,14 @@ _ndc_loop:
     bne _ndc_loop
 
 _ndc_close:
+    // The outer literal's level again — BEFORE the token after `>` is lexed:
+    // a line end there is white space only if something is still open
+    // (lexer: _lh_newline).
+    pla
+    sta lex_dict_lvl
     lda #TK_GT
     jsr lexer_advance
     rs_pop(RV)
-
-_ndc_restore_and_return:
-    pla
-    sta lex_dict_lvl
     rts
 
 // -----------------------------------------------------------------------------
@@ -1710,6 +1651,12 @@ _ndc_restore_and_return:
 // on the HW stack while the RHS is parsed. Expression context, no frame; two
 // INTs are compared by val_cmp's own frameless front, and numbers of
 // different types by value (`1 == 1.0`, `TRUE == 1`, `2 < 2.5`), also there.
+//
+// Nothing of this level chains — the six comparisons, `in`, `not in`, `is`,
+// `is not`: `A < B < C` would compare the truth value of `A < B` with C, and
+// `A == B in C` would be no better. A second operator of the level after the
+// right operand is ERR_SYNTAX (_cmp_end); brackets say which one
+// is meant.
 // -----------------------------------------------------------------------------
 led_lt:
     lda #1
@@ -1730,11 +1677,7 @@ led_neq:
     lda #1 | 4
     pha
     jsr infix_eval                    // RS: [LHS, RHS]
-    // Comparisons do not chain: `A < B < C` would compare the truth value of
-    // `A < B` with C. A second operator of this level is ERR_SYNTAX.
-    jsr _lbp_cur
-    cmp #LBP_CMP
-    beq _cmp_chain
+    jsr _cmp_end                      // (no chain)
     jsr val_cmp                       // A = $FF / $00 / $01; consumes both
     tax
     inx                               // X = 0 / 1 / 2 for lt / eq / gt
@@ -1761,8 +1704,19 @@ _rv_set_ax:
 
 _cmp_bits:
     .byte 1, 2, 4
-_cmp_chain:
+
+// _cmp_end — after the right operand of an operator of the comparison
+// level: ERR_SYNTAX if the current token is another one (no chain).
+// clobbers: A, X, Y (RV is kept). Called after infix_eval has returned, not
+// around it: the operand's expression must not nest a level deeper on the
+// HW stack than it has to.
+_cmp_end:
+    jsr _lbp_cur
+    cmp #LBP_CMP
+    bne !+
     jmp panic_syntax
+!:
+    rts
 
 // -----------------------------------------------------------------------------
 // Boolean / None literal NUDs. Each just sets RV to the static singleton
@@ -1864,9 +1818,8 @@ _led_bool_lhs:
     jmp val_truthy
 
 // -----------------------------------------------------------------------------
-// led_is — handle identity `a is b` and `a is not b`.
-// Doesn't fit the led_binop / led_cmp shape because the `not` token after
-// `is` is parser-level state, not part of the lexer's token stream.
+// led_is — handle identity `a is b` and `a is not b`. Its own shape: the
+// `not` after `is` is a token of its own, taken here.
 // -----------------------------------------------------------------------------
 led_is:
     jsr lexer_next                    // consume `is`
@@ -1886,6 +1839,7 @@ _lis_is:
     pha                               // 1 = `is`, 0 = `is not` (waits out the RHS)
     lda #LBP_CMP
     jsr expr_value                    // RV = forced RHS handle
+    jsr _cmp_end                      // (`a is b is c` does not chain)
 
     // Handle-pointer compare: LHS (popped) vs RV. B0 = 1 if they differ.
     jsr rs_pop_w0
@@ -1907,7 +1861,7 @@ _lis_same:
 // -----------------------------------------------------------------------------
 // led_in — `x in container`. Membership test. Dispatches on the RHS
 // (container) type:
-//   STR   → str_search (substring; LHS must also be STR)
+//   STR   → str_scan (substring; LHS must also be STR)
 //   LIST  → array_find (val_eq scan)
 //   TUPLE → array_find
 //   DICT  → dict_search (key membership)
@@ -1915,14 +1869,13 @@ _lis_same:
 // -----------------------------------------------------------------------------
 led_in:
     jsr infix_eval                    // RS: [LHS, RHS]
+    jsr _cmp_end                      // (no chain)
 
-    jsr rs_peek_w0_type                       // W0 = RHS = container
+    jsr rs_peek_w0_type               // W0 = RHS = container
     cmp #TYPE_STR
     beq _lin_str
-    cmp #TYPE_LIST
-    beq _lin_seq
-    cmp #TYPE_TUPLE
-    beq _lin_seq
+    jsr _is_seq_type
+    beq _lin_seq                      // LIST / TUPLE
     cmp #TYPE_DICT
     beq _lin_dict
 _lin_type:
@@ -1962,7 +1915,6 @@ _lin_dict:
 // -----------------------------------------------------------------------------
 nud_lbrack:
     jsr lexer_next                    // consume '['
-    jsr _skip_layout                  // newlines OK after `[`
     lda #0
     jsr list_alloc                    // RV = empty list
     rs_push(RV)                       // root + accumulator: RS top = list
@@ -1974,7 +1926,6 @@ nud_lbrack:
 _nlb_loop:
     // Parse element expression at LBP_COMMA so `,` doesn't bind to led_comma.
     jsr expr_value_comma              // RV = element value
-    jsr _skip_layout                  // newlines OK before `,` / `]`
 
     // Append: list_append wants RS [list, child]. We have [list]; push a
     // duplicate, then the child.
@@ -1986,7 +1937,6 @@ _nlb_loop:
     cmp #TK_COMMA
     bne _nlb_done
     jsr lexer_next                    // consume ','
-    jsr _skip_layout                  // newlines OK after `,`
     // Accept trailing comma: `[1, 2,]` → list of [1, 2].
     lda LEX_TOKEN_KIND
     cmp #TK_RBRACK
@@ -3117,8 +3067,6 @@ _led_lo_data:
     .byte <led_recover                             // TK_RPAREN
     .byte <led_lbrack                              // TK_LBRACK (subscription)
     .byte <led_recover                             // TK_RBRACK
-    .byte <led_recover                             // TK_LCURLY
-    .byte <led_recover                             // TK_RCURLY
     .byte <led_comma                               // TK_COMMA
     .byte <led_recover                             // TK_COLON
     .byte <led_recover                             // TK_SEMICOLON
@@ -3155,8 +3103,6 @@ _led_hi_data:
     .byte >led_lparen
     .byte >led_recover
     .byte >led_lbrack
-    .byte >led_recover
-    .byte >led_recover
     .byte >led_recover
     .byte >led_comma
     .byte >led_recover
@@ -3197,8 +3143,6 @@ lbp_table:
     .byte LBP_TERM                                 // TK_RPAREN
     .byte LBP_INDEX                                // TK_LBRACK (subscription)
     .byte LBP_TERM                                 // TK_RBRACK
-    .byte LBP_TERM                                 // TK_LCURLY
-    .byte LBP_TERM                                 // TK_RCURLY
     .byte LBP_COMMA                                // TK_COMMA — tuple ctor
     .byte LBP_TERM                                 // TK_COLON
     .byte LBP_TERM                                 // TK_SEMICOLON

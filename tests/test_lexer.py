@@ -41,69 +41,66 @@ TK_LPAREN = 0x0A
 TK_RPAREN = 0x0B
 TK_LBRACK = 0x0C
 TK_RBRACK = 0x0D
-TK_LCURLY = 0x0E
-TK_RCURLY = 0x0F
-TK_COMMA = 0x10
-TK_COLON = 0x11
-TK_SEMICOLON = 0x12
-TK_DOT = 0x13
-TK_AT = 0x14
-TK_PLUS = 0x15
-TK_MINUS = 0x16
-TK_STAR = 0x17
-TK_SLASH = 0x18
-TK_DSLASH = 0x19
-TK_PERCENT = 0x1A
-TK_POWER = 0x1B
-TK_LSHIFT = 0x1C
-TK_RSHIFT = 0x1D
-TK_AMP = 0x1E
-TK_PIPE = 0x1F
-TK_CARET = 0x20
-TK_TILDE = 0x21
-TK_LT = 0x22
-TK_LE = 0x23
-TK_GT = 0x24
-TK_GE = 0x25
-TK_EQ = 0x26
-TK_NEQ = 0x27
-TK_ASSIGN = 0x28
-TK_PLUSEQ = 0x29
-TK_MINUSEQ = 0x2A
-TK_STAREQ = 0x2B
-TK_SLASHEQ = 0x2C
-TK_DSLASHEQ = 0x2D
-TK_PERCENTEQ = 0x2E
-TK_POWEREQ = 0x2F
-TK_LSHIFTEQ = 0x30
-TK_RSHIFTEQ = 0x31
-TK_AMPEQ = 0x32
-TK_PIPEEQ = 0x33
-TK_CARETEQ = 0x34
-TK_IF = 0x45
-TK_ELIF = 0x3D
-TK_ELSE = 0x3E
-TK_WHILE = 0x46
-TK_FOR = 0x47
-TK_IN = 0x35
-TK_BREAK = 0x48
-TK_CONTINUE = 0x49
-TK_PASS = 0x4A
-TK_RETURN = 0x4B
-TK_TRY = 0x3F
-TK_EXCEPT = 0x40
-TK_FINALLY = 0x41
-TK_RAISE = 0x42
-TK_TO = 0x43
-TK_STEP = 0x44
-TK_DEL = 0x4C
-TK_AND = 0x36
-TK_OR = 0x37
-TK_NOT = 0x39
-TK_IS = 0x38
-TK_TRUE = 0x3A
-TK_FALSE = 0x3B
-TK_NONE_KW = 0x3C
+TK_COMMA = 0x0E
+TK_COLON = 0x0F
+TK_SEMICOLON = 0x10
+TK_DOT = 0x11
+TK_PLUS = 0x12
+TK_MINUS = 0x13
+TK_STAR = 0x14
+TK_SLASH = 0x15
+TK_DSLASH = 0x16
+TK_PERCENT = 0x17
+TK_POWER = 0x18
+TK_LSHIFT = 0x19
+TK_RSHIFT = 0x1A
+TK_AMP = 0x1B
+TK_PIPE = 0x1C
+TK_CARET = 0x1D
+TK_TILDE = 0x1E
+TK_LT = 0x1F
+TK_LE = 0x20
+TK_GT = 0x21
+TK_GE = 0x22
+TK_EQ = 0x23
+TK_NEQ = 0x24
+TK_ASSIGN = 0x25
+TK_PLUSEQ = 0x26
+TK_MINUSEQ = 0x27
+TK_STAREQ = 0x28
+TK_SLASHEQ = 0x29
+TK_DSLASHEQ = 0x2A
+TK_PERCENTEQ = 0x2B
+TK_POWEREQ = 0x2C
+TK_LSHIFTEQ = 0x2D
+TK_RSHIFTEQ = 0x2E
+TK_AMPEQ = 0x2F
+TK_PIPEEQ = 0x30
+TK_CARETEQ = 0x31
+TK_IF = 0x42
+TK_ELIF = 0x3A
+TK_ELSE = 0x3B
+TK_WHILE = 0x43
+TK_FOR = 0x44
+TK_IN = 0x32
+TK_BREAK = 0x45
+TK_CONTINUE = 0x46
+TK_PASS = 0x47
+TK_RETURN = 0x48
+TK_TRY = 0x3C
+TK_EXCEPT = 0x3D
+TK_FINALLY = 0x3E
+TK_RAISE = 0x3F
+TK_TO = 0x40
+TK_STEP = 0x41
+TK_DEL = 0x49
+TK_AND = 0x33
+TK_OR = 0x34
+TK_NOT = 0x36
+TK_IS = 0x35
+TK_TRUE = 0x37
+TK_FALSE = 0x38
+TK_NONE_KW = 0x39
 
 ERR_LEX = 0x04
 
@@ -155,9 +152,8 @@ def _drive(h, text: str) -> list[tuple[int, bytes]]:
 @pytest.mark.parametrize("ch,kind", [
     ("(", TK_LPAREN), (")", TK_RPAREN),
     ("[", TK_LBRACK), ("]", TK_RBRACK),
-    ("{", TK_LCURLY), ("}", TK_RCURLY),
     (",", TK_COMMA), (":", TK_COLON), (";", TK_SEMICOLON),
-    ("@", TK_AT), ("~", TK_TILDE),
+    ("~", TK_TILDE),
 ])
 def test_punct_single(h, ch, kind):
     toks = _drive(h, ch)
@@ -616,7 +612,7 @@ def test_lexer_leaves_register_file_alone(h):
     use none of W0-W3 / B0-B7: the parser's registers survive every token,
     whatever its kind."""
     src = ('IF abc_1 >= 0x1F:\n    x **= 1.5e3 # c\n\n    "a\\x41\\n" . y <<= 0b1\n'
-           'ELSE:\n    [1, 2](.5) != ~ @ { } ; z // 3\n')
+           'ELSE:\n    [1, 2](.5) != ~ , : , ; z // 3\n')
     _place_source(h, src)
     _fill_wb(h)
     want = _wb(h)

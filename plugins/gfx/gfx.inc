@@ -15,8 +15,13 @@
 // a 16-bit x is (W1),0/1. Return: C clear -> W0 is a 16-bit int result; C set
 // -> W0 is a handle. These routines all end `clc / rts` (result ignored by
 // the Admiral-level wrappers). Routines may clobber W0..W3 / B0..B7 / A / X /
-// Y. They write plain RAM ($01=$34); only the SHOW routines bank I/O
-// ($01=$35) to touch VIC registers, and the TEXT routines bank in char ROM.
+// Y. They write plain RAM ($01=$34); the TEXT routines bank in char ROM.
+//
+// The VIC is the kernel's (sys.inc, "The view"): no routine here writes a
+// VIC register, the CIA2 bank bits or colour RAM. The SHOW routines set
+// GFX_MODE and ask for the view in GFX_VIS, MC_COLOR leaves ink 3 in
+// GFX_INK3, and the kernel applies it all at the next yield point. The
+// bitmap is one, shared by both tasks; F8 shows and hides it.
 //
 // Position-independence: only relative branches internally (bra() from
 // pic.inc for the unconditional ones); the DRAW routines reach their >127-byte

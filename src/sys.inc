@@ -46,6 +46,37 @@
 .const KROOT_COUNT   = 4
 .const KROOTS_END    = KROOTS + 2*KROOT_COUNT   // = $02D8
 
+// The view: what the VIC shows. Either a text console (console.asm) or the
+// bitmap — one bitmap, shared by both tasks, there in the graphics
+// configuration only (BITMAP(TRUE)). The kernel owns the VIC: a plugin
+// never writes a VIC register, the CIA2 bank bits or colour RAM. It
+// describes the bitmap view in GFX_MODE / GFX_BG / GFX_INK3, asks for a view
+// in GFX_VIS, and the kernel applies both at the next yield point
+// (con_service → view_apply, screen.asm). Fixed RAM in the datasette buffer,
+// after the task tables (task.asm).
+//   GFX_VIS    the view wanted: 0 = text (console CON_VIS), 1 = the bitmap.
+//              F8 toggles it (IRQ; graphics configuration only), CTRL+C= and
+//              an error drop it. A plugin may write it when its task has the
+//              keyboard (SYS_TASK_CUR == CON_VIS) and GFX_CONFIG is set.
+//   VIC_ON     the view the VIC is showing: 0 / 1. A plugin that changes
+//              GFX_MODE / GFX_BG / GFX_INK3 stores VIEW_STALE here: the
+//              view is applied again.
+//   GFX_CONFIG 0 = text configuration, else the graphics one. Read only.
+//   GFX_MODE   $D016 of the bitmap view: GFX_HIRES or GFX_MC.
+//   GFX_BG     $D021 of the bitmap view (multicolor: ink 0).
+//   GFX_INK3   colour RAM of the bitmap view (multicolor: ink 3) — one
+//              colour for all cells: colour RAM is the text view's too, and
+//              is filled on every change of view.
+.label GFX_VIS    = $0394
+.label VIC_ON     = $0395
+.label GFX_CONFIG = $0396
+.label GFX_MODE   = $0397
+.label GFX_BG     = $0398
+.label GFX_INK3   = $0399
+.const VIEW_STALE = $FF
+.const GFX_HIRES  = $C8              // 40 columns, MCM off
+.const GFX_MC     = $D8              // 40 columns, MCM on
+
 // --- jump slots --------------------------------------------------------------
 .const SYS_TAB                  = $0820
 .const SYS_PREAMBLE             = SYS_TAB + 3*0   // preamble.asm: preamble
@@ -92,8 +123,9 @@
 .const SYS_LJMP                 = SYS_TAB + 3*33  // jsr SYS_LJMP  ; .word off → jump base+off
 .const SYS_LJMP_AX              = SYS_TAB + 3*34  // jmp SYS_LJMP_AX, A/X = off → jump base+off
 .const SYS_GATE                 = SYS_TAB + 3*35  // jsr SYS_GATE ; .word SYS_X → call a GATE slot
-.const SYS_HEAP_REALLOC         = SYS_TAB + 3*36  // GATE: alloc.asm: grow RS-top object to ALLOC_SIZE
-                                                  // bytes; A = 1 grown / 0 no room (no panic)
+.const SYS_HEAP_REALLOC         = SYS_TAB + 3*36  // GATE: alloc.asm: resize the RS-top object to
+                                                  // ALLOC_SIZE bytes; A = 1 done / 0 no room (no
+                                                  // panic). A smaller size cuts it and cannot fail
 // Heap/collection services. Contracts are the target routines' own
 // (dict.asm, list.asm, alloc.asm, stacks.asm).
 .const SYS_DICT_GET             = SYS_TAB + 3*37  // RS [dict, key] → RV (NONE if absent; the kernel's own dict_get returns MISSING)

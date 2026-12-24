@@ -3764,8 +3764,9 @@ def test_rnd_float_two_args_returns_float_in_range(hfp):
 def test_rnd_mixed_int_float_promotes_to_float(hfp):
     """rnd(INT, FLOAT) — admiral-style auto-promotion to FLOAT.
 
-    With cast_common_number_type the INT side is promoted, so the result is
-    a FLOAT in [start, end). Mirrors admiral's `built_in_rnd_2`.
+    A FLOAT on either side sends the pair to the float routines (num_pair),
+    which take the INT as it is: the result is a FLOAT in [start, end).
+    Mirrors admiral's `built_in_rnd_2`.
     """
     v = _eval_float(hfp, 'RND(1, 2.0)')
     assert 1.0 <= v < 2.0
