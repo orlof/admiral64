@@ -260,3 +260,130 @@ def test_scroll_preserves_middle_rows(h):
     assert h.mpu.memory[_screen_offset(4, 20)] == 0x01
     assert h.mpu.memory[_screen_offset(14, 0)] == 0x1A
     assert h.mpu.memory[_screen_offset(14, 20)] == 0x1A
+
+
+# --- the row lookup, the hidden console, the shared row blank (2026-12) -------
+
+W2 = 0x14
+
+
+def _on_hidden(h):
+    """Make the running task's console the hidden one."""
+    from conftest import hidden_cells, poke
+    poke(h, "CON_ON", 1)                         # task 0 runs, console 1 is in $0400
+    return hidden_cells(h)
+
+
+def test_row_lookup_every_row_both_consoles(h):
+    """scr_row_offset_to_w2_a: the screen's own address for the shown
+    console, the same row of the hidden cells for the other; Y is kept."""
+    for row in range(SCREEN_ROWS):
+        h.call("scr_row_offset_to_w2_a", a=row, y=0x5A)
+        assert h.read_word(W2) == SCREEN_BASE + row * SCREEN_COLS
+        assert h.mpu.y == 0x5A
+    base = _on_hidden(h)
+    assert not SCREEN_BASE <= base < SCREEN_BASE + 1000
+    for row in range(SCREEN_ROWS):
+        h.call("scr_row_offset_to_w2_a", a=row, y=0x5A)
+        assert h.read_word(W2) == base + row * SCREEN_COLS
+        assert h.mpu.y == 0x5A
+
+
+def test_row_lookup_cost_on_the_shown_console(h):
+    """The usual case is two table reads: no 16-bit add."""
+    m = h.mpu
+    c0 = m.processorCycles
+    h.call("scr_row_offset_to_w2_a", a=24)
+    assert m.processorCycles - c0 <= 36
+
+
+def test_put_char_scroll_and_clear_on_the_hidden_console(h):
+    """Output of a task whose console is hidden goes to the hidden cells —
+    wrap, scroll and clear included — and $0400 is not touched."""
+    h.call("screen_init")
+    base = _on_hidden(h)
+    m = h.mpu
+    for i in range(1000):
+        m.memory[SCREEN_BASE + i] = 0x2A         # the other task's screen
+        m.memory[base + i] = (i // SCREEN_COLS) + 1      # row r holds r + 1
+    m.memory[SCREEN_ROW_ZP] = SCREEN_ROWS - 1
+    m.memory[SCREEN_COL_ZP] = SCREEN_COLS - 1
+    h.call("screen_put_char", a=ord("X"))        # last cell: wrap and scroll
+    rows = [bytes(m.memory[base + r * 40:base + r * 40 + 40]) for r in range(25)]
+    for r in range(23):
+        assert rows[r] == bytes([r + 2]) * 40
+    assert rows[23] == bytes([25]) * 39 + b"\x18"
+    assert rows[24] == b"\x20" * 40
+    assert (m.memory[SCREEN_ROW_ZP], m.memory[SCREEN_COL_ZP]) == (24, 0)
+    h.call("screen_clear")
+    assert bytes(m.memory[base:base + 1000]) == b"\x20" * 1000
+    assert bytes(m.memory[SCREEN_BASE:SCREEN_BASE + 1000]) == b"\x2A" * 1000
+
+
+def test_blank_row_touches_one_row(h):
+    h.call("screen_init")
+    m = h.mpu
+    for i in range(-1, 1001):
+        m.memory[SCREEN_BASE + i] = 0x51
+    for row in (0, 6, 7, 24):                    # 6 / 7: the rows a page ends in
+        h.call("scr_blank_row_a", a=row)
+    assert m.memory[SCREEN_BASE - 1] == 0x51 and m.memory[SCREEN_BASE + 1000] == 0x51
+    for row in range(SCREEN_ROWS):
+        want = 0x20 if row in (0, 6, 7, 24) else 0x51
+        assert bytes(m.memory[_screen_offset(row, 0):_screen_offset(row, 40)]) == bytes([want]) * 40
+
+
+def test_cursor_show_and_hide_may_be_repeated(h):
+    """One body, bit 7 := the carry: show, show is one cursor; hide, hide is
+    none; the low seven bits are never touched."""
+    h.call("screen_init")
+    m = h.mpu
+    for code in (0x00, 0x20, 0x55, 0x7F):
+        m.memory[_screen_offset(9, 39)] = code
+        m.memory[SCREEN_ROW_ZP] = 9
+        m.memory[SCREEN_COL_ZP] = 39
+        h.call("screen_show_cursor")
+        h.call("screen_show_cursor")
+        assert m.memory[_screen_offset(9, 39)] == code | 0x80
+        h.call("screen_hide_cursor")
+        h.call("screen_hide_cursor")
+        assert m.memory[_screen_offset(9, 39)] == code
+        assert (m.memory[SCREEN_ROW_ZP], m.memory[SCREEN_COL_ZP]) == (9, 39)
+
+
+def test_cursor_on_the_hidden_console(h):
+    h.call("screen_init")
+    base = _on_hidden(h)
+    m = h.mpu
+    m.memory[base + 3 * 40 + 7] = 0x02
+    m.memory[SCREEN_ROW_ZP] = 3
+    m.memory[SCREEN_COL_ZP] = 7
+    h.call("screen_show_cursor")
+    assert m.memory[base + 3 * 40 + 7] == 0x82
+    assert m.memory[_screen_offset(3, 7)] == 0x20
+    h.call("screen_hide_cursor")
+    assert m.memory[base + 3 * 40 + 7] == 0x02
+
+
+def test_view_apply_keeps_the_character_set_and_sets_each_view(h):
+    """Text and bitmap from one table: bank bits, $D018 (bit 1 carried over),
+    $D011, and the view's own $D016 / background / colour."""
+    from conftest import mem, poke
+    m = h.mpu
+    for charset in (0x00, 0x02):
+        m.memory[0xDD00] = 0x94                  # other CIA2 bits stay
+        m.memory[0xD018] = charset
+        poke(h, "GFX_MODE", 0xD8); poke(h, "GFX_BG", 0x06); poke(h, "GFX_INK3", 0x07)
+        h.call("view_apply", a=1)
+        assert m.memory[0xDD00] == 0x94          # bank 3
+        assert m.memory[0xD018] == 0x78 | charset
+        assert (m.memory[0xD011], m.memory[0xD016], m.memory[VIC_BG]) == (0x3B, 0xD8, 0x06)
+        assert all(m.memory[COLOR_BASE + i] == 0x07 for i in range(1000))
+        assert mem(h, "VIC_ON") == 1
+        h.call("view_apply", a=0)
+        assert m.memory[0xDD00] == 0x97          # bank 0
+        assert m.memory[0xD018] == 0x15 | charset
+        assert (m.memory[0xD011], m.memory[0xD016], m.memory[VIC_BG]) == (0x1B, 0xC8, COLOR_BG)
+        assert all(m.memory[COLOR_BASE + i] == COLOR_FG for i in range(1000))
+        assert mem(h, "VIC_ON") == 0
+

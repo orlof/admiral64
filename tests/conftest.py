@@ -1274,8 +1274,9 @@ def rest_image(h):
 
 
 def hidden_cells(h):
-    """Address of the hidden console's 1000 cells."""
-    return (mem(h, "con_base_lo") | (mem(h, "con_base_hi") << 8)) + 2
+    """Address of the hidden console's 1000 cells (con_base is their
+    distance from the screen at $0400)."""
+    return ((mem(h, "con_base_lo") | (mem(h, "con_base_hi") << 8)) + 0x0400) & 0xFFFF
 
 
 def con_rows(h, task):

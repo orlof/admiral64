@@ -187,6 +187,147 @@ def test_payload_moves_during_gated_call(h):
     assert h.read_word(HANDLE) == new - 2
 
 
+# --- the trampolines in detail (2026-12: no byte moves on the HW stack; the
+# --- registers wait in zero page, the return address is rewritten in place) --
+
+PIC_CELLS = {0x51, 0x52, 0x57, 0x58, 0x59, 0x5A, 0x5B}   # PIC_TGT, PIC_A..PIC_LO
+FLAGS = 0xC3                                             # N V Z C
+
+
+def _place(h, at: int, code: list[int]) -> None:
+    h.write_bytes(at, code)
+    h.write_word(HANDLE, at - 2)
+    h.write_word(LH, HANDLE)
+
+
+def _cycles(h, start: int, stop: int, a: int = 0, x: int = 0, y: int = 0,
+            max_steps: int = 5_000) -> int:
+    m = h.mpu
+    m.pc, m.a, m.x, m.y = start, a, x, y
+    c0 = m.processorCycles
+    for _ in range(max_steps):
+        if m.pc == stop:
+            return m.processorCycles - c0
+        m.step()
+    raise TimeoutError(f"pc=${m.pc:04X}")
+
+
+def _flag_blob(p_in: int, p_out: int) -> tuple[list[int], int]:
+    """lcall(sub) and ljmp(tail) with every flag and register checked on both
+    sides of each. Returns the code and the offset of its last byte (a nop)."""
+    c: list[int] = []
+    fix: list[tuple[int, str]] = []
+    lab: dict[str, int] = {}
+
+    def setp(p: int, a: int, x: int, y: int) -> None:
+        c.extend([0xA9, p, 0x48,                 # lda #p ; pha
+                  0xA9, a, 0xA2, x, 0xA0, y,     # lda #a ; ldx #x ; ldy #y
+                  0x28])                         # plp
+
+    def snap(at: int) -> None:                   # P A X Y → OUT+at .. at+3
+        c.extend([0x08, 0x8D, *_word(OUT + at + 1), 0x8E, *_word(OUT + at + 2),
+                  0x8C, *_word(OUT + at + 3), 0x68, 0x8D, *_word(OUT + at)])
+
+    def rel(n: str) -> None:
+        fix.append((len(c), n))
+        c.extend([0, 0])
+
+    setp(p_in, 0x11, 0x22, 0x33)
+    c.extend(_jsr(_sys("SYS_LCALL"))); rel("sub")
+    snap(4)                                      # what came back
+    setp(p_in, 0x44, 0x55, 0x66)
+    c.extend(_jsr(_sys("SYS_LJMP"))); rel("tail")
+    c.append(0x00)
+    lab["sub"] = len(c)
+    snap(0)                                      # what the callee got
+    setp(p_out, 0x77, 0x88, 0x99)
+    c.append(0x60)                               # rts → sys_lret
+    lab["tail"] = len(c)
+    snap(8)                                      # what the jump target got
+    lab["end"] = len(c)
+    c.append(0xEA)
+    for off, n in fix:
+        c[off:off + 2] = _word(lab[n])
+    return c, lab["end"]
+
+
+@pytest.mark.parametrize("p_in,p_out", [(FLAGS, 0x00), (0x00, FLAGS), (0x81, 0x42)])
+def test_lcall_and_ljmp_keep_every_flag_and_register(h, p_in, p_out):
+    code, end = _flag_blob(p_in, p_out)
+    _place(h, BLOB, code)
+    sp = h.mpu.sp
+    _cycles(h, BLOB, BLOB + end)
+    out = h.read_bytes(OUT, 12)
+    assert out[0] & FLAGS == p_in and out[1:4] == [0x11, 0x22, 0x33]      # into the callee
+    assert out[4] & FLAGS == p_out and out[5:8] == [0x77, 0x88, 0x99]     # back from it
+    assert out[8] & FLAGS == p_in and out[9:12] == [0x44, 0x55, 0x66]     # through ljmp
+    assert h.mpu.sp == sp                        # nothing left, nothing taken
+
+
+def test_trampolines_at_every_alignment(h):
+    """The return address is incremented and rebased in place: run the blob
+    with each call site on every side of a page boundary, and move it to
+    another alignment while it is inside the gated call."""
+    for i in range(0x40):
+        at, new = 0xC2C0 + i, 0xC8FF - 3 * i
+        h.write_bytes(OUT, [0] * 9)
+        h.write_bytes(0xC2C0, [0] * 0x100)
+        _install(h, at)
+        sp = h.mpu.sp
+        rsp = h.read_word(0x04)
+        _run_moving(h, at, move_to=new)
+        _check_results(h, new, sp)
+        h.write_word(0x04, rsp)                  # (drop the word the blob pushed)
+
+
+def test_trampolines_write_only_their_own_cells(h):
+    """lcall + rts, ljmp and ljmp_ax touch no zero page but the PIC cells, and
+    nothing on the HW stack is moved: the bytes above S are as they were."""
+    code = [*_jsr(_sys("SYS_LCALL")), *_word(18), *_jsr(_sys("SYS_LJMP")), *_word(11),
+            0x00, 0xA9, 19, 0xA2, 0, 0x4C, *_word(_sys("SYS_LJMP_AX")), 0x60, 0xEA]
+    #        +0 lcall(18)  +5 ljmp(11)  +10 brk  +11 lda #19 ; ldx #0 ; jmp LJMP_AX
+    #        +18 rts (the lcall target)  +19 nop (the end)
+    assert code[18] == 0x60 and code[19] == 0xEA
+    _place(h, BLOB, code)
+    m = h.mpu
+    m.sp = 0xF7
+    h.write_bytes(0x01F8, [0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0xA6, 0xA7, 0xA8])
+    zp = h.read_bytes(0, 0x100)
+    _cycles(h, BLOB, BLOB + 19)
+    now = h.read_bytes(0, 0x100)
+    assert [i for i in range(0x100) if now[i] != zp[i] and i not in PIC_CELLS] == []
+    assert m.sp == 0xF7
+    assert h.read_bytes(0x01F8, 8) == [0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0xA6, 0xA7, 0xA8]
+
+
+def test_ljmp_ax_keeps_x(h):
+    code = [0x4C, *_word(_sys("SYS_LJMP_AX")), 0x00, 0x00, 0xEA]
+    _place(h, BLOB, code)
+    _cycles(h, BLOB, BLOB + 5, a=5, x=0)
+    assert h.mpu.x == 0
+    # an offset past a page, the payload not page-aligned
+    at = 0xC2F1
+    h.write_bytes(at, [0x4C, *_word(_sys("SYS_LJMP_AX"))])
+    h.mpu.memory[at + 0x1FE] = 0xEA
+    h.write_word(HANDLE, at - 2)
+    _cycles(h, at, at + 0x1FE, a=0xFE, x=0x01)
+    assert h.mpu.x == 0x01
+
+
+def test_trampoline_costs(h):
+    """What pic.inc and EXTENSIONS.md promise (a plain jsr + rts is 12)."""
+    _place(h, BLOB, [*_jsr(_sys("SYS_LCALL")), *_word(8), 0xEA, 0xEA, 0xEA, 0x60])
+    assert _cycles(h, BLOB, BLOB + 5) <= 260                 # lcall + rts: 252
+    _place(h, BLOB, [*_jsr(_sys("SYS_GATE")), *_word(_sys("SYS_TASK_CUR")), 0xEA])
+    gated = _cycles(h, BLOB, BLOB + 5)
+    _place(h, BLOB, [*_jsr(_sys("SYS_TASK_CUR")), 0xEA])
+    assert gated - _cycles(h, BLOB, BLOB + 3) <= 250         # the gate: 240
+    _place(h, BLOB, [*_jsr(_sys("SYS_LJMP")), *_word(8), 0, 0, 0, 0xEA])
+    assert _cycles(h, BLOB, BLOB + 8) <= 135                 # ljmp: 130
+    _place(h, BLOB, [0x4C, *_word(_sys("SYS_LJMP_AX")), 0, 0, 0xEA])
+    assert _cycles(h, BLOB, BLOB + 5, a=5) <= 45             # ljmp_ax: 42
+
+
 def test_dispatcher_restores_caller_lh_and_sb(hd):
     """A plugin call from inside another plugin must leave LH/SB untouched."""
     r = subprocess.run(
