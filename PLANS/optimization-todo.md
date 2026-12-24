@@ -105,7 +105,7 @@ Jokainen kohta on itsenäinen muutos, jonka voi toteuttaa, mitata ja hyväksyä 
 | C1 | `O.A`:n luku ilman laiskaa oliota | 13–15 % olio-ohjelmassa | +40…+70 | keski |
 | C2 | `L[I]`:n luku ilman laiskaa oliota | 9–10 % indeksointiohjelmassa | +30…+50 | keski |
 | D1 | Sijoitus ilman nimioliota | 1,8–3,8 % | +50…+90 | keski |
-| S1 | `_df_w3_ind` auki `dict_find`iin | 1–1,5 % | +21 | pieni |
+| S1 | ~~`_df_w3_ind` auki `dict_find`iin~~ — **tehty 2026-12-24**: 0,8–2,5 %, +3 tavua | 1–1,5 % | +21 | pieni |
 | E1 | GC:n jaksotus | ≤ 3–5 %, isoissa ohjelmissa enemmän | +15…+25 | keski, vaatii suunnittelun |
 | B2 | `_relink_to_tail` ilman listan läpikäyntiä | vain isoissa keoissa | ? | vaatii suunnittelun |
 | A5c | Pienempi tallennettava rekisterijoukko | jopa 12–15 % | +30…+60 | suuri, vaatii kokeilun |
@@ -294,6 +294,7 @@ Sama periaate kuin nimen luvussa: laiska olio tehdään vain, kun lauseke voi ol
 ### S1 — `_df_w3_ind` auki `dict_find`iin
 
 - **Nopeus:** 1–1,5 %. **Koko:** +21 tavua.
+- **Tehty 2026-12-24** litteän dictin jälkeen (kutsuja jäi kaksi koetta kohden, ja apurutiini poistui kokonaan): mitattu −0,8 … −2,5 % kaikissa 13 ohjelmassa, +3 tavua. `_df_miss` siirtyi `dict_find`in eteen, jotta silmukan alun haara ylettää.
 
 ## E — Roskienkeruu (uusi havainto mittauksista)
 
