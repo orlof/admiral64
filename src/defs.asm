@@ -332,9 +332,6 @@
                            // dispatches to a JSR-into-payload instead of the
                            // string-lambda re-lex path. Created by CODE(str)
                            // and by asm.admiral's A.GO(); leaf type for GC.
-.const TYPE_MISSING = $2E  // internal: dict_get's "key absent" sentinel (the
-                           // MISSING static, statics.asm). Never a value: no
-                           // dispatch knows it, nothing stores it.
 
 // --- Token kinds (lexer output) ---------------------------------------------
 // Dense numbering 0..N-1 so dispatch tables can be array-indexed. **Stays

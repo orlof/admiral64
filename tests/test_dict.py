@@ -8,7 +8,7 @@ Supported key types: int, bool, str, tuple — anything val_cmp orders.
 
 from __future__ import annotations
 
-from conftest import RV, TYPE_DICT, TYPE_TUPLE, FSP_ZP, W0
+from conftest import RV, TYPE_DICT, TYPE_TUPLE, FSP_ZP, W0, W1
 from test_int_add import (
     H_FLAGS,
     H_PTR,
@@ -55,12 +55,18 @@ def call_dict_set(h, d: int, key: int, value: int) -> None:
     assert h.rsp == rsp_initial
 
 
-def call_dict_get(h, d: int, key: int) -> int:
+def call_dict_get(h, d: int, key: int):
+    """The value of `key` in the dict's own entries, or None when the key is
+    absent: dict_search (a flag, Z / A) and dict_pair_val. The kernel has no
+    "missing" value — a miss is never an object."""
     rsp_initial = h.rsp
-    h.rs_push(d)
-    h.rs_push(key)
-    h.call("dict_get")
+    h.write_word(W0, d)
+    h.write_word(W1, key)
+    h.call("dict_search")
     assert h.rsp == rsp_initial
+    if h.mpu.a == 0:
+        return None
+    h.call("dict_pair_val")
     return h.read_word(RV)
 
 
@@ -85,14 +91,20 @@ def test_dict_alloc_is_empty(h):
     assert call_dict_len(h, d) == 0
 
 
-# --- dict_get on empty dict returns NONE -----------------------------------
+# --- a miss is a flag, a NONE value is a hit ---------------------------------
 
 
-def test_get_missing_returns_missing(h):
-    # The MISSING sentinel, not NONE: a NONE-valued key must be a hit.
+def test_search_of_an_absent_key_is_a_miss(h):
     d = h.alloc_dict()
     key = place_int(h, h.scratch, [0x42])
-    assert call_dict_get(h, d, key) == h.sym["MISSING"]
+    assert call_dict_get(h, d, key) is None
+
+
+def test_a_none_value_is_a_hit(h):
+    d = h.alloc_dict()
+    key = place_int(h, h.scratch, [0x42])
+    call_dict_set(h, d, key, h.sym["NONE"])
+    assert call_dict_get(h, d, key) == h.sym["NONE"]
 
 
 # --- single-entry insert + lookup -------------------------------------------

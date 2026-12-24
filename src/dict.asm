@@ -8,9 +8,13 @@
 //
 // Lookup is **binary search** by key (`dict_find`: str_cmp for string keys,
 // val_cmp for the rest). Insertion: binary search to find insert position,
-// then `array_insert` shifts subsequent entries up. Update of an existing
-// key: the pair object is rewritten in place. Deletion: binary search, then `array_del` shifts
-// down. Mutation cost is O(n); lookup is O(log n).
+// then `_ains_core` shifts subsequent entries up. Update of an existing
+// key: the pair object is rewritten in place. Deletion: binary search, then
+// `array_del` shifts down. Mutation cost is O(n); lookup is O(log n).
+//
+// A miss is a flag, never a value: dict_search / dict_find / dict_chain
+// answer in Z, and whoever reads a value for user code turns a miss into
+// NONE itself (sub_read, led_dot). There is no "missing" object.
 //
 // Supported key types: anything val_cmp orders consistently — int, bool,
 // str, tuple-of-orderable. Heterogeneous keys are tolerated (val_cmp falls
@@ -61,6 +65,9 @@ dict_alloc_a:
 //   out: as dict_search. clobbers: X, Y, W0, W1, W3, B2..B5. W2, B0, B1,
 //        B6 and B7 come back unchanged.
 //
+// A miss leaves the index in RV for dict_ins_x: whoever has searched need
+// not search again to insert.
+//
 // Neither builds a frame: they work in the register file of the V4' body
 // that calls them (nud_name runs in expr_a's, whose only live register
 // is B7), and RS and FS are left alone. Nothing allocates, so every pointer
@@ -68,8 +75,10 @@ dict_alloc_a:
 //
 // The order is val_cmp's. A string key against a stored string or name is
 // str_cmp — ~300 cycles per probe instead of a val_cmp frame — and against
-// any other stored type the type tags decide, as they do in val_cmp. A
-// non-string key goes through val_cmp itself.
+// any other stored type the type classes decide, as they do in val_cmp:
+// every number (INT, BOOL, FLOAT — one class, whatever the tag) sorts before
+// every string, everything else after. A non-string key goes through val_cmp
+// itself.
 //
 //   lo = 0; hi = O_LEN
 //   while lo < hi:
@@ -155,8 +164,13 @@ _df_loop:
     beq _df_str
     cmp #TYPE_STR
     beq _df_str
-    bcs _df_lower                // a type above TYPE_STR: the key is smaller
-    bcc _df_upper                // TYPE_INT: the key is larger
+    // Not a string: the classes decide (type_class). A number is below
+    // every string — by its class, not its tag: TYPE_BOOL and TYPE_FLOAT
+    // are numbered above TYPE_STR — and every other type is above them.
+    .errorif TYPE_STR != TYPE_INT + 1, "dict_find: only a number's tag may be below TYPE_STR"
+    jsr is_num_type              // (keeps A, X, Y)
+    beq _df_upper                // a number: the key is larger
+    bne _df_lower                // always: the key is smaller
 _df_str:
     ldy #H_PTR
     jsr _df_w3_ind               // W3 = the stored key's block
@@ -269,23 +283,6 @@ _df_w3_ind:
     rts
 
 // -----------------------------------------------------------------------------
-// dict_get — look up `key`, return value handle or MISSING.
-//   in:  RS: dict (deeper), key (top).
-//   out: RV = value handle, or MISSING if key not present (a NONE value is a
-//        hit). Args consumed.
-// -----------------------------------------------------------------------------
-dict_get:
-    preamble_args(2, 0)
-    jsr rs_peek2_w0_w1            // W0 = dict, W1 = key
-    jsr dict_search
-
-    beq _dg_miss                 // MISSING, never NONE: a NONE value is a hit
-    jsr dict_pair_val
-    jmp postamble
-_dg_miss:
-    jmp postamble_return_missing
-
-// -----------------------------------------------------------------------------
 // dict_attr  — the value of a name along the prototype chain: `O.A`.
 //   in:  W0 = dict, W2 = the name's bytes (the source text will do),
 //        B0:B1 = their length.
@@ -321,10 +318,17 @@ dict_proto:
 //   out: Z clear on a hit — W1 / RV as dict_find leaves them, so
 //        dict_pair_val gives the value — or Z set at the end of the chain.
 //   clobbers: A, X, Y, W0, W1, W3, B2..B5, RV, RV2. The key is kept.
-// No frame (see dict_find). A link that leads back into the chain loops, as
-// it always did.
+// No frame (see dict_find).
+//
+// A chain is followed for 255 links and no further: one that leads back
+// into itself (`O["^"] = O`) is ERR_STACK instead of a loop nothing can
+// break (no yield point in here, so RUN/STOP is not seen). The count is a
+// byte of this routine — nothing in here yields, so the tasks cannot collide.
 // -----------------------------------------------------------------------------
 dict_chain:
+    ldy #0
+    sty _dc_links                // 255 links to go
+_dc_dict:
     sta RV2
     stx RV2+1                    // RV2 = the dict being searched
     jsr _dc_find
@@ -371,13 +375,19 @@ dict_chain:
     lda (RV),y
     cmp #TYPE_DICT
     bne _dc_end
+    dec _dc_links
+    beq _dc_loop
     lda RV
     ldx RV+1
-    bne dict_chain               // always: no handle lives in page 0
+    bne _dc_dict                 // always: no handle lives in page 0
 _dc_end:
     lda #0
 _dc_rts:
     rts
+_dc_loop:
+    jmp panic_stack
+_dc_links:
+    .byte 0
 
 _dc_find:
     lda RV2
@@ -387,50 +397,89 @@ _dc_find:
     jmp dict_find
 
 // -----------------------------------------------------------------------------
-// rv_missing_to_none — leaf: RV = NONE if RV is MISSING. Clobbers A. Every
-// path that hands a lookup result to user code (`D[K]`, `O.A`) ends here.
-// -----------------------------------------------------------------------------
-rv_missing_to_none:
-    lda RV
-    cmp #<MISSING
-    bne !+
-    lda RV+1
-    cmp #>MISSING
-    bne !+
-    lda #<NONE
-    sta RV
-    lda #>NONE
-    sta RV+1
-!:
-    rts
-
-// -----------------------------------------------------------------------------
-// dict_set — insert or update (key → value).
+// dict_set   — insert or update (key → value).
 //   in:  RS bottom→top: dict, key, value.
 //   out: dict[key] = value. All three args consumed.
+//   V4': the caller's W0..W3 / B0..B7 come back. The entry of a plugin
+//   (SYS_DICT_SET) and of the callers that keep registers across it
+//   (`assign` through scope_set, the cold ones).
+//
+// dict_set_x — the same with no frame, in the caller's register file.
+//   out: the three are off RS; W0 = the value.
+//   clobbers: A, X, Y, W0..W3, B0..B6, RV, GC_DEST. B7 is kept (an rbp, a
+//   counter). The hot callers: a call's keyword arguments (scope_set_x), a
+//   dict literal, `c[k] = v`.
+//
+// dict_ins_x — the insert alone, for a caller that has searched already.
+//   in:  RS as dict_set's; A:X = the index the key belongs at — what
+//        dict_find / dict_search left in RV on a miss (0 for an empty dict).
+//        The key must not be in the dict.
+//   out / clobbers: as dict_set_x. May collect (the pair; a full dict grows).
 //
 // 1. Binary-search the dict for `key` (dict_search).
-// 2. Hit: the entry's pair object gets the new key and value. No allocation.
-// 3. Miss: a fresh 2-tuple [key, value], array_insert at the insertion index.
+// 2. Hit: the entry's pair object gets the new value. No allocation.
+// 3. Miss: a fresh 2-tuple [key, value], inserted at the index (_ains_core).
 // -----------------------------------------------------------------------------
 dict_set:
     preamble_args(3, 0)
-    // RS from the top: value (0), key (1), dict (2).
-    rs_peek_at(W0, 2)            // dict
-    rs_peek_at(W1, 1)            // key
+    jsr dict_set_x               // (takes the three off RS, as the frame would)
+    jmp postamble
+
+dict_set_x:
+    ldy #4
+    jsr rs_peek_at_w0            // the dict
+    ldy #2
+    jsr rs_peek_at_w1            // the key
     jsr dict_search              // A = hit; RV = index; W1 = the dict's block
-    beq _ds_new
+    bne _ds_hit
+    lda RV
+    ldx RV+1
+    // fall through
+
+dict_ins_x:
+    sta B6
+    lda B7
+    pha                          // the caller's B7 waits: _ains_core's index
+    stx B7                       // is B6:B7
+    lda #2
+    ldx #TYPE_TUPLE
+    jsr _array_alloc_init        // RV = the pair (keeps the W/B file)
+    rs_push(RV)
+    // RS: pair (off 0), value (off 1), key (off 2), dict (off 3).
+    rs_peek_at(W0, 0)            // pair
+    rs_peek_at(W1, 2)            // key
+    lda #DICT_KEY
+    jsr array_set_leaf           // (keeps W0)
+    rs_peek_at(W1, 1)            // value
+    lda #DICT_VAL
+    jsr array_set_leaf
+
+    // Insert the pair at the index: the tail shifts up. _ains_core takes
+    // [container, item] from RS and leaves them there.
+    rs_peek_at(W0, 3)            // dict
+    rs_push(W0)                  // RS off 0
+    jsr rs_over                  // the pair again
+    jsr _ains_core
+    pla
+    sta B7
+    // RS: dict, key, value, pair, dict, pair (top) — W0 = the value, all off.
+    ldy #6
+    jsr rs_peek_at_w0
+    rs_drop(6)
+    rts
+
+_ds_hit:
     // Hit: the entry keeps its pair object and its key — `D[TRUE] = X` on a
     // dict that has the key 1 changes the value of 1, as nud_name's own
     // store does — and only the value is replaced (so an assignment to a
     // bound name allocates nothing).
-    jsr pair_put_rs              // (the frame takes the rest off RS)
-    jmp postamble
+    jsr pair_put_rs              // W0 = the value, off RS
+    jmp rs_drop2                 // the key, the dict
 
 // pair_put_rs — the value on RS top (taken off) into the pair of the entry
 // that dict_find / dict_search just found (W1 = the dict's block, RV = the
 // index): what an update of a bound name or an existing key comes to.
-//   clobbers: A, X, Y, W0, W3.
+//   out: W0 = the value. clobbers: A, X, Y, W3.
 pair_put_rs:
     jsr dict_pair                // W3 = the pair object
     jsr rs_pop_w0                // the value
@@ -441,31 +490,3 @@ pair_put_rs:
     lda W0+1
     sta (W3),y
     rts
-
-_ds_new:
-    lda RV
-    sta B6
-    lda RV+1
-    sta B7                       // B6:B7 = insertion index (RV is about to go)
-    lda #2
-    ldx #TYPE_TUPLE
-    jsr _array_alloc_init        // RV = the pair (keeps the W/B file)
-    rs_push(RV)
-    // RS: pair (off 0), value (off 1), key (off 2), dict (off 3).
-    rs_peek_at(W0, 0)            // pair
-    rs_peek_at(W1, 2)            // key
-    lda #DICT_KEY
-    jsr array_set_leaf
-    rs_peek_at(W0, 0)
-    rs_peek_at(W1, 1)            // value
-    lda #DICT_VAL
-    jsr array_set_leaf
-
-    // Insert the pair at the index: the tail shifts up. In this frame — no
-    // second one for array_insert.
-    rs_peek_at(W0, 3)            // dict
-    rs_push(W0)                   // RS off 0
-    jsr rs_over                  // the pair again
-    jsr _ains_core
-    // postamble pops the two, the pair and the caller's three args.
-    jmp postamble

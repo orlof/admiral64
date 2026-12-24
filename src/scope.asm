@@ -69,8 +69,10 @@ scope_new_root:
 // function call's or the shell's. Pushes the current scope, then the new
 // one, on RS (RS: [..., old_scope, new_scope]); CURRENT_SCOPE is left for
 // the caller to switch (a call binds its kwargs in the caller's scope
-// first). Plain subroutine for V4' bodies and the shell runner. Clobbers
-// A, X, Y, W0, RV. May GC (everything it holds is on RS).
+// first). Plain subroutine for V4' bodies and the shell runner. No frame:
+// the link is the first entry of an empty dict, so it is inserted at index
+// 0 with no search (dict_ins_x). Clobbers A, X, Y, W0..W3, B0..B6, RV — B7
+// is kept. May GC (everything it holds is on RS).
 // -----------------------------------------------------------------------------
 scope_push_child:
     lda CURRENT_SCOPE
@@ -84,7 +86,9 @@ scope_push_child:
     jsr rs_dup
     rs_push_const(STR_PARENT)
     rs_push(ROOT_SCOPE)
-    jmp dict_set                     // consumes 3 → RS: [..., old, new]
+    lda #0
+    tax                              // the index: the dict is empty
+    jmp dict_ins_x                   // consumes 3 → RS: [..., old, new]
 
 // -----------------------------------------------------------------------------
 // scope_find — the value bound to a name.
@@ -126,11 +130,24 @@ _sf_miss:
 // -----------------------------------------------------------------------------
 // scope_set — bind a name to a value in the current scope.
 //   in:   2 handles on RS — name (deeper), value (top). Both consumed.
-//   clobbers: A, X, Y. No frame and no W/B register: RS is turned from
-//   [name, value] into [CURRENT_SCOPE, name, value] in place, and dict_set —
-//   the one frame of an assignment to a name — does the rest.
+//   clobbers: A, X, Y. No frame and no W/B register of its own: RS is turned
+//   from [name, value] into [CURRENT_SCOPE, name, value] in place, and
+//   dict_set — the one frame of an assignment through `assign` — does the
+//   rest.
+//
+// scope_set_x — the same with no frame at all (dict_set_x): for a caller
+//   that keeps nothing in W0..W3 / B0..B6 — a call binding its keyword
+//   arguments. B7 is kept; W0 = the value.
 // -----------------------------------------------------------------------------
+scope_set_x:
+    jsr _ss_restack
+    jmp dict_set_x                   // consumes 3
 scope_set:
+    jsr _ss_restack
+    jmp dict_set                     // consumes 3
+
+// RS: [name, value] → [CURRENT_SCOPE, name, value]. Clobbers A, Y.
+_ss_restack:
     sec
     lda RSP
     sbc #2
@@ -155,4 +172,4 @@ scope_set:
     dey
     lda CURRENT_SCOPE
     sta (RSP),y
-    jmp dict_set                     // consumes 3
+    rts

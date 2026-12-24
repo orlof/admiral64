@@ -798,17 +798,11 @@ _ir_in:
     rs_pop(RV)                      // RV = name
     rs_push(W0)                     // RS: [SYS]
     jsr rs_push_rv                  // RS: [SYS, name]
-    rs_push(W0)
-    jsr rs_push_rv                  // RS: [SYS, name, SYS, name]
-    jsr dict_get                    // consumes 2; RV = value or MISSING
     lda B7
     bne _ir_load
-    lda RV
-    cmp #<MISSING
-    bne _ir_done
-    lda RV+1
-    cmp #>MISSING
-    bne _ir_done                    // already imported
+    jsr rs_peek_w1                  // W0 = SYS still, W1 = name
+    jsr dict_search                 // Z = 0: already imported (a library
+    bne _ir_done                    //   bound to NONE is one, too)
 _ir_load:
     rs_peek(W0)                     // W0 = name
     jsr disk_load                   // RV = the library (may GC; all rooted)
@@ -1776,7 +1770,7 @@ _nlb_value:
     jsr lexer_advance
     jsr expr_value_comma              // the value
     jsr rs_push_rv                    // RS: [dict, dict, key, value]
-    jsr dict_set                      // consumes 3 → RS: [dict]
+    jsr dict_set_x                    // consumes 3 → RS: [dict]; no frame
     jsr _nlb_more
     beq _nlb_done
     jsr rs_dup                        // RS: [dict, dict]
@@ -2130,8 +2124,9 @@ _llp_str_call:
     jsr scope_push_child            // RS: [LHS, old_scope, new_scope]
 
     // Parse kwargs in CALLER's scope (CURRENT_SCOPE unchanged), pushing each
-    // (name, value) pair on RS for later binding. The count is in B7 while
-    // the values are parsed (expr_sub keeps B7, nothing else), then in B0.
+    // (name, value) pair on RS for later binding. The count is in B7 all
+    // the way: expr_sub keeps it while the values are parsed, scope_set_x
+    // while they are bound — and neither keeps anything else.
     lda #0
     sta B7
 
@@ -2161,15 +2156,13 @@ _llp_s_have_name:
     jmp _llp_s_arg_loop
 
 _llp_s_args_done:
-    lda B7
-    sta B0                          // B0 = kwarg count
     lda #TK_RPAREN
-    jsr lexer_advance               // consume `)`
+    jsr lexer_advance               // consume `)` (the lexer keeps B7)
 
-    // All kwargs evaluated. Switch CURRENT_SCOPE = new_scope. With B0 kwargs
+    // All kwargs evaluated. Switch CURRENT_SCOPE = new_scope. With B7 kwargs
     // (2 words each) plus the unchanged me push, new_scope is at slot index
-    // 2*B0 from RS top; byte offset = 4*B0.
-    lda B0
+    // 2*B7 from RS top; byte offset = 4*B7.
+    lda B7
     asl
     asl
     tay
@@ -2179,15 +2172,15 @@ _llp_s_args_done:
     lda (RSP),y
     sta CURRENT_SCOPE+1
 
-    // Bind: call scope_set B0 times. Each call consumes the (name, value)
+    // Bind: call scope_set_x B7 times. Each call consumes the (name, value)
     // pair on top — pushes were name-then-value, so RS top = value, slot 1
-    // = name, exactly what scope_set expects.
+    // = name, exactly what scope_set expects. No frame per argument.
 _llp_s_bind_loop:
-    lda B0
+    lda B7
     beq _llp_s_bind_done
-    jsr scope_set
-    dec B0
-    jmp _llp_s_bind_loop
+    jsr scope_set_x
+    dec B7
+    bne _llp_s_bind_loop
 _llp_s_bind_done:
 
     // If the call was via `obj.method(...)`, bind `me` → obj. me is at RS
@@ -2198,7 +2191,7 @@ _llp_s_bind_done:
     beq _llp_s_no_me                // me == 0 → not a method call
     rs_push_const(STR_ME)
     rs_push(W0)
-    jsr scope_set
+    jsr scope_set_x
 _llp_s_no_me:
 
     // Every nested call is one more level of the interpreter on the HW
@@ -2324,7 +2317,7 @@ _llb_lazy:
     rs_push(RV)                       // RS: [..., container, index]
     // `c[i] = expr`, when this expression takes the assignment: the value is
     // written straight into the container — no TYPE_SUB, no frame (a dict
-    // goes through dict_set's own).
+    // through dict_set_x).
     cpx #TK_ASSIGN
     bne _llb_sub
     lda B7
@@ -2577,7 +2570,8 @@ _nn_read:
 // LEX_END, which neither a compaction (the gc hook rebases LEX_END) nor a
 // call in the RHS (lexer_save / lexer_restore) changes. The value goes into
 // the pair of the current scope's dict; only a name that is not bound there
-// yet gets a key string and takes dict_set. The rbp waits on the HW stack
+// yet gets a key string and is inserted where the search missed (dict_ins_x:
+// no second search, no frame). The rbp waits on the HW stack
 // too, for the assignment's own value (_assign_rv). `obj.NAME = expr` is the
 // same store into another dict (_attr_assign).
 _nn_target:
@@ -2664,6 +2658,10 @@ _nn_as_store:
     jsr pair_put_rs              // the value into the entry's pair
     jmp _assign_rv
 _nn_as_new:
+    lda RV
+    pha
+    lda RV+1
+    pha                          // the index the name belongs at waits
     jsr _span_str                // RV = the name as a string ([value] is
                                  // rooted)
     jsr rs_pop_w0                // nothing allocates until it is back on RS
@@ -2671,7 +2669,10 @@ _nn_as_new:
 _nn_as_set:
     jsr rs_push_rv
     jsr rs_push_w0               // RS: [dict, name, value]
-    jsr dict_set                 // V4': W0 and B7 come back
+    pla
+    tax
+    pla                          // A:X = the index
+    jsr dict_ins_x               // W0 = the value; B7 is kept
     jmp _assign_rv
 
 // The attribute's turn: RS: [obj, value].
@@ -2690,6 +2691,10 @@ _nn_as_obj:
     jsr rs_pop_w1                // obj: done with
     jmp _assign_rv
 _nn_as_attr_new:
+    lda RV
+    pha
+    lda RV+1
+    pha                          // the index, as above
     jsr _span_str                // RV = the name ([obj, value] are rooted)
     jsr rs_pop_w0                // RS: [obj]
     jmp _nn_as_set

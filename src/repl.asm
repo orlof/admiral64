@@ -118,20 +118,14 @@ shell_run:
     ldx ts_cur
     lda t_shell_retry,x
     bne _sr_fallback                 // previous run never got to a key
-    rs_push(ROOT_SCOPE)
-    rs_push_const(STR_SH_NAME)
-    jsr dict_get                     // RV = value or MISSING
-    jsr _sr_rv_is_none
+    jsr _sr_sh_root                  // RV = the task's own SH
     bne _sr_have
     lda KROOTS+2*KROOT_SYS+1
     beq _sr_fallback                 // no SYS (never a handle in page 0)
     sta W0+1
     lda KROOTS+2*KROOT_SYS
     sta W0
-    rs_push(W0)
-    rs_push_const(STR_SH_NAME)
-    jsr dict_get
-    jsr _sr_rv_is_none
+    jsr _sr_sh                       // RV = the system one
     beq _sr_fallback
 _sr_have:
     jsr rs_push_rv                   // RS: [body] — rooted for the run
@@ -168,10 +162,7 @@ _sr_fallback:
     // it — SH = NONE is "no SH here" — so the system shell is tried next,
     // and import_force_rs reads that from the disk even when SYS holds one.
     // A disk error panics, and the panic comes back here through shell_run.
-    rs_push(ROOT_SCOPE)
-    rs_push_const(STR_SH_NAME)
-    jsr dict_get
-    jsr _sr_rv_is_none
+    jsr _sr_sh_root
     beq !+                           // none of its own
     rs_push(ROOT_SCOPE)
     rs_push_const(STR_SH_NAME)
@@ -182,9 +173,24 @@ _sr_fallback:
     jsr import_force_rs
     jmp shell_run
 
-// Z = 1 iff RV is NONE. Clobbers A.
-_sr_rv_is_none:
-    jsr rv_missing_to_none           // absent and NONE both mean "no SH here"
+// _sr_sh_root — the SH of the task's root scope; _sr_sh — of the dict W0.
+//   out: Z = 1: no SH there — the name is absent, or bound to NONE (both
+//        mean "no SH here"). Z = 0: RV = it.
+//   clobbers: A, X, Y, W0..W3, B0..B6 (dict_search). No frame; nothing
+//   allocates and RS is left alone.
+_sr_sh_root:
+    lda ROOT_SCOPE
+    sta W0
+    lda ROOT_SCOPE+1
+    sta W0+1
+_sr_sh:
+    lda #<STR_SH_NAME
+    sta W1
+    lda #>STR_SH_NAME
+    sta W1+1
+    jsr dict_search                  // the dict's own entries, no chain
+    beq !+                           // absent
+    jsr dict_pair_val
     lda RV
     cmp #<NONE
     bne !+

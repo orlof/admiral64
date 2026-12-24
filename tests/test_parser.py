@@ -4777,14 +4777,13 @@ def test_input_supports_cursor_editing(h):
     assert bytes(read_str(h, h.read_word(RV))) == b"ABC"
 
 
-# --- NONE is a value; MISSING is dict_get's miss sentinel --------------------
+# --- NONE is a value; a miss is a flag ----------------------------------------
 
-def test_missing_overlaps_none_tail(h):
-    from conftest import TYPE_MISSING
-    missing = h.sym["MISSING"]
-    assert missing == h.sym["NONE"] + 4
-    assert h.mpu.memory[missing + 6] == TYPE_MISSING      # H_TYPE is a real byte
-    assert h.mpu.memory[missing + 7] == 0                 # H_FLAGS is a real byte
+def test_there_is_no_missing_object(h):
+    """An absent key is dict_search's Z flag: the kernel has no sentinel
+    object for it, and nothing to keep off RS."""
+    for name in ("MISSING", "dict_get", "rv_missing_to_none", "postamble_return_missing"):
+        assert name not in h.sym
 
 
 def test_name_bound_to_none_reads_as_none(h):
@@ -4832,17 +4831,9 @@ def test_del_unbinds_a_none_valued_name(h):
     assert h.mpu.memory[0x27] == ERR_NAME
 
 
-def test_missing_is_mapped_to_none_before_user_code(h):
-    # dict_get's MISSING never leaves the kernel: rv_missing_to_none turns it
-    # into NONE (D[K], O.A), and leaves every other value alone.
-    d = h.alloc_dict()
-    key = place_str(h, h.scratch + 0x200, list(b"K"))
-    h.rs_push(d)
-    h.rs_push(key)
-    h.call("dict_get")
-    assert h.read_word(RV) == h.sym["MISSING"]
-    h.call("rv_missing_to_none")
-    assert h.read_word(RV) == h.sym["NONE"]
-    h.write_word(RV, h.sym["TRUE"])
-    h.call("rv_missing_to_none")
-    assert h.read_word(RV) == h.sym["TRUE"]
+def test_an_absent_key_and_a_none_value_differ_only_in_the_flag(h):
+    # `D[K]` reads NONE for both; the search tells them apart (IN, DEL, the
+    # prototype walk).
+    assert _eval_bool(h, 'D = ["A": NONE]\n"A" IN D') is True
+    assert _eval_bool(h, 'D = ["A": NONE]\n"B" IN D') is False
+    assert _eval_bool(h, 'D = ["A": NONE]\nD["A"] IS NONE AND D["B"] IS NONE') is True

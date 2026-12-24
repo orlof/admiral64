@@ -238,18 +238,18 @@ def _fresh(built):
 def test_assigning_to_a_bound_name_allocates_nothing(h, built):
     """`NAME = expr` is done by nud_name from the name's bytes in the source:
     an update writes the value into the entry's pair object. No name object,
-    no pair, no frame of dict_set."""
-    n1 = _count(_fresh(built), "X=1\n", ["alloc", "dict_set"])
-    n4 = _count(_fresh(built), "X=1\nX=2\nX=3\nX=4\n", ["alloc", "dict_set"])
+    no pair, no insert."""
+    n1 = _count(_fresh(built), "X=1\n", ["alloc", "dict_ins_x"])
+    n4 = _count(_fresh(built), "X=1\nX=2\nX=3\nX=4\n", ["alloc", "dict_ins_x"])
     assert n4["alloc"] == n1["alloc"]
-    assert n4["dict_set"] == n1["dict_set"] == 1     # the first binding only
+    assert n4["dict_ins_x"] == n1["dict_ins_x"] == 1     # the first binding only
 
 
 def test_augmented_assignment_to_a_bound_name_allocates_nothing(h, built):
-    n1 = _count(_fresh(built), "X=1\n", ["alloc", "dict_set"])
-    n4 = _count(_fresh(built), "X=1\nX+=2\nX*=3\nX-=4\n", ["alloc", "dict_set"])
+    n1 = _count(_fresh(built), "X=1\n", ["alloc", "dict_ins_x"])
+    n4 = _count(_fresh(built), "X=1\nX+=2\nX*=3\nX-=4\n", ["alloc", "dict_ins_x"])
     assert n4["alloc"] == n1["alloc"]
-    assert n4["dict_set"] == 1
+    assert n4["dict_ins_x"] == 1
 
 
 @pytest.mark.parametrize("src, want", [
@@ -383,9 +383,8 @@ def test_assign_to_a_name_keeps_the_register_file(h):
     h.call("assign")
     assert list(h.mpu.memory[0x10:0x20]) == want
     assert h.read_word(RSP_ZP) == rsp
-    h.rs_push(scope); h.rs_push(name)
-    h.call("dict_get")
-    assert h.read_word(RV) == value
+    from test_dict import call_dict_get
+    assert call_dict_get(h, scope, name) == value
 
 
 # --- the lazy name and a compaction ---------------------------------------------

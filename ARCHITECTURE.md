@@ -205,7 +205,6 @@ Both stacks are guarded. `preamble` compares `FP` against `fs_floor` (the bottom
 | `TYPE_SUB` | `$2B` | Lazy `obj[i]`: `(container, index)` |
 | `TYPE_NAME` | `$2C` | Lazy bare name; laid out like a string |
 | `TYPE_CODE` | `$2D` | Position-independent 6510 code, callable |
-| `TYPE_MISSING` | `$2E` | `dict_get`'s "no such key" sentinel `MISSING`. Compared by address, never stored, never on RS |
 
 `TYPE_REF`, `TYPE_SUB` and `TYPE_TUPLE` share the two-or-more-handles payload, so the collector traces them with the same code.
 
@@ -247,9 +246,11 @@ Tuple, list and dict — and the two-slot lazy targets `TYPE_REF` / `TYPE_SUB` �
 
 `array_slice`, `array_merge`, `array_repeat` and `array_find` have no frame: each has one caller, a LED handler, and runs in its expression context — W0..W3 / B0..B7 are scratch, the operands are taken off RS at the end. A plugin reaches `array_repeat` through `array_repeat_f`, which builds the frame its slot promises. Lists, tuples and strings differ in two places only: `seq_new` halves `O_LEN` for a container, and the callers double their counts into bytes.
 
-A **dict** is the same array with a binary search on top (`dict_find`, in `val_cmp`'s key order): O(log n) lookup, O(n) insert and delete. An update writes the new value into the entry's pair object and keeps the key that is there (`D[TRUE] = X` on a dict with the key `1` changes the value of `1`); only a new key allocates a pair. `dict_get` returns `MISSING` for an absent key, so `NONE` is an ordinary storable value; `dict_attr` / `dict_proto` follow the prototype link `"^"` for attribute lookup — the key and the walk (`dict_chain`) by which a call's scope reaches the root scope: an object's prototype and a scope's parent are one mechanism, and since `^` is no identifier no assignment to a name can make a link (it used to be `_`, the name the shell binds its last result to) — `O.A` only: a subscript `D[K]` (`sub_read`) reads the dict's own entries, like `IN`, `KEYS` and `LEN`; `rv_missing_to_none` maps `MISSING` to `NONE` on every path that hands a lookup result to user code. A new dict has room for 4 entries (`DICT_CAP0` — what the first insert used to grow it to), a call's scope for 8 (`SCOPE_CAP0`), so binding the arguments and the first locals costs no `heap_realloc`; `dict_alloc` builds no frame (`array_new_cap`), and `dict_set` inserts a new pair in its own frame (`_ains_core`).
+A **dict** is the same array with a binary search on top (`dict_find`, in `val_cmp`'s key order): O(log n) lookup, O(n) insert and delete. An update writes the new value into the entry's pair object and keeps the key that is there (`D[TRUE] = X` on a dict with the key `1` changes the value of `1`); only a new key allocates a pair. **A miss is a flag, never a value**: `dict_search` / `dict_find` / `dict_chain` answer in Z, so `NONE` is an ordinary storable value and there is no "missing" object (no `dict_get`: a caller searches, then takes `dict_pair_val`); `dict_attr` / `dict_proto` follow the prototype link `"^"` for attribute lookup — the key and the walk (`dict_chain`) by which a call's scope reaches the root scope: an object's prototype and a scope's parent are one mechanism, and since `^` is no identifier no assignment to a name can make a link (it used to be `_`, the name the shell binds its last result to) — `O.A` only: a subscript `D[K]` (`sub_read`) reads the dict's own entries, like `IN`, `KEYS` and `LEN`; both read an absent key as `NONE` (`rv_none`). A chain is followed for 255 links: one that leads back into itself (`O["^"] = O`) is `ERR_STACK`, not a loop that nothing could break. A new dict has room for 4 entries (`DICT_CAP0` — what the first insert used to grow it to), a call's scope for 8 (`SCOPE_CAP0`), so binding the arguments and the first locals costs no `heap_realloc`; `dict_alloc` builds no frame (`array_new_cap`).
 
-**The search has no frame.** `dict_find` is a leaf that works in the register file of the V4' body calling it. A string key — nearly every key there is: names, attributes — is given as *bytes and a length*, not as an object, and compared with the stored keys by `str_cmp`; one probe is about 300 cycles. Any other key type goes through `val_cmp`, one frame per probe. `dict_search` takes a key handle and picks the mode (`dict_key`); `dict_pair_val` fetches the value of the entry found.
+**Three entries to a store.** `dict_set_x` (RS: dict, key, value) has no frame: it searches, then writes the value into the pair it found or falls into `dict_ins_x`, which builds the pair and inserts it at the index the search missed at (`_ains_core`). It runs in its caller's register file — `W0..W3` / `B0..B6` are clobbered, `B7` is kept (an rbp, a counter), `W0` comes back as the value — and is what the hot paths call: a call's keyword arguments (`scope_set_x`), a dict literal, `c[k] = v` (`sub_write`). `dict_ins_x` alone (A:X = the index) is for a caller that has searched already: `nud_name` and `obj.NAME = expr` find a new name absent with their own `dict_find` and insert it there — one search, not two — and a call scope's `^` link goes to index 0 of the empty dict with no search at all (`scope_push_child`). `dict_set` is the framed shell around `dict_set_x`, for a plugin (`SYS_DICT_SET`) and for callers that keep registers across it (`assign` through `scope_set`). A call builds one frame, its own.
+
+**The search has no frame.** `dict_find` is a leaf that works in the register file of the V4' body calling it. A string key — nearly every key there is: names, attributes — is given as *bytes and a length*, not as an object, and compared with the stored keys by `str_cmp`; one probe is about 300 cycles. Against a stored key that is no string the type *classes* decide, as in `val_cmp`: a number is below every string whatever its tag (`TYPE_BOOL` and `TYPE_FLOAT` are numbered above `TYPE_STR`), everything else above. Any other key type goes through `val_cmp`, one frame per probe. `dict_search` takes a key handle and picks the mode (`dict_key`); `dict_pair_val` fetches the value of the entry found.
 
 | Routine | In | Does |
 |---|---|---|
@@ -349,6 +350,7 @@ The routines below exist so that a sequence is written once. Reach for them befo
 | `_is_seq_type` (array) | Z = 1 for a STR / LIST / TUPLE type tag |
 | `div10_b0` (int_util) | B0..B3 /= 10, A = the remainder; byte-wise, leading zero bytes are free |
 | `assign_x`, `pair_put_rs` (assign, dict) | Store into a name already bound in the current scope without `dict_set`; the value on RS top into the pair `dict_find` found |
+| `dict_set_x`, `dict_ins_x`, `scope_set_x` (dict, scope) | A dict store with no frame (keeps `B7`, `W0` = the value); the insert alone at an index the caller's own search left in `RV`; a name bound in the current scope the same way |
 | `name_find` (assign) | The entry of a name (a `TYPE_NAME` handle) in the current scope, as `dict_find` returns it |
 | `_arg_cell` (builtins) | Arguments 0 and 1 as a screen cell, clipped |
 | `_disk_name`, `_disk_cmd`, `_disk_end` (builtins) | A checked file name; a DOS command with its status; close + status |
@@ -380,7 +382,7 @@ The routines below exist so that a sequence is written once. Reach for them befo
 | `builtin_lookup`, `method_lookup` (builtins) | A name's bytes + length → the impl address in W3: first-letter index + `name_scan2`; one bucket of whole names for a method table |
 | `str_cmp` (val) | Order two byte strings given as pointer + length; no frame |
 | `dict_find`, `dict_search`, `dict_chain`, `dict_pair_val` (dict) | Frameless dict search by key bytes or key handle; the `"^"` chain walk (scopes and prototypes); the value of the entry found |
-| `_ains_core` (array) | `array_insert` without its frame, for a caller that has one (`dict_set`) |
+| `_ains_core` (array) | `array_insert` without its frame, in the caller's register file (`dict_ins_x`) |
 | `scope_find` (scope) | A name's value from its bytes: scope chain, then `SYS` |
 | `_ts_ctx_swap` + `_ts_ctx_tab` (task) | The per-task context, defined once as a segment table and swapped with the rest image by one loop |
 | `_tb_end` (task) | End of a task's FS or RS |
@@ -499,7 +501,7 @@ Entry point: `parser_exec` (run a body in the current scope; used by the shell r
 
 `A.B`, `A[I]` and a name produce a lazy handle — `TYPE_REF`, `TYPE_SUB`, `TYPE_NAME` — only where they may be a target that something else stores through (`_want_lazy`: before `op=`, as an item of a comma tuple, at the end of an unforced expression: `DEL`, a `FOR` target); anything that is only read is evaluated on the spot (see `nud_name`, `led_dot`, `led_lbrack`). `eval` forces a lazy one to a value — a `TYPE_REF` along the prototype chain like `O.A` itself (`led_dot` builds one for a dict only), a `TYPE_SUB` through `sub_read`; `assign` stores through one. That is what lets the same parse serve augmented assignment, tuple unpacking (`A, B = B, A`), `FOR` targets and `DEL`.
 
-A plain `=` needs no lazy object at all: `NAME = expr` is done by `nud_name`, `obj.NAME = expr` by `led_dot` (`_attr_assign`: both write into the pair `dict_find` found, or insert a new key) and `c[i] = expr` by `led_lbrack` through `sub_write` (`assign.asm`; `dict_set` or `array_index` + a store).
+A plain `=` needs no lazy object at all: `NAME = expr` is done by `nud_name`, `obj.NAME = expr` by `led_dot` (`_attr_assign`: both write into the pair `dict_find` found, or insert a new key where it missed — `dict_ins_x`) and `c[i] = expr` by `led_lbrack` through `sub_write` (`assign.asm`; `dict_set_x` or `array_index` + a store). None of the three builds a frame.
 
 A tuple built from an expression list may hold lazy items (`A, B = ...`), so `led_comma` / `nud_lparen` mark it `FLAG_LAZY` (`H_FLAGS`); `eval` walks only a marked tuple, replaces its items by their values and clears the mark. A tuple that is a value — from a variable, a call, a container — passes through `eval`'s frameless front untouched.
 
@@ -644,7 +646,7 @@ A plugin is a `TYPE_CODE` object: machine code loaded from disk (`EDIT`, `SORT`,
 | `src/str.asm` | String allocation, the substring search (`str_scan`), `str_build` |
 | `src/array.asm`, `src/list.asm`, `src/tuple.asm`, `src/dict.asm` | The container substrate, two allocators, and the dict's search layer |
 | `src/val.asm` | `val_eq`, `val_cmp`, `val_truthy` |
-| `src/statics.asm` | Static handles: `INT_0`, `INT_1`, `TRUE`, `FALSE`, `NONE`, `MISSING`, `FLOAT_ONE`, the strings the renderers and scopes need |
+| `src/statics.asm` | Static handles: `INT_0`, `INT_1`, `TRUE`, `FALSE`, `NONE`, `FLOAT_ONE`, the strings the renderers and scopes need |
 | `src/lexer.asm` | Tokenizer, indent tracking, block skip, snapshots |
 | `src/parser.asm` | Expressions, statements, calls, method dispatch, `IMPORT` |
 | `src/assign.asm` | `eval` and `assign` over lazy values |

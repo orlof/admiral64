@@ -4,11 +4,11 @@
 // Lazy handle types (defs.asm):
 //   TYPE_NAME   — a bare name reference. eval → scope_find(name).
 //   TYPE_REF    — `obj.attr`. Payload = (receiver, name_str). 2-handle array.
-//                  eval → sub_read(receiver, name).
-//                  assign → dict_set(receiver, name, value).
+//                  eval → dict_proto(receiver, name): the prototype chain.
+//                  assign → sub_write(receiver, name, value).
 //   TYPE_SUB    — `obj[i]`. Payload = (container, index). 2-handle array.
-//                  eval → list/dict_get(container, index).
-//                  assign → list/dict_set(container, index, value).
+//                  eval → sub_read(container, index).
+//                  assign → sub_write(container, index, value).
 //   TYPE_TUPLE  — used both as a value and as an LHS pattern. assign on a
 //                  tuple recursively unpacks the corresponding RHS sequence.
 //
@@ -393,9 +393,9 @@ _as_sub:
 //   in:  RS: [container, key, value] — all consumed.
 //   LIST: the key is an index (array_index: an INT, negative from the end,
 //   ERR_INDEX outside the list); DICT: dict_set. Anything else: ERR_TYPE.
-//   clobbers: W0..W3, B5, B6 — never B7. No frame for a list; dict_set
-//   builds its own. led_lbrack writes `c[i] = v` through here without a
-//   TYPE_SUB.
+//   clobbers: W0..W3, B0..B6 — never B7. No frame: a list slot is
+//   written in place, a dict goes through dict_set_x. led_lbrack writes
+//   `c[i] = v` through here without a TYPE_SUB.
 // -----------------------------------------------------------------------------
 sub_write:
     ldy #4
@@ -408,7 +408,7 @@ sub_write:
     lda (W0),y
     cmp #TYPE_DICT
     bne !+
-    jmp dict_set                     // RS is [dict, key, value] already
+    jmp dict_set_x                   // RS is [dict, key, value] already
 !:
     cmp #TYPE_LIST
     beq !+

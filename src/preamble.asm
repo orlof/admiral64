@@ -368,10 +368,6 @@ postamble_return_true:
     lda #<TRUE
     ldx #>TRUE
     bne postamble_set_rv_ax  // always taken (hi != 0)
-postamble_return_missing:
-    lda #<MISSING
-    ldx #>MISSING
-    bne postamble_set_rv_ax  // always taken (hi != 0)
 postamble_return_false:
     lda #<FALSE
     ldx #>FALSE
