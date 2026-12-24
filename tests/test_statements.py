@@ -84,7 +84,7 @@ def test_syntax_errors(h, src):
     "PRINT 2 == 2 == 2\n",
     "A=1\nIF 0 <= A < 5: PRINT A\n",
     "PRINT 1 < 2 IN [TRUE]\n",
-    "PRINT 1 != 2 NOT IN [1]\n",
+    "PRINT 1 <> 2 NOT IN [1]\n",
 ])
 def test_a_second_comparison_in_a_row_is_a_syntax_error(h, src):
     assert err(h, src) == ERR_SYNTAX
@@ -388,7 +388,7 @@ def test_numbers_compare_by_value(h, src, want):
 
 
 @pytest.mark.parametrize("src, want", [
-    ("PRINT 1==1.0,1.0==1,1!=1.0,2<2.5,2.5<2,3>=3.0,-1<-0.5\n", ["TRUE TRUE FALSE TRUE FALSE TRUE TRUE"]),
+    ("PRINT 1==1.0,1.0==1,1<>1.0,2<2.5,2.5<2,3>=3.0,-1<-0.5\n", ["TRUE TRUE FALSE TRUE FALSE TRUE TRUE"]),
     ("PRINT 1.0 IN [1],1 IN [1.0],[1]==[1.0],(1,2)==(1.0,2),[1,2.5]<[1,3]\n", ["TRUE TRUE TRUE TRUE TRUE"]),
     ('D=[1:"A",2.5:"B"]\nPRINT D[1.0],D[2.5],1.0 IN D,3.0 IN D\n', ["A B TRUE FALSE"]),
     ("PRINT 16777217==16777217.0,2147483647<2147483648.0,1000000>999999.5\n", ["TRUE TRUE TRUE"]),

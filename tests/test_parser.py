@@ -191,7 +191,7 @@ def _eval_bool(h, source: str) -> bool:
     ("1 > 2", False), ("2 > 1", True),   ("2 > 2", False),
     ("1 >= 2", False),("2 >= 1", True),  ("2 >= 2", True),
     ("1 == 1", True), ("1 == 2", False),
-    ("1 != 2", True), ("1 != 1", False),
+    ("1 <> 2", True), ("1 <> 1", False),
     ("100 < 200", True),
     ("65535 == 65535", True),
 ])
@@ -752,27 +752,41 @@ def test_three_rnd_calls_via_assignments(hfp):
 # --- bitwise NOT -----------------------------------------------------------
 
 @pytest.mark.parametrize("text,expected", [
-    ("~0", -1),
-    ("~1", -2),
-    ("~-1", 0),
-    ("~5", -6),
-    ("~-6", 5),
-    ("~127", -128),
-    ("~~5", 5),               # double-NOT round-trips
+    ("^0", -1),
+    ("^1", -2),
+    ("^-1", 0),
+    ("^5", -6),
+    ("^-6", 5),
+    ("^127", -128),
+    ("^^5", 5),               # double-NOT round-trips
+    ("^ 5", -6),
+    ("-^5", 6),
+    ("NOT ^-1", True),
 ])
 def test_bitwise_not(h, text, expected):
     assert _eval(h, text) == expected
 
 
 def test_bitwise_not_with_arithmetic(h):
-    """`~5 + 1` = `-6 + 1` = `-5`."""
-    assert _eval(h, "~5 + 1") == -5
-    assert _eval(h, "1 + ~5") == -5
+    """`^5 + 1` = `-6 + 1` = `-5`."""
+    assert _eval(h, "^5 + 1") == -5
+    assert _eval(h, "1 + ^5") == -5
 
 
 def test_bitwise_not_binds_at_unary(h):
-    """`~5 * 2` is `(~5) * 2 = -12` because ~ binds tighter than *."""
-    assert _eval(h, "~5 * 2") == -12
+    """`^5 * 2` is `(^5) * 2 = -12` because the prefix ^ binds tighter than *."""
+    assert _eval(h, "^5 * 2") == -12
+
+
+def test_caret_is_not_as_a_prefix_and_xor_as_an_infix(h):
+    """One char, two operators, told apart by position like `-`: where a
+    value starts `^` is NOT, after a value it is XOR."""
+    assert _eval(h, "6 ^ ^3") == 6 ^ ~3
+    assert _eval(h, "^6 ^ 3") == ~6 ^ 3
+    assert _eval(h, "^6 ^ ^3") == ~6 ^ ~3
+    assert _eval(h, "(^1, ^2)[1]") == -3
+    assert _eval(h, "[^0][0]") == -1
+    assert _eval(h, "a = 5\na ^= ^a\na") == -1
 
 
 # --- binary bitwise -------------------------------------------------------
@@ -791,12 +805,14 @@ def test_bitwise_and(h, text, expected):
 
 
 @pytest.mark.parametrize("text,expected", [
-    ("0x0f | 0xf0", 0xff),
-    ("0 | 0", 0),
-    ("0xff | 0", 0xff),
-    ("0 | 0xff", 0xff),
-    ("0x1200 | 0x0034", 0x1234),
-    ("5 | 3", 7),
+    ("0x0f ! 0xf0", 0xff),
+    ("0 ! 0", 0),
+    ("0xff ! 0", 0xff),
+    ("0 ! 0xff", 0xff),
+    ("0x1200 ! 0x0034", 0x1234),
+    ("5 ! 3", 7),
+    ("5!3", 7),
+    ("1 ! 2 ! 4", 7),
 ])
 def test_bitwise_or(h, text, expected):
     assert _eval(h, text) == expected
@@ -816,28 +832,27 @@ def test_bitwise_xor(h, text, expected):
 def test_bitwise_with_negative_operands(h):
     """Bitwise on signed two's-complement: `-1 & 0xff` = 0xff (low byte = -1's bits)."""
     assert _eval(h, "-1 & 0xff") == 0xff
-    assert _eval(h, "-1 | 0") == -1
+    assert _eval(h, "-1 ! 0") == -1
     assert _eval(h, "-1 ^ -1") == 0
     assert _eval(h, "-1 & 5") == 5
 
 
 def test_bitwise_precedence(h):
-    """Python: `&` > `^` > `|`. Verify."""
-    # 5 | 3 ^ 1 = 5 | (3^1) = 5 | 2 = 7
-    assert _eval(h, "5 | 3 ^ 1") == 7
+    """Python's order with `!` for its `|`: `&` > `^` > `!`. Verify."""
+    # 5 ! 3 ^ 1 = 5 ! (3^1) = 5 ! 2 = 7
+    assert _eval(h, "5 ! 3 ^ 1") == 7
     # 5 ^ 3 & 1 = 5 ^ (3&1) = 5 ^ 1 = 4
     assert _eval(h, "5 ^ 3 & 1") == 4
-    # ~5 & 3 — `~` binds tighter than `&` (LBP_UNARY > LBP_BITAND)
-    assert _eval(h, "~5 & 3") == ((-6) & 3)
+    # ^5 & 3 — the prefix `^` binds tighter than `&` (LBP_UNARY > LBP_BITAND)
+    assert _eval(h, "^5 & 3") == ((-6) & 3)
 
 
 def test_bitwise_mixed_with_arithmetic(h):
     """Arithmetic `+` `-` bind tighter than bitwise."""
-    # (1 + 2) | 4 — wait, in Python `+` binds tighter, so 1 + 2 | 4 = 1 + (2|4) = 1+6 = 7. NO:
-    # Actually Python: arithmetic > shifts > bitwise-and > bitwise-xor > bitwise-or.
-    # So `1 + 2 | 4` = `(1+2) | 4` = `3 | 4` = 7.
-    assert _eval(h, "1 + 2 | 4") == 7
-    assert _eval(h, "0xf0 | 0x0f & 0x05") == 0xf5     # 0xf0 | (0x0f & 0x05) = 0xf0 | 0x05
+    # Python's order: arithmetic > shifts > bitwise-and > bitwise-xor > bitwise-or.
+    # So `1 + 2 ! 4` = `(1+2) ! 4` = `3 ! 4` = 7.
+    assert _eval(h, "1 + 2 ! 4") == 7
+    assert _eval(h, "0xf0 ! 0x0f & 0x05") == 0xf5     # 0xf0 ! (0x0f & 0x05) = 0xf0 ! 0x05
 
 
 # --- mixed int/float arithmetic --------------------------------------------
@@ -914,7 +929,7 @@ def test_mixed_in_parens(hfp):
     ("1 < 1.5", True),
     ("1.5 < 2", True),
     ("2.0 > 1", True),
-    ("0.5 != 1", True),
+    ("0.5 <> 1", True),
     ("1 <= 1.0", True),
     ("1.0 >= 1", True),
 ])
@@ -977,10 +992,10 @@ def test_rshift_arithmetic_negative(h):
 
 
 def test_shift_precedence(h):
-    """Python: shifts bind tighter than `&` `|` `^`, looser than `+` `-`."""
+    """Python: shifts bind tighter than `&` `!` `^`, looser than `+` `-`."""
     assert _eval(h, "1 + 2 << 3") == 24       # (1+2) << 3 = 24
-    assert _eval(h, "0xf | 0xf0 << 4") == 0xf | (0xf0 << 4)
-    assert _eval(h, "1 << 2 | 1") == (1 << 2) | 1   # 5
+    assert _eval(h, "0xf ! 0xf0 << 4") == 0xf | (0xf0 << 4)
+    assert _eval(h, "1 << 2 ! 1") == (1 << 2) | 1   # 5
 
 
 # --- variables (Stage 9a) ---------------------------------------------------
@@ -1348,7 +1363,7 @@ def test_while_with_complex_condition(h):
     """Loop until two conditions both fail."""
     src = (
         "i = 0\n"
-        "WHILE i < 10 AND i != 7:\n"
+        "WHILE i < 10 AND i <> 7:\n"
         "    i = i + 1\n"
         "i"
     )
@@ -2874,11 +2889,11 @@ def test_short_circuit_in_while_condition(h):
 # --- Stage 11: extended methods + negative indices + del statement --------
 
 def test_str_lower(h):
-    assert _eval_str(h, '"HELLO".LOWER()') == b"hello"
+    assert _eval_str(h, '"H\\xC5\\xCCLO".LOWER()') == b"HELLO"
 
 
 def test_str_upper_lower_roundtrip(h):
-    assert _eval_str(h, '"AbCdEf".UPPER().LOWER()') == b"abcdef"
+    assert _eval_str(h, '"A\\xC2C\\xC4E\\xC6".UPPER().LOWER()') == b"ABCDEF"
 
 
 def test_str_find_present(h):
@@ -3310,10 +3325,10 @@ def test_augass_amp(h):
     assert _eval(h, src) == 15
 
 
-def test_augass_pipe(h):
+def test_augass_bang(h):
     src = (
         'x = 5\n'
-        'x |= 8\n'
+        'x != 8\n'
         'x'
     )
     assert _eval(h, src) == 13
@@ -3438,11 +3453,11 @@ def test_dict_create_subscript_does_not_inherit(h):
 # --- str.isalpha / str.isdigit ----------------------------------------------
 
 def test_isalpha_all_letters(h):
-    assert _eval_bool(h, '"Hello".ISALPHA()') is True
+    assert _eval_bool(h, '"H\\xC5LLO".ISALPHA()') is True
 
 
 def test_isalpha_mixed_rejected(h):
-    assert _eval_bool(h, '"Hi5".ISALPHA()') is False
+    assert _eval_bool(h, '"HI5".ISALPHA()') is False
 
 
 def test_isalpha_empty_is_false(h):
@@ -3450,7 +3465,7 @@ def test_isalpha_empty_is_false(h):
 
 
 def test_isalpha_space_rejected(h):
-    assert _eval_bool(h, '"a b".ISALPHA()') is False
+    assert _eval_bool(h, '"A B".ISALPHA()') is False
 
 
 def test_isdigit_all_digits(h):
@@ -3954,10 +3969,10 @@ def test_no_regression_function_call_stmt(h):
 
 def test_no_regression_method_call_stmt(h):
     src = (
-        's = "hello"\n'
+        's = "HELLO"\n'
         's.UPPER()'
     )
-    assert _eval_str(h, src) == b"HELLO"
+    assert _eval_str(h, src) == bytes(c | 0x80 for c in b"HELLO")
 
 
 def test_no_regression_arithmetic_with_name(h):

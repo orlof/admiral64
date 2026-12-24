@@ -227,7 +227,7 @@ def test_wset_wget(h):
     ("X=WGET(1,NONE)\n", ERR_TYPE),
     ('X=LOAD("")\n', ERR_TYPE),
     ("X=LOAD(5)\n", ERR_TYPE),
-    ('X=LOAD("ABCDEFGHIJKLM")\n', ERR_TYPE),         # 13 characters
+    ('X=LOAD("ABCDEFGHIJKLMNOPQ")\n', ERR_TYPE),     # 17 characters
     ('X=LOAD("A"*257)\n', ERR_TYPE),                 # the length's high byte counts
     ('SAVE("",1)\n', ERR_TYPE),
     ("SAVE(1,1)\n", ERR_TYPE),
@@ -399,8 +399,10 @@ def test_str_survives_collections(h):
     ('PRINT "-".JOIN("A,B,C".SPLIT(",")),LEN("-".JOIN([])),"AB".JOIN(["","",""]),"+".JOIN(["",""])\n',
      ["A-B-C 0 ABAB +"]),
     # UPPER / LOWER / ISALPHA / ISDIGIT
-    ('PRINT "aBc1".UPPER(),"".UPPER(),LEN("".LOWER()),"A1".UPPER()\n', ["ABC1  0 A1"]),
-    ('PRINT "ABC".ISALPHA(),"AB1".ISALPHA(),"".ISALPHA(),"abc".ISALPHA(),"A B".ISALPHA()\n',
+    # (the letters are PETSCII's: $41-$5A unshifted, $C1-$DA shifted — test_charset.py)
+    ('PRINT "A\\xC2C1".UPPER()=="\\xC1\\xC2\\xC31","".UPPER(),LEN("".LOWER()),"A\\xC21".LOWER()\n',
+     ["TRUE  0 AB1"]),
+    ('PRINT "ABC".ISALPHA(),"AB1".ISALPHA(),"".ISALPHA(),"\\xC1B\\xDA".ISALPHA(),"A B".ISALPHA()\n',
      ["TRUE FALSE FALSE TRUE FALSE"]),
     ('PRINT "123".ISDIGIT(),"12A".ISDIGIT(),"".ISDIGIT(),"0".ISDIGIT(),"1.5".ISDIGIT()\n',
      ["TRUE FALSE FALSE TRUE FALSE"]),
@@ -421,7 +423,7 @@ def test_string_methods(h, src, want):
     ('S="AB"*40\nT=S.REPLACE("B","XYZ")\nPRINT LEN(T),T[0:8],T[-4:999],T.FIND("B")\n', ["160 AXYZAXYZ AXYZ -1"]),
     ('S="A-"*200\nT=S.REPLACE("-","")\nPRINT LEN(T),T=="A"*200\n', ["200 TRUE"]),
     ('L=["AB"]*100\nS="+".JOIN(L)\nPRINT LEN(S),S[0:6],S[-5:999],LEN(S.SPLIT("+"))\n', ["299 AB+AB+ AB+AB 100"]),
-    ('S=("aB"*100).UPPER()\nPRINT LEN(S),S=="AB"*100,("aB"*100).LOWER()=="ab"*100\n', ["200 TRUE TRUE"]),
+    ('S=("A\\xC2"*100).UPPER()\nPRINT LEN(S),S=="\\xC1\\xC2"*100,S.LOWER()=="AB"*100\n', ["200 TRUE TRUE"]),
     ('S="A"*255+"1"\nPRINT S.ISALPHA(),("A"*256).ISALPHA(),("1"*256).ISDIGIT(),("1"*256+"A").ISDIGIT()\n',
      ["FALSE TRUE TRUE FALSE"]),
     ('S=" ".JOIN(["W"]*120)\nL=S.SPLIT()\nPRINT LEN(S),LEN(L),L[0],L[119]\n', ["239 120 W W"]),

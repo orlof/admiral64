@@ -9,6 +9,7 @@
   - `**`, the shifts and unary `+` at their edges
   - a line end inside brackets is white space
   - one copy routine behind `+` and `*` of sequences
+  - the spellings a C64 keyboard has: `<>`, `!` for OR, a prefix `^` for NOT
 
 Each test runs a short Admiral program through parser_eval and reads what it
 printed or the error it raised; a few count frames (entries of `preamble`),
@@ -160,14 +161,14 @@ def test_operand_type_errors(hfp, src):
 # --- unary operators ---------------------------------------------------------------
 
 def test_unary_operators(hfp):
-    rows = out(hfp, "PRINT -5, - -5, -(2+3), -TRUE, -FALSE, +5, +-5, +TRUE, +FALSE, ~5, ~~5, ~TRUE\n"
+    rows = out(hfp, "PRINT -5, - -5, -(2+3), -TRUE, -FALSE, +5, +-5, +TRUE, +FALSE, ^5, ^^5, ^TRUE\n"
                     "PRINT -1.5, - -1.5, +1.5, -(0.0), TYPE(+TRUE)==TYPE(1), TYPE(-1.5)==TYPE(1.5)\n"
                     "PRINT -2**2, 2**-2.0, -2*-3, 2--2, NOT 0, NOT NOT 3\n")
     assert rows == ["-5 5 -5 -1 0 5 -5 1 0 -6 5 -2", "-1.5 1.5 1.5 0.0 TRUE TRUE", "-4 .25 6 4 TRUE TRUE"]
 
 
 @pytest.mark.parametrize("src", ["PRINT +\"ABC\"\n", "PRINT +[1]\n", "PRINT +NONE\n", "PRINT -\"A\"\n",
-                                 "PRINT -[1]\n", "PRINT -NONE\n", "PRINT ~1.5\n", "PRINT ~\"A\"\n"])
+                                 "PRINT -[1]\n", "PRINT -NONE\n", "PRINT ^1.5\n", "PRINT ^\"A\"\n"])
 def test_unary_operators_take_numbers_only(hfp, src):
     assert err(hfp, src) == ERR_TYPE
 
@@ -247,14 +248,14 @@ def test_float_cmp_orders_every_pair(hfp):
 def test_float_cmp_calls_no_rom(hfp, built):
     """Sign, exponent, mantissa: the difference is never computed, so the
     far ends of the range compare without an overflow."""
-    n = _count(_fresh_fp(built), "A=1E38\nB=-1E38\nX=A>B\nY=B<A\nZ=A==B\nW=A!=B\nPRINT X,Y,Z,W\n", ["_fp_basic_envelope"])
+    n = _count(_fresh_fp(built), "A=1E38\nB=-1E38\nX=A>B\nY=B<A\nZ=A==B\nW=A<>B\nPRINT X,Y,Z,W\n", ["_fp_basic_envelope"])
     assert n["_fp_basic_envelope"] == 0
     assert out(hfp, "PRINT 1E38>-1E38, -1E38<1E38, 1E38==-1E38, 1E38<=-1E38, -1E38>=1E38\n") == \
         ["TRUE TRUE FALSE FALSE FALSE"]
 
 
 @pytest.mark.parametrize("src, want", [
-    ("PRINT 1==1.0, 1.0==1, 1<1.5, 1.5>1, 2>1.5, 1.5<2, 1!=1.5\n", ["TRUE TRUE TRUE TRUE TRUE TRUE TRUE"]),
+    ("PRINT 1==1.0, 1.0==1, 1<1.5, 1.5>1, 2>1.5, 1.5<2, 1<>1.5\n", ["TRUE TRUE TRUE TRUE TRUE TRUE TRUE"]),
     ("PRINT TRUE==1.0, FALSE==0.0, TRUE<1.5, 0.5>FALSE\n", ["TRUE TRUE TRUE TRUE"]),
     ("PRINT 16777217==16777217.0, 16777217<16777218.0, 2147483647<2147483648.0\n", ["TRUE TRUE TRUE"]),
     ("PRINT -2147483647-1==-2147483648.0, -1<-0.5, -1.5<-1, 0==0.0, 0<1E-30, 0>-1E-30\n",
@@ -404,7 +405,7 @@ def test_a_float_result_does_not_depend_on_the_operation_before(hfp):
 # --- the comparison level does not chain ---------------------------------------------
 
 @pytest.mark.parametrize("src", [
-    "PRINT 1<2<3\n", "PRINT 1==1==1\n", "PRINT 1<2==TRUE\n", "PRINT 1!=2>=0\n",
+    "PRINT 1<2<3\n", "PRINT 1==1==1\n", "PRINT 1<2==TRUE\n", "PRINT 1<>2>=0\n",
     "PRINT 1 IN [1]==TRUE\n", "PRINT 1==1 IN [TRUE]\n", "PRINT 1 IN [1] IN [TRUE]\n",
     "PRINT 1 NOT IN [2]==TRUE\n", "PRINT 1<2 NOT IN [3]\n",
     "PRINT 1 IS 1 IS TRUE\n", "PRINT 1 IS NOT 2 IS TRUE\n", "PRINT NONE IS NONE==TRUE\n",
@@ -427,12 +428,12 @@ def test_comparisons_combine_through_brackets_and_logic(h):
 
 def test_comparing_different_kinds_builds_no_frame(h, built):
     """Different type classes are decided from the tags, the same object from
-    the handles: `X == NONE`, `K != ""` take no frame."""
+    the handles: `X == NONE`, `K <> ""` take no frame."""
     from test_names import _fresh
     src = 'X=NONE\nS="A"\nL=[1]\nN=5\nR=N\nR=N\nR=N\nR=N\nR=N\nR=N\n'
     base = _count(_fresh(built), src, ["preamble"])
     cmpd = _count(_fresh(built), src.replace("R=N\nR=N\nR=N\nR=N\nR=N\nR=N\n",
-                  'R=X==NONE\nR=N==NONE\nR=S!=5\nR=L==S\nR=N<S\nR=L==L\n'), ["preamble"])
+                  'R=X==NONE\nR=N==NONE\nR=S<>5\nR=L==S\nR=N<S\nR=L==L\n'), ["preamble"])
     assert cmpd["preamble"] == base["preamble"]
 
 
@@ -440,7 +441,7 @@ def test_order_across_kinds_and_identity(h):
     rows = out(h, 'S="A"\nL=[1]\nT=(1,)\nD=[1:2]\n'
                   'PRINT 1<S, S<1, 1==S, NONE==0, NONE==NONE\nPRINT NONE==FALSE, S==S, L==L, D==D, T==T\n'
                   'PRINT L==T, [1]==[1], (1,)==(1,), [1]<[1,0], [2]>[1,9]\n'
-                  'PRINT (S<L)!=(L<S), (T<L)!=(L<T), (D<L)!=(L<D), (NONE<1)!=(1<NONE)\n'
+                  'PRINT (S<L)<>(L<S), (T<L)<>(L<T), (D<L)<>(L<D), (NONE<1)<>(1<NONE)\n'
                   'PRINT CMP(NONE,NONE), CMP(S,S), CMP(L,L), CMP(1,S), CMP(S,1), CMP("A","B"), CMP("B","A")\n')
     assert rows == ["TRUE FALSE FALSE FALSE TRUE", "FALSE TRUE TRUE TRUE TRUE", "FALSE TRUE TRUE TRUE TRUE",
                     "TRUE TRUE TRUE TRUE", "0 0 0 -1 1 -1 1"]
@@ -542,3 +543,55 @@ def test_repeat_survives_a_collection_in_the_middle(h):
                   'PRINT LEN(L), L[0][0:6], L[39][76:80], LEN(T), T[58], T[59]\n'
                   'N=0\nFOR I=1 TO 40:\n IF L[I-1]==("AB"+STR(I))*20: N+=1\nPRINT N\n', max_steps=60_000_000)
     assert rows == ["40 AB1AB1 AB40 60 40 AB40", "40"]
+
+
+# --- the operators a C64 keyboard can type -------------------------------------
+# The C64 has no key for `|` or `~`, so: not-equal is `<>`, bitwise OR is `!`
+# (which makes `!=` the OR-assignment) and bitwise NOT is a prefix `^`.
+
+def test_not_equal_is_two_angle_brackets(hfp):
+    rows = out(hfp, 'PRINT 1<>2, 1<>1, "A"<>"B", "A"<>"A", NONE<>NONE\nPRINT 1<>"1", 1<>1.0, 1.5<>1, TRUE<>1\n'
+                    'A=3\nB=4\nPRINT A<>B, A <> B, A<>A, (A<B)<>(B<A)\nPRINT NOT A<>B, A<>B AND B<>A, A<>-B\n'
+                    'IF A<>B: PRINT "NE"\nWHILE A<>B: A+=1\nPRINT A, A<>B\n')
+    assert rows == ["TRUE FALSE TRUE FALSE FALSE", "TRUE FALSE TRUE FALSE",
+                    "TRUE TRUE FALSE TRUE", "FALSE TRUE TRUE", "NE", "4 FALSE"]
+
+
+def test_bang_is_bitwise_or(h):
+    rows = out(h, 'PRINT 5!3, 5 ! 3, 1!2!4, 0XF0!0X0F, -1!0, TRUE!2, 1+2!4, 4!1+2, 1!2&3, 6!1^7, 1!1<<4\n'
+                  'A=5\nA!=3\nL=[1]\nL[0]!=6\nO=["X":8]\nO.X!=1\nB=0\nC=B!=9\nPRINT A, L, O.X, B, C\n')
+    assert rows == ["7 7 7 255 -1 3 7 7 3 6 17", "7 [7] 9 9 9"]
+
+
+def test_prefix_caret_is_bitwise_not(h):
+    rows = out(h, 'PRINT ^5, ^^5, ^-1, ^0, -^5, ^5+1, ^5*2, 6^^3, ^6^3, ^6 ^ ^3, ^TRUE, NOT ^-1, ^ 5\n'
+                  'A=5\nA^=^A\nB=12\nB&=^4\nPRINT A, B, [^0, ^1], (^2,), ^(1!2), ^[7][0], LEN([1]*-^2)\n')
+    assert rows == ["-6 5 0 -1 6 -5 -12 -6 -6 5 -2 TRUE -6", "-1 8 [-1,-2] (-3,) -4 -8 3"]
+
+
+def test_skipped_operands_step_over_the_new_operators(h):
+    """An operand that is not evaluated is skipped as tokens: a prefix `^`
+    is one of the things an operand may start with."""
+    rows = out(h, 'PRINT 0 AND ^NOPE, 1 OR ^NOPE ! NOPE, 0 AND NOPE <> ^NOPE, 1 OR NOPE ! ^^NOPE\n'
+                  'IF 0 AND ^NOPE ! ^NOPE <> NOPE: PRINT 9\nPRINT 0 AND -^NOPE, 1 OR NOT ^NOPE\n')
+    assert rows == ["0 1 0 1", "0 1"]
+
+
+@pytest.mark.parametrize("src, code", [
+    ("PRINT 1 | 2\n", ERR_LEX), ("PRINT ~1\n", ERR_LEX), ("A=1\nA|=2\n", ERR_LEX),
+    ("PRINT 1 >< 2\n", ERR_SYNTAX), ("PRINT 1 <> 2 <> 3\n", ERR_SYNTAX), ("PRINT 1 <> 2 == TRUE\n", ERR_SYNTAX),
+    ("PRINT 1 ^\n", ERR_SYNTAX), ("PRINT 1 !\n", ERR_SYNTAX), ("PRINT ! 1\n", ERR_SYNTAX), ("PRINT <> 1\n", ERR_SYNTAX),
+    ('PRINT ^"A"\n', ERR_TYPE), ("PRINT ^[1]\n", ERR_TYPE), ('PRINT 1 ! "A"\n', ERR_TYPE), ("PRINT NONE ! 1\n", ERR_TYPE),
+    # `!=` assigns, so it is no more a condition than `=` is: old habits fail loudly.
+    ("A=1\nIF A != 2: PRINT 1\n", ERR_SYNTAX), ("A=1\nWHILE A != 1: PASS\n", ERR_SYNTAX),
+    ('S="RETURN A != 2"\nPRINT S(A=1)\n', ERR_SYNTAX), ("A=1\nPRINT A != 2\n", ERR_SYNTAX),
+])
+def test_operator_errors(h, src, code):
+    assert err(h, src) == code
+
+
+def test_bang_equals_as_a_value_is_an_assignment(h):
+    """The one place the old not-equal still parses: an assignment's right-hand
+    side, where every `op=` returns its value. It ORs — it does not compare."""
+    assert out(h, "A=1\nX = A != 2\nPRINT X, A\n") == ["3 3"]
+

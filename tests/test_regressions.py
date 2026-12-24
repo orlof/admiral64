@@ -279,7 +279,7 @@ ERR_OVERFLOW, ERR_DIV_ZERO = 0x03, 0x02
 
 @pytest.mark.parametrize("src, want", [
     ("PRINT 1+TRUE,\nPRINT TRUE+TRUE,\nPRINT 5-FALSE,\nPRINT 3*TRUE\n", "2253"),
-    ("PRINT -TRUE,\nPRINT ~FALSE,\nPRINT TRUE<<3,\nPRINT 6&TRUE\n", "-1-180"),
+    ("PRINT -TRUE,\nPRINT ^FALSE,\nPRINT TRUE<<3,\nPRINT 6&TRUE\n", "-1-180"),
     ("PRINT 1.5+TRUE,\nPRINT FLOAT(TRUE),\nPRINT INT(TRUE)\n", "2.51.01"),
     ('PRINT [1]*TRUE,\nPRINT "A"*TRUE,\nPRINT [1]*FALSE\n', "[1]A[]"),
     ("PRINT ABS(-3),\nPRINT CHR(65),\nPRINT CHR(TRUE+64)\n", "3AA"),
@@ -291,7 +291,7 @@ def test_bool_counts_as_0_or_1(hfp, src, want):
 
 
 @pytest.mark.parametrize("src", [
-    'PRINT 1-"A"\n', "PRINT ~NONE\n", "PRINT -[1]\n", 'PRINT 1<<"A"\n',
+    'PRINT 1-"A"\n', "PRINT ^NONE\n", "PRINT -[1]\n", 'PRINT 1<<"A"\n',
     'PRINT "ABC".STARTSWITH(5)\n', 'PRINT "ABC".ENDSWITH([1])\n',
     'PRINT "ABC".FIND(5)\n', 'PRINT "ABC".FIND("B","A")\n',
     'PRINT "ABC".REPLACE("B",5)\n', 'PRINT "ABC".REPLACE(5,"X")\n',

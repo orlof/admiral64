@@ -1,28 +1,29 @@
-"""Phase 1 disk-IO smoke tests.
+"""The 1541 layer (src/disk.asm) against the virtual drive of the `hd` fixture.
 
-Verify the KERNAL-wrapper layer in src/disk.asm round-trips bytes through
-the virtual-1541 mock attached to the `hd` fixture: open SEQ-write, write
-known bytes, close, open SEQ-read, read bytes back, byte-compare.
-
-These tests do NOT exercise any of the higher-level Admiral builtins
-(save/load/dir/format/rm) — those land in subsequent phases. The point
-here is to prove the bank-bracketed KERNAL JSRs land correctly in the
-mock and the wrappers' calling convention works end-to-end.
+  - the channel layer: disk_file / disk_open / disk_byte_* / disk_rd /
+    disk_close_*, the name in DISK_BUF, PAUSE_BLOCKED, the device number
+  - FORMAT, RM, DOS
+  - SAVE: the stream it writes (the format is described in disk.asm)
+  - LOAD: round trips, streams that are cut short or wrong
+  - DIR
+  - what a drive that is not there, or sends nothing, leads to
 """
 
 from __future__ import annotations
 
 import pytest
 
-from conftest import B0, ERROR_CODE_ZP, RV, W0
+from conftest import B0, ERROR_CODE_ZP, RV, W0, run_src
 from test_int_parse import _read_int
 from test_str import place_str
 from test_int_add import H_PTR, H_TYPE, O_HEADER, O_LEN, SIZEOF_HANDLE
+from test_regressions import out, err
 
-ERR_DISK = 0x07
+ERR_OOM = 0x01
 ERR_TYPE = 0x05
+ERR_DISK = 0x07
 
-# Serialized record-stream type tags (must stay in sync with src/defs.asm).
+# Record type tags (must stay in sync with src/defs.asm).
 SS_TYPE_INT = 0x20
 SS_TYPE_STR = 0x21
 SS_TYPE_BOOL = 0x22
@@ -31,73 +32,124 @@ SS_TYPE_TUPLE = 0x24
 SS_TYPE_LIST = 0x25
 SS_TYPE_DICT = 0x26
 SS_TYPE_FLOAT = 0x27
+SS_TYPE_CODE = 0x2D
+CONTAINERS = (SS_TYPE_TUPLE, SS_TYPE_LIST, SS_TYPE_DICT)
+
+REF_NEW, REF_NONE, REF_FALSE, REF_TRUE = 0, 1, 2, 3
+
+DISK_BUF = 0x0200
+KERNAL_ST = 0x90
+KERNAL_FA = 0xBA
+PAUSE_BLOCKED = 0x49             # defs.asm
+MEM_NORMAL = 0x34
+NO_DRIVE = 255
 
 
-def parse_stream(data: bytes) -> list[dict]:
-    """Decode the serialized stream into a list of records.
+def _word(data: bytes, i: int) -> int:
+    return data[i] | (data[i + 1] << 8)
 
-    Each record: {"id": handle_ptr, "type": tag, "size": payload_bytes,
-    "data": raw bytes}. Stops at the first ID == 0x0000 terminator and
-    asserts there are no trailing bytes after the terminator.
-    """
+
+def parse_stream(data: bytes) -> tuple[int, list[dict]]:
+    """A stream as (the REF of the object saved, the records). A record is
+    {"TYPE", "data"} for INT / FLOAT / STR / CODE and {"TYPE", "refs"} for a
+    container: its children's REFs in stream order, which is last to first.
+    Asserts the stream ends with its terminator and nothing follows it."""
+    root = _word(data, 0)
+    i = 2
     records: list[dict] = []
-    i = 0
-    while i + 2 <= len(data):
-        rid = data[i] | (data[i + 1] << 8)
-        i += 2
-        if rid == 0:
+    while True:
+        assert i < len(data), "no terminator"
+        t = data[i]
+        i += 1
+        if t == 0:
             break
-        assert i + 3 <= len(data), "stream truncated mid-header"
-        rtype = data[i]
-        rsize = data[i + 1] | (data[i + 2] << 8)
-        i += 3
-        assert i + rsize <= len(data), (
-            f"stream truncated mid-data (need {rsize} bytes, have {len(data) - i})"
-        )
-        records.append({
-            "ID": rid,
-            "TYPE": rtype,
-            "size": rsize,
-            "data": data[i:i + rsize],
-        })
-        i += rsize
-    return records
+        if t == SS_TYPE_INT:
+            n = 4
+        elif t == SS_TYPE_FLOAT:
+            n = 5
+        else:
+            assert t in (SS_TYPE_STR, SS_TYPE_CODE) + CONTAINERS, f"type ${t:02X}"
+            n = _word(data, i)
+            i += 2
+        if t in CONTAINERS:
+            assert i + 2 * n <= len(data)
+            records.append({"TYPE": t, "refs": [_word(data, i + 2 * k) for k in range(n)]})
+            i += 2 * n
+        else:
+            assert i + n <= len(data)
+            records.append({"TYPE": t, "data": data[i:i + n]})
+            i += n
+    assert i == len(data), "bytes after the terminator"
+    return root, records
 
 
-# Test scratch for staging the filename bytes we hand to disk_open_seq_*:
-# inside the harness scratch window above the kernel (h.scratch + offset).
-NAME_OFF = 0xE00
+def resolve(data: bytes) -> tuple[int, list[dict]]:
+    """parse_stream with every REF 0 replaced by the number it stands for and
+    the children put back in their own order: (root REF, records), where
+    record k is the object of REF k + 4."""
+    root, records = parse_stream(data)
+    nxt = 4
+
+    def number(ref: int) -> int:
+        nonlocal nxt
+        if ref == REF_NEW:
+            nxt += 1
+            return nxt - 1
+        assert ref < nxt, f"REF {ref} before its first REF"
+        return ref
+
+    root = number(root)
+    for rec in records:
+        if "refs" in rec:
+            rec["refs"] = [number(r) for r in rec["refs"]][::-1]
+    assert nxt == 4 + len(records), "a REF without a record, or a record without one"
+    return root, records
 
 
-def _stage_name(h, name: bytes) -> None:
-    """Place `name` in the scratch window and point W0/B0 at it."""
-    h.write_bytes(h.scratch + NAME_OFF, name)
-    h.write_word(W0, h.scratch + NAME_OFF)
-    h.mpu.memory[B0] = len(name)
+NAME_OFF = 0xE00                  # in the scratch window: the name's string
+
+
+def _name(h, name: bytes) -> None:
+    """W0 = a string handle holding `name`."""
+    h.write_word(W0, place_str(h, h.scratch + NAME_OFF, list(name)))
+
+
+def _open_r(h, name: bytes) -> None:
+    _name(h, name)
+    h.call("disk_file", a=ord("R"))
+    h.call("disk_open", a=h.mpu.a - 1, x=1, y=2)
+
+
+def _open_w(h, name: bytes) -> None:
+    _name(h, name)
+    h.call("disk_file", a=ord("W"))
+    h.call("disk_open", a=h.mpu.a, x=0, y=3)
 
 
 def _write_file(h, name: bytes, data: bytes) -> None:
-    _stage_name(h, name)
-    h.call("disk_open_seq_w")
+    _open_w(h, name)
     for byte in data:
         h.call("disk_byte_w", a=byte)
     h.call("disk_close_data")
 
 
 def _read_file(h, name: bytes) -> bytes:
-    _stage_name(h, name)
-    h.call("disk_open_seq_r")
-    out = bytearray()
-    # Cap at a generous bound to fail fast if EOF is mishandled.
+    _open_r(h, name)
+    out_ = bytearray()
     for _ in range(8192):
         h.call("disk_byte_r")
-        out.append(h.mpu.a)
-        if h.mpu.p & 0x01:  # carry = EOF
+        out_.append(h.mpu.a)
+        if h.mpu.memory[KERNAL_ST]:
             break
     else:
-        raise AssertionError("disk_byte_r never reported EOF")
+        raise AssertionError("the status byte never said EOI")
     h.call("disk_close_data")
-    return bytes(out)
+    return bytes(out_)
+
+
+# ---------------------------------------------------------------------------
+# The channel layer.
+# ---------------------------------------------------------------------------
 
 
 def test_open_write_close_creates_file(hd):
@@ -105,25 +157,39 @@ def test_open_write_close_creates_file(hd):
     assert hd.kernal_mock.files == {b"FOO": b"HELLO"}
 
 
-def test_filename_buffer_format_for_write(hd):
-    """The wrapper builds '@0:NAME,S,W' — '@' for save-replace, ',S,W' for
-    SEQ-write. Buffer stays stable through OPEN since KERNAL holds a
-    pointer into it."""
-    _stage_name(hd, b"FOO")
-    hd.call("disk_open_seq_w")
-    buf = bytes(hd.read_bytes(hd.sym["disk_filename_buf"], 10))
-    assert buf == b"@0:FOO,S,W"
+def test_name_for_write(hd):
+    """'@0:NAME,S,W': save and replace, a SEQ file, written. Built in
+    DISK_BUF — low RAM the KERNAL can read with its ROM banked in."""
+    _name(hd, b"FOO")
+    hd.call("disk_file", a=ord("W"))
+    assert hd.mpu.a == 10
+    assert bytes(hd.read_bytes(DISK_BUF, 10)) == b"@0:FOO,S,W"
+
+
+def test_name_for_read(hd):
+    """The same text without its '@': the name starts at DISK_BUF + 1."""
+    hd.kernal_mock.files[b"FOO"] = b"x"
+    _open_r(hd, b"FOO")
+    assert bytes(hd.read_bytes(DISK_BUF + 1, 9)) == b"0:FOO,S,R"
+    assert hd.kernal_mock._setnam_ptr == DISK_BUF + 1
+    assert hd.kernal_mock._setnam_len == 9
     hd.call("disk_close_data")
 
 
-def test_filename_buffer_format_for_read(hd):
-    """The read wrapper builds '0:NAME,S,R'."""
-    hd.kernal_mock.files[b"FOO"] = b""
-    _stage_name(hd, b"FOO")
-    hd.call("disk_open_seq_r")
-    buf = bytes(hd.read_bytes(hd.sym["disk_filename_buf"], 9))
-    assert buf == b"0:FOO,S,R"
-    hd.call("disk_close_data")
+@pytest.mark.parametrize("n", [1, 12, 16])
+def test_name_lengths(hd, n):
+    """A CBM file name: 1..16 bytes."""
+    name = b"ABCDEFGHIJKLMNOP"[:n]
+    _write_file(hd, name, b"x")
+    assert hd.kernal_mock.files == {name: b"x"}
+    assert _read_file(hd, name) == b"x"
+
+
+@pytest.mark.parametrize("name", [b"", b"ABCDEFGHIJKLMNOPQ", b"X" * 300])
+def test_bad_name_is_type_error(hd, name):
+    _name(hd, name)
+    hd.call("disk_file", a=ord("W"), expect_panic=True)
+    assert hd.mpu.memory[ERROR_CODE_ZP] == ERR_TYPE
 
 
 def test_round_trip_short_payload(hd):
@@ -140,27 +206,104 @@ def test_round_trip_full_byte_range(hd):
 
 
 def test_save_replace_overwrites_existing(hd):
-    """`@` prefix is the SAVE-REPLACE shortcut — DOS overwrites silently
-    instead of erroring 63 FILE EXISTS."""
+    """`@` is save-and-replace: no 63,FILE EXISTS."""
     hd.kernal_mock.files[b"OLD"] = b"original"
     _write_file(hd, b"OLD", b"new")
     assert hd.kernal_mock.files[b"OLD"] == b"new"
 
 
-def test_eof_on_empty_file(hd):
-    """Reading from a zero-byte file returns A=0 with C=1 (EOF) on the
-    first read."""
-    hd.kernal_mock.files[b"EMPTY"] = b""
-    _stage_name(hd, b"EMPTY")
-    hd.call("disk_open_seq_r")
+def test_status_byte_on_the_last_byte(hd):
+    """EOI comes with the last byte, not after it."""
+    hd.kernal_mock.files[b"TWO"] = b"XY"
+    _open_r(hd, b"TWO")
     hd.call("disk_byte_r")
-    assert hd.mpu.a == 0
-    assert hd.mpu.p & 0x01, "expected EOF (carry set) on first read of empty file"
+    assert (hd.mpu.a, hd.mpu.memory[KERNAL_ST]) == (ord("X"), 0)
+    hd.call("disk_byte_r")
+    assert (hd.mpu.a, hd.mpu.memory[KERNAL_ST]) == (ord("Y"), 0x40)
     hd.call("disk_close_data")
 
 
+def test_nothing_to_read_is_a_timeout(hd):
+    """An empty or missing file: the drive sends nothing, the KERNAL answers
+    $0D with EOI + timeout — and goes on answering $0D for ever."""
+    hd.kernal_mock.files[b"EMPTY"] = b""
+    _open_r(hd, b"EMPTY")
+    for _ in range(3):
+        hd.call("disk_byte_r")
+        assert (hd.mpu.a, hd.mpu.memory[KERNAL_ST]) == (0x0D, 0x42)
+    hd.call("disk_close_data")
+
+
+def test_disk_rd_reads_up_to_the_end_only(hd):
+    """disk_rd is the checked reader: the bytes, Z from each, then ERR_DISK
+    instead of the KERNAL's endless $0D — with the drive's status fetched."""
+    hd.kernal_mock.files[b"F"] = b"\x07\x00"
+    _open_r(hd, b"F")
+    hd.call("disk_rd")
+    assert hd.mpu.a == 7 and not hd.mpu.p & 0x02
+    hd.call("disk_rd")
+    assert hd.mpu.a == 0 and hd.mpu.p & 0x02
+    hd.kernal_mock.last_dos_error = (74, b"DRIVE NOT READY", 0, 0)
+    hd.call("disk_rd", expect_panic=True)
+    assert hd.mpu.memory[ERROR_CODE_ZP] == ERR_DISK
+    assert hd.mpu.memory[hd.sym["disk_status"]] == 74
+    assert hd.kernal_mock._channels == {}
+
+
+def test_every_call_leaves_the_kernal_banked_out(hd):
+    hd.kernal_mock.files[b"F"] = b"x"
+    _open_r(hd, b"F")
+    assert hd.mpu.memory[1] == MEM_NORMAL
+    hd.call("disk_byte_r")
+    assert hd.mpu.memory[1] == MEM_NORMAL
+    hd.call("disk_close_data")
+    assert hd.mpu.memory[1] == MEM_NORMAL
+    hd.call("disk_cmd", a=0)
+    assert hd.mpu.memory[1] == MEM_NORMAL
+
+
+def test_pause_is_blocked_while_a_channel_is_open(hd):
+    """RESTORE must not pause the machine in mid-transfer: the flag is the
+    open / close pair's, so every disk operation has it."""
+    blocked = lambda: hd.mpu.memory[PAUSE_BLOCKED]
+    hd.kernal_mock.files[b"F"] = b"x"
+    assert blocked() == 0
+    _open_r(hd, b"F")
+    assert blocked() == 1
+    hd.call("disk_close_data")
+    assert blocked() == 0
+    hd.call("disk_close_data")           # error_handler closes what is not open
+    hd.call("disk_close_cmd")
+    assert blocked() == 0
+    seen = []
+    orig = hd.kernal_mock._do_chrin
+    hd.kernal_mock._do_chrin = lambda: (seen.append(blocked()), orig())[1]
+    run_src(hd, "DIR()\nDOS(\"\")\n")
+    assert seen and set(seen) == {1}
+    assert blocked() == 0
+
+
+def test_status_code_is_decoded(hd):
+    hd.kernal_mock.last_dos_error = (73, b"CBM DOS V2.6 1541", 0, 0)
+    hd.call("disk_cmd", a=0)
+    assert hd.mpu.a == 73 == hd.mpu.memory[hd.sym["disk_status"]]
+    assert hd.kernal_mock._channels == {}
+
+
+@pytest.mark.parametrize("fa, dev", [(8, 8), (9, 9), (11, 11), (1, 8), (0, 8), (4, 8)])
+def test_device_is_the_one_we_came_from(hd, fa, dev):
+    """disk_init (boot): the device the KERNAL used last, when it is a drive."""
+    hd.mpu.memory[KERNAL_FA] = fa
+    hd.call("disk_init")
+    assert hd.mpu.memory[hd.sym["disk_dev"]] == dev
+    hd.kernal_mock.device = dev
+    _write_file(hd, b"F", b"x")
+    assert hd.kernal_mock._setlfs_dev == dev
+    assert hd.kernal_mock.files == {b"F": b"x"}
+
+
 # ---------------------------------------------------------------------------
-# Phase 2 — format() and rm() builtins, evaluated through parser_eval.
+# FORMAT, RM, DOS.
 # ---------------------------------------------------------------------------
 
 
@@ -228,153 +371,217 @@ def test_rm_empty_name_raises_type_err(hd):
 
 
 def test_rm_oversized_name_raises_type_err(hd):
-    _eval_panics_with(hd, 'RM("0123456789ABC")', ERR_TYPE)  # 13 chars
+    _eval_panics_with(hd, 'RM("0123456789ABCDEFG")', ERR_TYPE)  # 17 chars
+
+
+def test_rm_max_length_name_works(hd):
+    name = b"A" * 16
+    hd.kernal_mock.add_file(name, b"x")
+    _eval_no_result(hd, 'RM("AAAAAAAAAAAAAAAA")')
+    assert name not in hd.kernal_mock.files
+
+
+def test_rm_sends_scratch_with_the_drive_number(hd):
+    hd.kernal_mock.add_file(b"FOO", b"x")
+    _eval_no_result(hd, 'RM("FOO")')
+    assert bytes(hd.read_bytes(DISK_BUF, 6)) == b"S0:FOO"
+    assert hd.kernal_mock._setnam_len == 6
+
+
+@pytest.mark.parametrize("src, want", [
+    ('PRINT DOS("S0:FOO"),\nPRINT DOS()\n', "11"),            # 01,FILES SCRATCHED
+    ('PRINT DOS("S0:NOPE")\n', "62"),                         # an error code is a value
+    ('PRINT DOS("XYZ")\n', "31"),
+    ('PRINT DOS("R0:NEW=FOO"),\nPRINT LEN(DIR()),\nPRINT DIR()["NEW"]\n', "011"),
+    ('X=DOS("S0:NOPE")\nPRINT DOS(""),\nPRINT DOS()\n', "6262"),  # "" only reads
+    ('PRINT DOS("' + "X" * 40 + '")\n', "31"),                 # the longest command
+])
+def test_dos(hd, src, want):
+    hd.kernal_mock.add_file(b"FOO", b"x")
+    assert out(hd, src) == [want]
+
+
+def test_dos_without_argument_does_not_touch_the_drive(hd):
+    calls = []
+    hd.kernal_mock._do_open = lambda: calls.append(1)
+    hd.mpu.memory[hd.sym["disk_status"]] = 26
+    assert out(hd, "PRINT DOS()\n") == ["26"]
+    assert calls == []
+
+
+@pytest.mark.parametrize("src, code", [
+    ("X=DOS(5)\n", ERR_TYPE), ('X=DOS("' + "X" * 41 + '")\n', ERR_TYPE),
+    ('X=DOS("A","B")\n', 0x06),
+])
+def test_dos_errors(hd, src, code):
+    assert err(hd, src) == code
 
 
 # ---------------------------------------------------------------------------
-# Phase 3 — save() builtin: stream emission for graphs of various shapes.
+# SAVE: the stream.
 # ---------------------------------------------------------------------------
 
 
-def _save_and_parse(hd, source: str, fname: bytes = b"FILE") -> list[dict]:
+def _saved(hd, source: str, fname: bytes = b"FILE") -> bytes:
     _eval_no_result(hd, source)
-    return parse_stream(hd.kernal_mock.files[fname])
+    return hd.kernal_mock.files[fname]
+
+
+def _save_and_parse(hd, source: str, fname: bytes = b"FILE"):
+    return resolve(_saved(hd, source, fname))
 
 
 def _int_payload(data: bytes) -> int:
-    """Decode an int payload as little-endian 2's-complement."""
-    if not data:
-        return 0
-    val = int.from_bytes(data, "little", signed=False)
-    if data[-1] & 0x80:  # sign bit of MSB → negative
-        val -= 1 << (8 * len(data))
-    return val
+    assert len(data) == 4
+    return int.from_bytes(data, "little", signed=True)
 
 
 def test_save_flat_int(hd):
-    records = _save_and_parse(hd, 'SAVE("FILE", 42)')
-    assert len(records) == 1
-    rec = records[0]
-    assert rec["TYPE"] == SS_TYPE_INT
-    assert _int_payload(rec["data"]) == 42
+    """REF 0 (the next record), TYPE, the 4 value bytes, the end: no number,
+    no length."""
+    blob = _saved(hd, 'SAVE("FILE", 42)')
+    assert blob == bytes([0, 0, SS_TYPE_INT, 42, 0, 0, 0, 0])
+    assert _saved(hd, 'SAVE("FILE", -2)')[3:7] == b"\xfe\xff\xff\xff"
 
 
 def test_save_flat_string(hd):
-    records = _save_and_parse(hd, 'SAVE("FILE", "abc")')
-    assert len(records) == 1
-    rec = records[0]
-    assert rec["TYPE"] == SS_TYPE_STR
-    # 'a','b','c' as PETSCII ($61..$63 are lowercase per the C64 port's
-    # tokenizer, which keeps source-string bytes ASCII-compatible).
-    assert rec["data"] == b"abc"
+    blob = _saved(hd, 'SAVE("FILE", "abc")')
+    assert blob == bytes([0, 0, SS_TYPE_STR, 3, 0]) + b"abc" + b"\x00"
+    assert _saved(hd, 'SAVE("FILE", "")') == bytes([0, 0, SS_TYPE_STR, 0, 0, 0])
 
 
-def test_save_flat_bool(hd):
-    records = _save_and_parse(hd, 'SAVE("FILE", TRUE)')
-    assert len(records) == 1
-    assert records[0]["TYPE"] == SS_TYPE_BOOL
-    assert records[0]["data"] == b"\x01"
-
-
-def test_save_flat_none(hd):
-    records = _save_and_parse(hd, 'SAVE("FILE", NONE)')
-    assert len(records) == 1
-    assert records[0]["TYPE"] == SS_TYPE_NONE
-    assert records[0]["size"] == 0
-    assert records[0]["data"] == b""
+@pytest.mark.parametrize("value, ref", [("NONE", REF_NONE), ("FALSE", REF_FALSE), ("TRUE", REF_TRUE)])
+def test_save_singleton_is_a_ref_and_no_record(hd, value, ref):
+    assert _saved(hd, f'SAVE("FILE", {value})') == bytes([ref, 0, 0])
 
 
 def test_save_empty_list(hd):
-    records = _save_and_parse(hd, 'SAVE("FILE", [])')
-    assert len(records) == 1
-    assert records[0]["TYPE"] == SS_TYPE_LIST
-    assert records[0]["size"] == 0
+    assert _saved(hd, 'SAVE("FILE", [])') == bytes([0, 0, SS_TYPE_LIST, 0, 0, 0])
 
 
 def test_save_list_of_ints(hd):
-    records = _save_and_parse(hd, 'SAVE("FILE", [1, 2, 3])')
-    # Expect 4 records: list root + three int children
-    assert len(records) == 4
-    root = records[0]
-    assert root["TYPE"] == SS_TYPE_LIST
-    assert root["size"] == 6  # three child IDs × 2 bytes each
-    # Each subsequent record is a TYPE_INT
-    for rec in records[1:]:
-        assert rec["TYPE"] == SS_TYPE_INT
-    # Container DATA holds 3 child IDs that match the next 3 record IDs in
-    # the order they were enqueued (BFS preserves insertion order).
-    child_ids = [
-        root["data"][i] | (root["data"][i + 1] << 8) for i in range(0, 6, 2)
-    ]
-    rec_ids = [rec["ID"] for rec in records[1:]]
-    assert child_ids == rec_ids
-    # Values are 1, 2, 3
-    assert [_int_payload(rec["data"]) for rec in records[1:]] == [1, 2, 3]
+    """A container: LEN = its children, then their REFs last to first — and
+    the records come in the order of the first REFs."""
+    root, records = parse_stream(_saved(hd, 'SAVE("FILE", [1, 2, 3])'))
+    assert root == REF_NEW
+    assert records[0] == {"TYPE": SS_TYPE_LIST, "refs": [0, 0, 0]}
+    assert [_int_payload(r["data"]) for r in records[1:]] == [3, 2, 1]
+    root, records = _save_and_parse(hd, 'SAVE("FILE", [1, 2, 3])')
+    assert (root, records[0]["refs"]) == (4, [7, 6, 5])
 
 
 def test_save_shared_subobject_dedup(hd):
-    """A list `[x, x]` where both slots reference the same int handle should
-    serialize as one list record + ONE int record (dedup), with both child
-    slots pointing at that single ID. This is the property that lets
-    deserialize reconstruct the shared-identity graph."""
-    records = _save_and_parse(
-        hd, 'x = 42\nSAVE("FILE", [x, x])'
-    )
-    assert len(records) == 2  # list + one int (not two)
-    root = records[0]
-    assert root["TYPE"] == SS_TYPE_LIST
-    assert root["size"] == 4  # two child IDs × 2 bytes
-    a = root["data"][0] | (root["data"][1] << 8)
-    b = root["data"][2] | (root["data"][3] << 8)
-    assert a == b == records[1]["ID"]
+    """`[x, x]`: one record for x; its first REF (the last child) is a 0,
+    the second its number."""
+    root, records = parse_stream(_saved(hd, 'x = 42\nSAVE("FILE", [x, x])'))
+    assert len(records) == 2
+    assert records[0] == {"TYPE": SS_TYPE_LIST, "refs": [0, 5]}
     assert _int_payload(records[1]["data"]) == 42
 
 
+def test_save_singletons_inside(hd):
+    root, records = parse_stream(_saved(hd, 'SAVE("FILE", [NONE, TRUE, FALSE, NONE])'))
+    assert records == [{"TYPE": SS_TYPE_LIST,
+                        "refs": [REF_NONE, REF_FALSE, REF_TRUE, REF_NONE]}]
+
+
+def test_save_cycle(hd):
+    root, records = parse_stream(_saved(hd, 'L = [7]\nL.APPEND(L)\nSAVE("FILE", L)'))
+    assert root == REF_NEW
+    assert records[0] == {"TYPE": SS_TYPE_LIST, "refs": [4, 0]}     # itself, then 7
+
+
 def test_save_nested_list(hd):
-    """A list-of-lists walks transitively: outer + inner + leaf ints, all
-    distinct records."""
-    records = _save_and_parse(hd, 'SAVE("FILE", [[1, 2], [3]])')
-    # Records: outer list, inner1, inner2, int 1, int 2, int 3 → 6 records.
-    assert len(records) == 6
-    types = [rec["TYPE"] for rec in records]
-    assert types == [
-        SS_TYPE_LIST,  # outer
-        SS_TYPE_LIST,  # inner1
-        SS_TYPE_LIST,  # inner2
-        SS_TYPE_INT,
-        SS_TYPE_INT,
-        SS_TYPE_INT,
-    ]
+    """Breadth first: outer, its children (last first), then theirs."""
+    root, records = _save_and_parse(hd, 'SAVE("FILE", [[1, 2], [3]])')
+    assert [r["TYPE"] for r in records] == [SS_TYPE_LIST] * 3 + [SS_TYPE_INT] * 3
+    assert records[0]["refs"] == [6, 5]                 # [1,2] is 6, [3] is 5
+    assert records[1]["refs"] == [7]                    # [3]
+    assert records[2]["refs"] == [9, 8]                 # [1,2]
+    assert [_int_payload(r["data"]) for r in records[3:]] == [3, 2, 1]
 
 
-def test_save_tuple(hd):
-    records = _save_and_parse(hd, 'SAVE("FILE", (10, 20))')
-    assert len(records) == 3
-    assert records[0]["TYPE"] == SS_TYPE_TUPLE
-    assert records[0]["size"] == 4
-    assert [_int_payload(rec["data"]) for rec in records[1:]] == [10, 20]
+def test_save_tuple_and_dict(hd):
+    root, records = _save_and_parse(hd, 'SAVE("FILE", (10, ["K": 20]))')
+    assert [r["TYPE"] for r in records] == [
+        SS_TYPE_TUPLE, SS_TYPE_DICT, SS_TYPE_INT, SS_TYPE_TUPLE, SS_TYPE_INT, SS_TYPE_STR]
+    assert records[0]["refs"] == [6, 5]                 # 10 is 6, the dict 5
+    assert records[3]["refs"] == [9, 8]                 # the dict's pair: key, value
+    assert records[5]["data"] == b"K"
 
 
-def test_save_terminator_present(hd):
-    """The serialized stream MUST end with a 0x0000 ID terminator so the
-    deserializer knows when to stop."""
-    _eval_no_result(hd, 'SAVE("FILE", 1)')
-    blob = hd.kernal_mock.files[b"FILE"]
-    # Last 2 bytes should be 0x00 0x00 (terminator).
-    assert blob[-2:] == b"\x00\x00"
+def test_save_string_past_a_page(hd):
+    blob = _saved(hd, 'SAVE("FILE", "AB" * 300)')
+    assert blob == bytes([0, 0, SS_TYPE_STR, 600 & 0xFF, 600 >> 8]) + b"AB" * 300 + b"\x00"
 
 
 def test_save_overwrites_existing(hd):
-    """@0:NAME,S,W replaces the file rather than erroring 63 FILE EXISTS.
-    Verify by length: a 50-byte garbage file should shrink to a single int
-    record + terminator."""
     hd.kernal_mock.files[b"FILE"] = b"\xAA" * 50
-    _eval_no_result(hd, 'SAVE("FILE", 42)')
-    blob = hd.kernal_mock.files[b"FILE"]
-    assert len(blob) < 50
-    records = parse_stream(blob)
-    assert len(records) == 1
-    assert _int_payload(records[0]["data"]) == 42
+    assert _saved(hd, 'SAVE("FILE", 42)') == bytes([0, 0, SS_TYPE_INT, 42, 0, 0, 0, 0])
+
+
+def _count_calls_panic(h, src: str, label: str, max_steps=2_000_000) -> int:
+    """As _count_calls for a src that panics: entries of `label` up to there."""
+    handle = place_str(h, h.scratch, list(src.encode("ascii")))
+    h.rs_push(handle)
+    h.mpu.pc = h.sym["parser_eval"]
+    target, panic, n = h.sym[label], h.sym["error_handler"], 0
+    for _ in range(max_steps):
+        if h.mpu.pc == panic:
+            return n
+        n += h.mpu.pc == target
+        if h.kernal_mock.step_hook():
+            continue
+        h.mpu.step()
+    raise TimeoutError(f"pc=${h.mpu.pc:04X}")
+
+
+def _count_calls(h, src: str, label: str, max_steps=20_000_000) -> int:
+    """Run src; how many times was `label` entered?"""
+    handle = place_str(h, h.scratch, list(src.encode("ascii")))
+    h.rs_push(handle)
+    sentinel = 0xFFFE
+    h.mpu.memory[0x0100 + h.mpu.sp] = sentinel >> 8
+    h.mpu.sp = (h.mpu.sp - 1) & 0xFF
+    h.mpu.memory[0x0100 + h.mpu.sp] = sentinel & 0xFF
+    h.mpu.sp = (h.mpu.sp - 1) & 0xFF
+    h.mpu.pc = h.sym["parser_eval"]
+    target, n = h.sym[label], 0
+    for _ in range(max_steps):
+        if h.mpu.pc == sentinel + 1:
+            return n
+        n += h.mpu.pc == target
+        if h.kernal_mock.step_hook():
+            continue
+        h.mpu.step()
+    raise TimeoutError(f"pc=${h.mpu.pc:04X}")
+
+
+@pytest.mark.parametrize("src, finds", [
+    ("L=[]\nFOR I=1 TO 40: L.APPEND(I)\n", 41),            # the object + 40 children
+    ("L=[]\nFOR I=1 TO 40: L.APPEND(I)\nL=[L,L,L]\n", 1 + 3 + 40 + 2),
+    ("L=[NONE]*40\n", 1 + 40 + 40),                         # found at once: entry 0
+])
+def test_save_searches_once_per_child(hd, src, finds):
+    """Building the work list looks every child up; writing the stream looks
+    up only a second or later REF to an object (a first REF is the list's
+    next entry), so a tree costs what it did before the stream had numbers."""
+    assert _count_calls(hd, src + 'SAVE("T",L)\n', "_dk_find") == finds
+
+
+def test_save_out_of_memory_leaves_the_old_file(hd):
+    """The file is opened save-and-replace: a panic in mid-stream would put
+    half a file in the place of the old one. So the only allocation — the
+    work list — is done before the file is opened."""
+    hd.kernal_mock.files[b"T"] = b"the old file"
+    opens = []
+    orig = hd.kernal_mock._do_open
+    hd.kernal_mock._do_open = lambda: (opens.append(1), orig())[1]
+    code = err(hd, 'L=[]\nFOR I=1 TO 300: L.APPEND(I)\n'
+                   'X="A"*(MEM()-200)\nSAVE("T",L)\n', max_steps=80_000_000)
+    assert code == ERR_OOM
+    assert opens == []
+    assert hd.kernal_mock.files[b"T"] == b"the old file"
 
 
 def test_save_non_string_name_raises_type_err(hd):
@@ -386,11 +593,17 @@ def test_save_empty_name_raises_type_err(hd):
 
 
 def test_save_oversized_name_raises_type_err(hd):
-    _eval_panics_with(hd, 'SAVE("0123456789ABC", 1)', ERR_TYPE)
+    _eval_panics_with(hd, 'SAVE("0123456789ABCDEFG", 1)', ERR_TYPE)
+    assert hd.kernal_mock.files == {}
+
+
+def test_save_bad_name_is_found_before_any_work(hd):
+    """The name is checked first: no work list for a SAVE that cannot be."""
+    assert _count_calls_panic(hd, 'SAVE("", [1,2,3])\n', "_dk_seed") == 0
 
 
 # ---------------------------------------------------------------------------
-# Phase 4 — load() deserializer: round-trip via parser_eval.
+# LOAD: round trips.
 # ---------------------------------------------------------------------------
 
 
@@ -540,19 +753,18 @@ def test_load_empty_name_raises_type_err(hd):
 
 
 def test_load_oversized_name_raises_type_err(hd):
-    _eval_panics_with(hd, 'LOAD("0123456789ABC")', ERR_TYPE)
+    _eval_panics_with(hd, 'LOAD("0123456789ABCDEFG")', ERR_TYPE)
 
 
-def test_rm_max_length_name_works(hd):
-    """12-character names are at the boundary and should work."""
-    name = b"A" * 12
-    hd.kernal_mock.add_file(name, b"x")
-    _eval_no_result(hd, 'RM("AAAAAAAAAAAA")')
-    assert name not in hd.kernal_mock.files
+def test_save_load_16_char_name(hd):
+    """What DIR lists, LOAD opens: a CBM name is up to 16 bytes."""
+    assert _eval(hd, 'SAVE("0123456789ABCDEF", 42)\nLOAD("0123456789ABCDEF")') == 42
+    assert list(hd.kernal_mock.files) == [b"0123456789ABCDEF"]
+    assert out(hd, 'PRINT DIR()\n') == ["['0123456789ABCDEF':1]"]
 
 
 # ---------------------------------------------------------------------------
-# Phase 5 — dir() listing.
+# DIR.
 # ---------------------------------------------------------------------------
 
 
@@ -608,7 +820,7 @@ def test_dir_does_not_corrupt_existing_data(hd):
 
 
 # ---------------------------------------------------------------------------
-# Phase 6 — error_handler closes leaked channels.
+# error_handler closes leaked channels.
 # ---------------------------------------------------------------------------
 
 
@@ -625,8 +837,7 @@ def test_error_handler_closes_data_lfn_after_panic(hd):
 
     # Open lfn 2 ourselves (simulating a load/save mid-op leak).
     hd.kernal_mock.add_file(b"X", b"x")
-    _stage_name(hd, b"X")
-    hd.call("disk_open_seq_r")
+    _open_r(hd, b"X")
     assert 2 in hd.kernal_mock._channels, "precondition: lfn 2 IS open"
 
     # Trigger a panic by storing an error code and jumping to error_handler.
@@ -650,14 +861,128 @@ def test_error_handler_closes_data_lfn_after_panic(hd):
     )
 
 
-def test_eof_set_on_last_byte(hd):
-    """The byte that triggers EOF is the LAST valid data byte — C=1 on
-    that read, not on the next one. Matches CBM convention so a standard
-    `jsr CHRIN; bcs done; sta buf,x; inx; bne loop` works."""
-    hd.kernal_mock.files[b"ONE"] = b"X"
-    _stage_name(hd, b"ONE")
-    hd.call("disk_open_seq_r")
-    hd.call("disk_byte_r")
-    assert hd.mpu.a == ord("X")
-    assert hd.mpu.p & 0x01, "expected EOF on the read that delivers the last byte"
-    hd.call("disk_close_data")
+def test_dir_names_up_to_16_and_listing_order(hd):
+    hd.kernal_mock.add_file(b"ABCDEFGHIJKLMNOP", b"x")
+    hd.kernal_mock.add_file(b"B", b"y" * 600)
+    assert out(hd, 'PRINT DIR()\n') == ["['ABCDEFGHIJKLMNOP':1,'B':3]"]
+
+
+# ---------------------------------------------------------------------------
+# LOAD: streams that are wrong.
+# ---------------------------------------------------------------------------
+
+INT7 = bytes([SS_TYPE_INT, 7, 0, 0, 0])
+
+
+@pytest.mark.parametrize("stream", [
+    b"",                                                    # nothing at all
+    bytes([0, 0]) + INT7,                                   # no terminator
+    bytes([0, 0, 0]),                                       # REF 0, no record
+    bytes([0, 0]) + INT7 + INT7 + b"\x00",                  # a record nothing refers to
+    bytes([4, 0]) + INT7 + b"\x00",                         # REF 4 before a REF 0
+    bytes([9, 0, 0]),                                       # REF past the list
+    bytes([0, 0, SS_TYPE_LIST, 1, 0, 0, 0, 0]),             # a child without its record
+    bytes([0, 0, SS_TYPE_LIST, 1, 0, 6, 0, 0]),             # a child REF past the list
+    bytes([0, 0, SS_TYPE_BOOL, 1, 0, 1, 0]),                # the singletons are REFs,
+    bytes([0, 0, SS_TYPE_NONE, 0, 0, 0]),                   # never records
+    bytes([0, 0, 0x2B, 0, 0, 0]),                           # TYPE_SUB: internal
+    bytes([0, 0, 0x1F, 0, 0, 0]),
+    bytes([0, 0, SS_TYPE_LIST, 0, 0x80, 0]),                # 32768 children
+    bytes([0, 0, SS_TYPE_STR, 5, 0]) + b"AB\x00",           # shorter than its LEN
+])
+def test_load_wrong_stream_is_disk_error(hd, stream):
+    """Never a half-built object, never a hang: ERR_DISK, the channel closed."""
+    hd.kernal_mock.files[b"T"] = stream
+    assert err(hd, 'X=LOAD("T")\n') == ERR_DISK
+    assert hd.kernal_mock._channels == {}
+
+
+def test_load_hand_made_stream(hd):
+    """The format, read: [x, x, NONE, TRUE, [x]] with x = "AB", children
+    last to first, a 0 for a first REF."""
+    stream = bytes([0, 0,
+                    SS_TYPE_LIST, 5, 0,   0, 0,  3, 0,  1, 0,  0, 0,  6, 0,
+                    SS_TYPE_LIST, 1, 0,   6, 0,
+                    SS_TYPE_STR, 2, 0]) + b"AB" + b"\x00"
+    hd.kernal_mock.files[b"T"] = stream
+    assert out(hd, 'M=LOAD("T")\nPRINT M\nPRINT M[0] IS M[1], M[0] IS M[4][0], '
+                   'M[2] IS NONE, M[3] IS TRUE\n') == [
+        "['AB','AB',NONE,TRUE,['AB']]", "TRUE TRUE TRUE TRUE"]
+
+
+def test_load_under_gc_pressure(hd):
+    """Placeholders become objects while the collector runs: a graph that
+    takes most of the heap, loaded with little of it free."""
+    src = ('L=[]\nFOR I=0 TO 199: L.APPEND([I,STR(I),(I,L)])\nSAVE("T",L)\n'
+           'L=0\nX="A"*(MEM()-9000)\nM=LOAD("T")\n'
+           'PRINT LEN(M),M[199][0],M[77][1],M[5][2][1] IS M\n')
+    assert out(hd, src, max_steps=400_000_000) == ["200 199 77 TRUE"]
+
+
+def test_save_load_float_and_code(hd):
+    """A FLOAT record is its 5 bytes; CODE is LEN + bytes, as a string."""
+    blob = _saved(hd, 'SAVE("FILE", [FLOAT(3), CODE("AB")])')
+    root, records = resolve(blob)
+    assert [r["TYPE"] for r in records] == [SS_TYPE_LIST, SS_TYPE_CODE, SS_TYPE_FLOAT]
+    assert records[1]["data"].endswith(b"AB") and len(records[2]["data"]) == 5
+    assert out(hd, 'M=LOAD("FILE")\nPRINT M[0]==3, TYPE(M[1])==TYPE(CODE("X")), LEN(M)\n') == [
+        "TRUE TRUE 2"]
+
+
+# ---------------------------------------------------------------------------
+# A drive that is not there, or sends nothing.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("src", [
+    'X=LOAD("T")\n', 'SAVE("T",[1,2])\n', "X=DIR()\n", 'RM("T")\n', "FORMAT()\n",
+    'X=DOS("I0")\n', 'X=DOS("")\n',
+])
+def test_no_device_is_disk_error(hd, src):
+    """OPEN / CHKIN / CHKOUT say "device not present" in C. Unheard, the
+    KERNAL goes on with the keyboard as input and the screen as output."""
+    hd.kernal_mock.files[b"T"] = bytes([0, 0]) + INT7 + b"\x00"
+    hd.kernal_mock.device = 9                # the kernel still talks to 8
+    chars = []
+    hd.kernal_mock._do_chrin = lambda: chars.append("in")
+    hd.kernal_mock._do_chrout = lambda: chars.append("out")
+    assert err(hd, src) == ERR_DISK
+    assert hd.mpu.memory[hd.sym["disk_status"]] == NO_DRIVE
+    assert chars == []
+    assert hd.mpu.memory[1] == MEM_NORMAL
+    assert hd.kernal_mock.files[b"T"] == bytes([0, 0]) + INT7 + b"\x00"
+
+
+@pytest.mark.parametrize("listing", [
+    b"",                                     # no disk: 74,DRIVE NOT READY
+    b"\x01\x04",
+    b"\x01\x04\x01\x01\x00\x00\"ADM",       # cut in the first line
+    b"\x01\x04\x01\x01\x00\x00\"ADMIRAL\" 01 2A\x00\x01\x01\x02",
+])
+def test_dir_cut_short_is_disk_error(hd, monkeypatch, listing):
+    """The directory reader used not to look at the status byte: with no
+    disk in the drive DIR() read the KERNAL's $0D for ever."""
+    from conftest import _DirChan
+    monkeypatch.setattr(_DirChan, "_build", lambda self, mock: listing)
+
+    assert err(hd, "X=DIR()\n", max_steps=3_000_000) == ERR_DISK
+    assert hd.kernal_mock._channels == {}
+
+
+def test_dir_without_a_disk_tells_74(hd, monkeypatch):
+    from conftest import _DirChan
+    monkeypatch.setattr(_DirChan, "_build", lambda self, mock: b"")
+    orig = hd.kernal_mock._do_open
+
+    def open_():
+        orig()
+        if hd.kernal_mock._setlfs_sec != 15:
+            hd.kernal_mock.last_dos_error = (74, b"DRIVE NOT READY", 0, 0)
+    hd.kernal_mock._do_open = open_
+    assert err(hd, "X=DIR()\n", max_steps=3_000_000) == ERR_DISK
+    assert hd.mpu.memory[hd.sym["disk_status"]] == 74
+
+
+def test_load_missing_file_tells_62(hd):
+    assert err(hd, 'X=LOAD("NOPE")\n') == ERR_DISK
+    assert hd.mpu.memory[hd.sym["disk_status"]] == 62

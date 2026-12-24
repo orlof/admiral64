@@ -3,14 +3,13 @@ expected payload — the precondition for `F = LOAD("NEURON") ; F()` to work
 in Admiral.
 
 Reuses the `hd` fixture's KERNAL mock: seed `kernal_mock.files` with the
-packed bytes, open the file via disk_open_seq_r, call disk_deserialize,
-inspect RV.
+packed bytes, open the file for reading, call disk_deserialize, inspect RV.
 """
 import subprocess
 from pathlib import Path
 
 from conftest import RV
-from test_disk import _stage_name
+from test_disk import _open_r
 
 TYPE_STR = 0x21
 H_TYPE = 6
@@ -32,8 +31,7 @@ def test_load_returns_type_str_with_source(hd, tmp_path):
 
     hd.kernal_mock.files[b"NEURON"] = packed
 
-    _stage_name(hd, b"NEURON")
-    hd.call("disk_open_seq_r")
+    _open_r(hd, b"NEURON")
     hd.call("disk_deserialize", max_steps=2_000_000)
     hd.call("disk_close_data")
 

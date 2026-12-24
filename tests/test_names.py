@@ -255,7 +255,7 @@ def test_augmented_assignment_to_a_bound_name_allocates_nothing(h, built):
 @pytest.mark.parametrize("src, want", [
     ("X=1\nX=X+1\nX=X+1\nPRINT X\n", "3"),
     ("X=5\nX+=2\nX*=3\nX-=1\nPRINT X\n", "20"),
-    ("X=7\nX//=2\nX<<=4\nX|=1\nPRINT X\n", "49"),
+    ("X=7\nX//=2\nX<<=4\nX!=1\nPRINT X\n", "49"),
     ("S=\"A\"\nS+=\"B\"\nS+=S\nPRINT S\n", "ABAB"),
     ("A=B=3\nPRINT A,B\n", "3 3"),                    # chained: A = (B = 3)
     ("A=B=C=[1]\nPRINT A IS C,B\n", "TRUE [1]"),
@@ -566,7 +566,7 @@ def test_every_method_in_its_own_table_only(h, table):
     ('_F="RETURN 1"\nZAP="RETURN 2"\nUPDATE="RETURN 3"\nF9="RETURN 4"\nPRINT _F(),ZAP(),UPDATE(),F9()\n', ["1 2 3 4"]),
     ('IFS=1\nINS=2\nORB=3\nNOTE=4\nELSEWHERE=5\nPRINTER=6\nI=7\nWHILES=8\nPRINT IFS,INS,ORB,NOTE,ELSEWHERE,PRINTER,I,WHILES\n',
      ["1 2 3 4 5 6 7 8"]),
-    ('L=[3]\nL.APPEND(4)\nL.INSERT(0,2)\nD=["K":1]\nPRINT L.POP(),L,"AB".UPPER(),"A,B".SPLIT(","),D.KEYS()\n',
+    ('L=[3]\nL.APPEND(4)\nL.INSERT(0,2)\nD=["K":1]\nPRINT L.POP(),L,"AB".UPPER().LOWER(),"A,B".SPLIT(","),D.KEYS()\n',
      ["4 [2,3] AB ['A','B'] ['K']"]),
     # a method of the type comes before the dict's own entry of that name,
     # as a builtin does before a variable; reading the entry is not a call

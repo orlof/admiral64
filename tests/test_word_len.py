@@ -234,33 +234,33 @@ def test_long_string_literal_past_byte_cap(h):
 
 def test_str_upper_long(h):
     """str.upper on a 300-char string folds every letter, returns len 300."""
-    src = 'LEN(("abc" * 100).UPPER())'
+    src = 'LEN(("ABC" * 100).UPPER())'
     assert tp._eval(h, src) == 300
 
 
 def test_str_upper_long_first_byte(h):
-    """str.upper preserves position 0 ('a' → 'A' = 0x41)."""
-    src = '("abc" * 100).UPPER()[0]'
-    assert tp._eval(h, src) == 0x41   # 'A'
+    """str.upper preserves position 0 ('A' → shifted A = 0xC1)."""
+    src = 'ORD(("ABC" * 100).UPPER()[0])'
+    assert tp._eval(h, src) == 0xC1
 
 
 def test_str_upper_long_byte_past_127(h):
     """str.upper output at idx > 127 must hold the upper-cased byte."""
-    src = '("abc" * 100).UPPER()[200]'
-    # cycle: pos 200 → pos%3 = 2 → 'c' → 'C' = 0x43
-    assert tp._eval(h, src) == 0x43
+    src = 'ORD(("ABC" * 100).UPPER()[200])'
+    # cycle: pos 200 → pos%3 = 2 → 'C' → shifted C = 0xC3
+    assert tp._eval(h, src) == 0xC3
 
 
 def test_str_lower_long(h):
     """str.lower on a 300-char string returns len 300."""
-    src = 'LEN(("ABC" * 100).LOWER())'
+    src = 'LEN(("\\xC1\\xC2\\xC3" * 100).LOWER())'
     assert tp._eval(h, src) == 300
 
 
 def test_str_lower_long_byte_past_127(h):
-    """str.lower output at idx > 127 — byte 200 = pos%3=2 = 'C' → 'c' = 0x63."""
-    src = '("ABC" * 100).LOWER()[200]'
-    assert tp._eval(h, src) == 0x63
+    """str.lower output at idx > 127 — byte 200 = pos%3=2 = shifted C → 'C' = 0x43."""
+    src = 'ORD(("\\xC1\\xC2\\xC3" * 100).LOWER()[200])'
+    assert tp._eval(h, src) == 0x43
 
 
 def test_str_find_long_haystack(h):
@@ -347,13 +347,13 @@ def test_str_endswith_long_suffix_mismatch(h):
 
 def test_str_isalpha_long(h):
     """isalpha on a 300-letter string returns True."""
-    src = '("a" * 300).ISALPHA()'
+    src = '("\\xC1" * 300).ISALPHA()'
     assert tp._eval(h, src) == 1
 
 
 def test_str_isalpha_long_with_late_digit(h):
     """isalpha returns False when a digit appears past the byte boundary."""
-    src = '("a" * 200 + "1" + "a" * 50).ISALPHA()'
+    src = '("A" * 200 + "1" + "A" * 50).ISALPHA()'
     assert tp._eval(h, src) == 0
 
 

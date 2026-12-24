@@ -305,6 +305,9 @@ class _ReadChan:
         self.data = data
         self.pos = 0
 
+    def at_end(self) -> bool:
+        return self.pos >= len(self.data)
+
     def read_byte(self) -> tuple[int, bool]:
         if self.pos >= len(self.data):
             return 0, True
@@ -342,6 +345,9 @@ class _CmdChan:
                 self.cmd_buf = bytearray()
             return
         self.cmd_buf.append(b)
+
+    def at_end(self) -> bool:
+        return self._reply is not None and self._reply_pos >= len(self._reply)
 
     def read_byte(self) -> tuple[int, bool]:
         if self._reply is None:
@@ -413,6 +419,9 @@ class _DirChan:
             + b"\x00"
         )
 
+    def at_end(self) -> bool:
+        return self.pos >= len(self.data)
+
     def read_byte(self) -> tuple[int, bool]:
         if self.pos >= len(self.data):
             return 0, True
@@ -458,6 +467,7 @@ class KernalDiskMock:
         self.formatted = False
         self.disk_name = b"ADMIRAL"
         self.disk_id = b"01"
+        self.device = 8                   # the drive's device number
         # SETLFS/SETNAM staging (mirror of $B8 / $BA / $B9 / $B7 / $BB / $BC)
         self._setlfs_lfn = 0
         self._setlfs_dev = 8
@@ -504,6 +514,17 @@ class KernalDiskMock:
                 del self.files[target]
                 n = 1
             self.last_dos_error = (1, b"FILES SCRATCHED", n, 0) if n else (62, b"FILE NOT FOUND", 0, 0)
+            return
+        # R0:NEW=OLD — rename
+        if cmd.startswith(b"R:") or cmd.startswith(b"R0:"):
+            new, _, old = cmd.split(b":", 1)[1].partition(b"=")
+            if old not in self.files:
+                self.last_dos_error = (62, b"FILE NOT FOUND", 0, 0)
+            elif new in self.files:
+                self.last_dos_error = (63, b"FILE EXISTS", 0, 0)
+            else:
+                self.files[new] = self.files.pop(old)
+                self.last_dos_error = (0, b"OK", 0, 0)
             return
         # Anything else: ignore but flag as unknown command
         self.last_dos_error = (31, b"SYNTAX ERROR", 0, 0)
@@ -555,7 +576,8 @@ class KernalDiskMock:
         self._setnam_ptr = self.mpu.x | (self.mpu.y << 8)
 
     def _do_open(self) -> None:
-        if self._setlfs_dev != 8:
+        self._set_st(0)                   # $F30F: OPEN / CHKIN / CHKOUT clear ST
+        if self._setlfs_dev != self.device:
             # Device-not-present: C=1, A=$05.
             self.mpu.a = 0x05
             self.mpu.p |= 0x01  # set C
@@ -626,6 +648,7 @@ class KernalDiskMock:
 
     def _do_chkin(self) -> None:
         # X=lfn
+        self._set_st(0)
         lfn = self.mpu.x
         if lfn in self._channels:
             self._in_lfn = lfn
@@ -635,6 +658,7 @@ class KernalDiskMock:
             self.mpu.p |= 0x01
 
     def _do_chkout(self) -> None:
+        self._set_st(0)
         lfn = self.mpu.x
         if lfn in self._channels:
             self._out_lfn = lfn
@@ -653,10 +677,18 @@ class KernalDiskMock:
             self.mpu.a = 0
             self._set_st(0)
             return
+        # The KERNAL's serial CHRIN ($F1AD): once ST is set it answers $0D
+        # without going to the bus — a reader that does not look at ST gets
+        # CRs for ever.
+        if self.mpu.memory[0x0090] != 0:
+            self.mpu.a = 0x0D
+            return
         ch = self._channels.get(self._in_lfn)
-        if ch is None:
-            self.mpu.a = 0
-            self._set_st(0x40)
+        if ch is None or ch.at_end():
+            # Nothing to send (a missing file, no disk): the drive lets the
+            # byte time out — EOI + timeout, A = $0D.
+            self.mpu.a = 0x0D
+            self._set_st(0x42)
             return
         b, eof = ch.read_byte()
         self.mpu.a = b & 0xFF
