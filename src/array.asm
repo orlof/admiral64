@@ -15,15 +15,18 @@
 // reallocate every call. Growth strategy: double, with a floor of 4 elements
 // (8 bytes of payload).
 //
-// Co-located labels alias each operation under per-type names so callers can
+// Co-located labels alias an operation under per-type names so callers can
 // use whichever name reads best, with zero indirection cost:
 //
-//     array_get:
-//     tuple_get:
-//     list_get:
+//     array_append:
+//     list_append:
 //         ... one body ...
 //
-// Type-specific allocators (`tuple_alloc`, `list_alloc`, `dict_alloc`) all
+// Element access is the leaf helpers (`array_at_w`, `array_set_leaf_w`,
+// `array_slot_w`) behind a checked index (`array_index`); the length is
+// `deref_W0_to_W2`'s A:X. There are no framed get / set / len routines.
+//
+// The allocators (`tuple_from_rs`, `list_alloc`, `dict_alloc`) all
 // call `_array_alloc_init` for the shared "alloc + zero + fix O_LEN" path.
 //
 // GC tracing of children lives in `_gc_trace_array` in gc.asm — also generic.
@@ -114,27 +117,6 @@ _aai_tail_loop:
     bne _aai_tail_loop
 _aai_done:
     rts
-
-// -----------------------------------------------------------------------------
-// array_get / tuple_get / list_get — fetch handle at slot i.
-//   in:  RS top: container handle. FS top: index (word).
-//   out: RV = child handle (0 if slot unset). Args consumed.
-//   panics: ERR_INDEX unless 0 <= index < O_LEN.
-// -----------------------------------------------------------------------------
-array_get:
-tuple_get:
-list_get:
-    preamble_args(1, 1)
-
-    rs_peek_at(W0, 0)
-    fs_peek_arg(B5, 0)           // B5:B6 = index word
-    jsr deref_W0_to_W2           // A:X = O_LEN
-    jsr _aidx_unsigned           // ERR_INDEX unless index < O_LEN
-    jsr array_at_w
-    sta RV
-    stx RV+1
-
-    jmp postamble
 
 // -----------------------------------------------------------------------------
 // array_index — turn a subscript handle into a checked element index.
@@ -331,40 +313,6 @@ _aslb_zero:
     sta B5
     sta B6
     rts
-
-// -----------------------------------------------------------------------------
-// array_len / tuple_len / list_len / dict_len — element count.
-//   in:  RS top: container handle.
-//   out: A = O_LEN low byte. Args consumed.
-// -----------------------------------------------------------------------------
-array_len:
-tuple_len:
-list_len:
-dict_len:
-    preamble_args(1, 0)
-
-    rs_peek_at(W0, 0)
-    jsr deref_W0_to_W2           // A = O_LEN low byte
-
-    jmp postamble
-
-// -----------------------------------------------------------------------------
-// array_set / list_set — replace child handle at slot i.
-//   in:  RS: container (deeper), child (top). FS: index (word).
-//   out: container[index] = child. Args consumed.
-//   panics: ERR_INDEX unless 0 <= index < O_LEN.
-// -----------------------------------------------------------------------------
-array_set:
-list_set:
-    preamble_args(2, 1)
-
-    jsr rs_peek2_w0_w1
-    fs_peek_arg(B5, 0)           // B5:B6 = index word
-    jsr deref_W0_to_W2           // A:X = O_LEN
-    jsr _aidx_unsigned           // ERR_INDEX unless index < O_LEN; A:X = index
-    jsr array_set_leaf_w
-
-    jmp postamble
 
 // -----------------------------------------------------------------------------
 // array_set_leaf / tuple_set_leaf — write a child handle into a slot.

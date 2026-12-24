@@ -2,7 +2,7 @@
 
 Lists share the sequence shape with tuples (N consecutive 16-bit handles,
 O_LEN = element count), so most of the read paths reuse seq.asm. List-specific
-work: mutation (`list_set`), append + grow.
+work: mutation (`array_set_leaf_w`), append + grow.
 """
 
 from __future__ import annotations
@@ -83,28 +83,28 @@ def test_list_alloc_zeroes_payload(h):
         assert h.read_word(obj + O_HEADER + 2 * i) == 0
 
 
-# --- shared accessors (seq_get / seq_len work on lists too) -----------------
+# --- shared accessors (the array leaves work on lists too) ------------------
+# There are no framed get / set / len routines: the kernel reads an element
+# with array_at_w, writes one with array_set_leaf_w and takes the length
+# from deref_W0_to_W2 (the index is checked by array_index before them).
 
 
 def _call_seq_get_via_list(h, list_handle: int, index: int) -> int:
     rsp_initial = h.rsp
     fsp_initial = h.read_word(FSP_ZP)
-    h.rs_push(list_handle)
-    # Push index as a word onto FS.
-    h.write_word(FSP_ZP, fsp_initial - 2)
-    h.write_word(fsp_initial - 2, index & 0xFFFF)
-    h.call("list_get")
+    h.write_word(W0, list_handle)
+    h.call("array_at_w", a=index & 0xFF, x=(index >> 8) & 0xFF)
     assert h.rsp == rsp_initial
     assert h.read_word(FSP_ZP) == fsp_initial
-    return h.read_word(RV)
+    return h.mpu.a | (h.mpu.x << 8)
 
 
 def _call_list_len(h, list_handle: int) -> int:
     rsp_initial = h.rsp
-    h.rs_push(list_handle)
-    h.call("list_len")
+    h.write_word(W0, list_handle)
+    h.call("deref_W0_to_W2")
     assert h.rsp == rsp_initial
-    return h.mpu.a
+    return h.mpu.a | (h.mpu.x << 8)
 
 
 def test_list_get_alias_reads_slot(h):
@@ -121,17 +121,15 @@ def test_list_len_alias(h):
     assert _call_list_len(h, L) == 4
 
 
-# --- list_set ---------------------------------------------------------------
+# --- array_set_leaf_w -------------------------------------------------------
 
 
 def _call_list_set(h, list_handle: int, index: int, child: int) -> None:
     rsp_initial = h.rsp
     fsp_initial = h.read_word(FSP_ZP)
-    h.rs_push(list_handle)
-    h.rs_push(child)
-    h.write_word(FSP_ZP, fsp_initial - 2)
-    h.write_word(fsp_initial - 2, index & 0xFFFF)
-    h.call("list_set")
+    h.write_word(W0, list_handle)
+    h.write_word(W1, child)
+    h.call("array_set_leaf_w", a=index & 0xFF, x=(index >> 8) & 0xFF)
     assert h.rsp == rsp_initial
     assert h.read_word(FSP_ZP) == fsp_initial
 

@@ -385,7 +385,7 @@ _ts_ctx_tab:
     .word repl_ledit_scalars
     .byte T_LEDIT_SCAL_N             // … and its 7 scalars
 _ts_ctx_tab_end:
-.label IMG_CTX_N = IMG_LEDIT + T_LEDIT_BUF_N + T_LEDIT_SCAL_N - IMG_ZPSAVE   // 143
+.label IMG_CTX_N = IMG_LEDIT + T_LEDIT_BUF_N + T_LEDIT_SCAL_N - IMG_ZPSAVE   // 142
 .errorif IMG_INDENT != IMG_ZPSAVE + ZPS_N, "IMG_INDENT must follow the ZP image"
 .errorif IMG_LEDIT != IMG_INDENT + LEX_AUX_N, "IMG_LEDIT must follow the lexer image"
 .errorif IMG_LEDIT + T_LEDIT_BUF_N + T_LEDIT_SCAL_N != IMG_SIZE, "IMG_SIZE is the HW image plus the context image"

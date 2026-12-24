@@ -17,20 +17,27 @@
 lib_base:
         jsr SYS_LENTER          // +0 signature (W0 := entry = MC_COLOR)
 
-// ===== MC_COLOR(c01=W1, c10=W2, c11=W3): matrix nibbles + ink 3 =============
+// ===== MC_COLOR(c00=W1, c01=W2, c10=W3, c11=B0:B1): the four inks ===========
+// Ink 0 is the background ($D021, GFX_BG) and ink 3 colour RAM (GFX_INK3):
+// both the kernel's to put in place (sys.inc, "The view"). Inks 1 and 2 are
+// the matrix's nibbles, filled here. All four are one colour for the whole
+// picture.
 MC_COLOR:
         ldy #0
-        lda (W1),y              // c01
+        lda (W1),y              // c00
+        and #$0F
+        sta GFX_BG
+        lda (W2),y              // c01
         asl
         asl
         asl
         asl
         sta B4
-        lda (W2),y              // c10
+        lda (W3),y              // c10
         and #$0F
         ora B4
         sta B4                  // matrix byte = (c01<<4)|c10
-        lda (W3),y              // c11
+        lda (B0),y              // c11
         and #$0F
         sta B5                  // color-RAM byte
         // fill matrix $DC00-$DFE7 (1000) with B4
@@ -56,8 +63,9 @@ mcc_tail:
         cpy #$E8
         bne mcc_tail
         // ink 3 is colour RAM, which the text view uses too: the kernel
-        // fills it with GFX_INK3 whenever the bitmap comes on show. Have the
-        // view applied again in case it is on show now.
+        // fills it with GFX_INK3 whenever the bitmap comes on show, and sets
+        // the background with it. Have the view applied again in case it is
+        // on show now.
         lda B5
         sta GFX_INK3
         lda #VIEW_STALE

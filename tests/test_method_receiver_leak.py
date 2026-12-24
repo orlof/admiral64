@@ -31,7 +31,7 @@ def test_typecode_method_then_free_function(h):
     # F wraps it as a method call. Then LEN() runs at top level — should
     # succeed because METHOD_RECEIVER was properly cleared after _F's call.
     src = (
-        'D = <>\n'
+        'D = [:]\n'
         'D["_F"] = CODE("\\x60")\n'                         # bare RTS
         'D["F"] = "ME._F()\\nRETURN NONE"\n'
         'D.F()\n'                                            # uses TYPE_CODE path
@@ -44,7 +44,7 @@ def test_typecode_method_then_free_function(h):
 def test_typecode_method_then_range_in_for(h):
     """The exact MC-dict shape: method call followed by a builtin call in a FOR loop."""
     src = (
-        'D = <>\n'
+        'D = [:]\n'
         'D["_F"] = CODE("\\x60")\n'
         'D["F"] = "ME._F()\\nRETURN NONE"\n'
         'D.F()\n'

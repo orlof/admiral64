@@ -42,8 +42,8 @@ def test_pack_then_load_hires_dict(hd, gfx_records):
     src = ('H = LOAD("HIRES")\n'
            'H.SHOW()\n'
            'H.COLOR(FG=7, BG=6)\n'
-           'H.PLOT(X=0, Y=0)\n'
-           'H.DRAW(X0=0, Y0=0, X1=3, Y1=0)\n'
+           'H.PLOT(X=0, Y=0, MODE=1)\n'
+           'H.DRAW(X0=0, Y0=0, X1=3, Y1=0, MODE=1)\n'
            '0')
     payload = list(src.encode())
     handle = hd.alloc_str(len(payload))

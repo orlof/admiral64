@@ -348,3 +348,40 @@ Puolittaisi keruun kustannuksen, mutta kahvataulu ei kutistu koskaan: 256 ylimä
 ### Suositus
 
 Ei mitään näistä nyt: vapaat tavut ovat paremmassa käytössä `ARGS`illa ja floatin `3.0`-tulostuksella (ks. `language-inconsistencies.md`). G1 (ja sen jälkeen G2) kannattaa ottaa esiin, jos oikeat ohjelmat pitävät elossa satoja dictejä kerrallaan.
+
+## H — Toistuvat käskyjonot (kirjattu 2026-12-24, ei toteutettu)
+
+Tilanne kuolleen koodin poiston jälkeen (2026-12-24: `array_get` / `array_set` / `array_len` ja niiden aliakset, `tuple_alloc`, `deref_W0_to_W3`, `scope_get`, `postamble_arg0_rv`, `dict_get_none`; −121 tavua): ydin 22 402 tavua, keko alkaa `$6000`, sivussa 127 tavua vapaana.
+
+**Menetelmä.** Binääristä haettiin samana toistuvat suoraviivaiset käskyjonot (vähintään 5 tavua; ei haaroja, `jmp`/`rts`, pino-operaatioita eikä nimiötä jonon keskellä). Säästö on laskettu kaavalla *kertoja × pituus − (kertoja × 3 + pituus + 1)*, eli jono aliohjelmaksi ja jokainen esiintymä `jsr`:ksi. **Yhtäkään ei ole kokeiltu.** Haku löysi 39 kohtaa, koodin osalta yhteensä noin 410 tavua; se on yläraja, koska osa jonoista on päällekkäisiä tai kuumalla polulla (`jsr` + `rts` = 12 sykliä per käyttö). Arvio toteutuvasta: noin puolet.
+
+Ennen kuin jonon siirtää aliohjelmaan, jokaisesta esiintymästä pitää tarkistaa, ettei sen jälkeinen koodi lue lippuja tai rekisteriä, jonka `jsr`/`rts` jättää ennalleen mutta siirto muuttaisi (käytännössä ei mitään: `rts` ei koske lippuihin) — ja ettei kutsupaikka ole polulla, jolla HW-pinon syvyys on rajalla (`HW_STACK_MIN`).
+
+| # | Jono | Esiintymät | Säästö |
+|---|---|---|---|
+| H1 | `RV`:n hyötykuorman osoite `GC_DEST`iin: `ldy #0 / clc / lda (RV),y / adc #O_HEADER / sta GC_DEST / iny / lda (RV),y / adc #0 / sta GC_DEST+1` (16 t) | `slice_fill`, `lexer_get_token_as_string`, `_span_str` | 22 |
+| H2 | `ldy #4 / jsr rs_peek_at_w0` (5 t) → oma sisääntulo `rs_peek2_w0` tms. | 14 paikkaa (`array_slice`, `dict_set`, `disk_serialize_w0`, `disk_dir` ×3, `RND`, `SPLIT` ×2, `REPLACE`, `_sft_*` ×2, `_llp_s_bind_done`, `sub_read`) | 22 |
+| H3 | Trampoliinien yhteinen alku: paluuosoite pinosta `$51/$52`:een ja operandin luku (`lda $0105,x / sta $51 / lda $0106,x / sta $52 / ldy #1 / lda ($51),y`, 14 t) | `sys_lcall`, `sys_gate`, `sys_ljmp` | 18 |
+| H4 | `B0..B3` nollaksi (`lda #0 / sta B0 / sta B1 / sta B2 / sta B3`, 10 t) | `_f2i_zero`, `int_parse_dec`, `int_parse_hex`, `int_parse_bin` | 17 |
+| H5 | `SH`:n haku dictistä: `rs_push_const(STR_SH_NAME) / jsr dict_get / jsr _sr_rv_is_none` (13 t) | `shell_run` ×2, `_sr_fallback` | 16 |
+| H6 | Tiedoston avaus: `ldx #<buf / ldy #>buf / jsr _disk_kjsr_setnam / jsr _disk_kjsr_open / ldx #2` (12 t) | `disk_open_seq_w`, `disk_open_seq_r`, `disk_open_dir` | 14 |
+| H7 | `ldy #2 / jsr rs_peek_at_w0` (5 t) → oma sisääntulo | 10 paikkaa (`rs_peek2_w0_w1`, `ains_retry`, `_array_grow`, `array_repeat`, `RND`, `JOIN`, `led_plus`, …) | 14 |
+| H8 | Sana `(W2),y` → `W3` (`lda (W2),y / sta W3 / iny / lda (W2),y / sta W3+1`, 9 t) | `_rtt_walk`, `_gm_slot`, `_afind_loop`, `_as_tup_loop` | 14 |
+| H9 | Sana `(RSP),y` → `W0` auki kirjoitettuna (9 t), vaikka `rs_peek_at_w0` on sama runko | `sub_write`, `_llcc_args_done`, `_nn_as_obj` | 9–14 |
+| H10 | Pinojen nollaus lohkon loppuun (`lda #1 / jsr _tb_end / …` , 19 t) | `error_handler`, `task_boot0` | 12 |
+| H11 | Sana `(W2)` → `W0` (`ldy #0 / lda (W2),y / sta W0 / iny / lda (W2),y / sta W0+1`, 11 t) | `_vc_array_loop`, `_pair_unpack`, `_rpl_hist_load` | 12 |
+| H12 | `RV` talteen `(W0)`:aan (`ldy #0 / lda RV / sta (W0),y / iny / lda RV+1 / sta (W0),y`, 11 t) | `hr_slow`, `task_boot1`, `_dds_boxed` | 12 |
+| H13 | `jsr array_at_w / sta W0 / stx W0+1` (7 t) → `array_at_w_w0` | `_r_item`, `_dser_outer`, `_ddc_outer`, `_bsj_item`, `_bdb_loop` | 12 |
+| H14 | `jsr rs_peek2_w0_w1 / ldy #H_TYPE / lda (W0),y` (7 t) | `_vc_framed`, `array_merge`, `assign_x`, `num_pair`, `led_star` | 12 |
+| H15 | `jsr lexer_next / lda LEX_TOKEN` (5 t) → `lexer_next_a` | 9 paikkaa parserissa (`led_not`, `nud_lbrack`, `led_lbrack`, `led_dot`, …) | 12 |
+| H16 | `W0` → `RV` (`lda W0 / sta RV / lda W0+1 / sta RV+1`, 8 t), vaikka `rv_w0` on olemassa | `_df_miss`, `_ddir_done`, `_llcc_jsr` | 11 |
+| H17 | Rivieditorin sarakelasku (`sec / sbc repl_view_shift / clc / adc repl_base_col`, 8 t) | `_rrl_finish`, `_rrd_loop`, `_rrd_pad`, `_rrd_pad_done` | 11 |
+| H18 | `METHOD_RECEIVER` nollaksi (`lda #0 / sta $46 / sta $47`, 6 t) | 6 paikkaa (`_eh_unwound`, `scope_new_root`, `parser_exec`, `_llp_str_prefix`, `_llp_code_call`, `_call_dispatch`) | 11 |
+| H19 | Tyyppitestin alku `ldy #H_TYPE / lda (W0),y / cmp #TYPE_x` (6 t), kahdelle tyypille 6 paikkaa kummallekin; `rs_peek_w0_type`-tyylinen `w0_type` säästäisi 2 t per paikka | 12 paikkaa | 10–20 |
+| H20 | `ldy #ARGV_Y0 / jsr arg_get_w0` (5 t) → oma sisääntulo | 8 paikkaa | 10 |
+| H21 | `ldy #2 / jsr rs_peek_at_w1` (5 t) → oma sisääntulo | 8 paikkaa | 10 |
+| H22 | Pienet, 8 tavua kukin: `SPLIT`in ja `REPLACE`n erotinargumentin luku (15 t ×2); sana `(W3),y` → `W1` / `RV` ja `(W2),y` → `W1` (9 t ×3 kukin); `ldx #0 / ldy #2 / jsr _preamble_call / lda B7` (`RND`, `CURSOR`, `INPUT`) | – | 8 kukin |
+
+Kuumalla polulla ovat ainakin H2, H7, H9, H14, H15 ja H19 (lausekkeet, nimien luku): niissä 12 sykliä per käyttö pitää mitata `make profile`lla. Kylmiä ja siksi ensimmäisiä ehdokkaita ovat H3–H6, H10, H12 ja H17 (yhteensä noin 100 tavua).
+
+Samassa yhteydessä kirjatut, ei tehdyt: hyppytaulun tiivistys (51 paikasta 24:ää ei käytä yksikään plugin, 72 tavua + 6 tavua täytettä; rikkoo ABI:n, vaatii päätöksen) ja varatut sanat `TRY` / `EXCEPT` / `FINALLY` / `RAISE` (noin 25 tavua nimitaulua).

@@ -2,16 +2,23 @@
 #   H = LOAD("HIRES")
 #   H.SHOW()                 the bitmap is hi-res; show it (F8 hides / shows)
 #   H.COLOR(FG=1, BG=6)      fg / bg per 8x8 cell
-#   H.PLOT(X=160, Y=100)     set a pixel (x 0..319, y 0..199)
-#   H.DRAW(X0=0, Y0=0, X1=319, Y1=199)   Bresenham line
+#   H.PLOT(X=160, Y=100, MODE=1)         a pixel (x 0..319, y 0..199)
+#   H.DRAW(X0=0, Y0=0, X1=319, Y1=199, MODE=1)   Bresenham line
+#                            MODE: 1 sets the pixels, 0 clears them, -1 flips
+#                            them - the same DRAW again then puts back what
+#                            was there
 #   H.CLEAR()                clear the bitmap (CLS is a reserved word)
-#   H.TEXT(COL=5, ROW=3, S="HELLO")      draw text (charset 0)
+#   H.TEXT(COL=5, ROW=3, S="HELLO", MODE=1, BGMODE=0)   text (charset 0)
+#                            MODE is for the letter's own pixels, BGMODE for
+#                            the rest of its cell: 1 sets, 0 clears, -1 leaves
+#                            what is there (no flip in a text). 1 and 0 is an
+#                            opaque letter.
 # The _XXX slots are TYPE_CODE plugins (plugins/gfx/*.asm). This file is packed
 # as a serialized object (OBJECT_EXAMPLES in the Makefile): tools/pack_object.py
 # runs it with the plugins/gfx records on the pack-time disk, so the LOADs below
 # resolve, and SAVEs the finished dict as the one HIRES file.
 
-H = <>
+H = [:]
 H["_SHOW"] = LOAD("HIRES_SHOW")
 H["_CLEAR"] = LOAD("GFX_CLS")
 H["_COLOR"] = LOAD("HIRES_COLOR")
@@ -21,7 +28,7 @@ H["_TEXT"] = LOAD("HIRES_TEXT")
 H["SHOW"] = "ME._SHOW()\nRETURN NONE"
 H["CLEAR"] = "ME._CLEAR()\nRETURN NONE"
 H["COLOR"] = "ME._COLOR(FG, BG)\nRETURN NONE"
-H["PLOT"] = "ME._PLOT(X, Y)\nRETURN NONE"
-H["DRAW"] = "ME._DRAW(X0, Y0, X1, Y1)\nRETURN NONE"
-H["TEXT"] = "ME._TEXT(COL, ROW, S)\nRETURN NONE"
+H["PLOT"] = "ME._PLOT(X, Y, MODE)\nRETURN NONE"
+H["DRAW"] = "ME._DRAW(X0, Y0, X1, Y1, MODE)\nRETURN NONE"
+H["TEXT"] = "ME._TEXT(COL, ROW, S, MODE, BGMODE)\nRETURN NONE"
 RETURN H

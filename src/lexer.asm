@@ -43,7 +43,7 @@
 
 // -----------------------------------------------------------------------------
 // Lexer state outside zero page: fixed RAM in the unused datasette buffer,
-// after the task tables (task.asm T_TABLES end at $0393). The three
+// after the task tables (task.asm T_TABLES end at $0393). The two
 // bytes after the indent stack belong to the snapshot and to the per-task
 // context (`_ts_ctx_tab`), so they must stay contiguous with it.
 //
@@ -54,8 +54,6 @@
 .label indent_stack = $03C8
 .label indent_depth = indent_stack + INDENT_STACK_MAX
 .label lex_pdepth   = indent_depth + 1   // ( and [ open at the current token
-.label lex_dict_lvl = indent_depth + 2   // 0, or lex_pdepth + 1 of the innermost
-                                         // dict literal being read (parser)
 
 // lex_class: flag bits and handler indices.
 .const LXC_ID   = $80                    // letter, digit or underscore
@@ -122,14 +120,13 @@ lexer_init:
     adc LEX_PTR+1
     sta LEX_END+1
     stx LEX_END
-    // Indent state: one level, column 0. No bracket open, no dict literal.
+    // Indent state: one level, column 0. No bracket open.
     lda #0
     sta LEX_INDENT_TARGET
     sta LEX_INDENT_CURRENT
     sta indent_depth
     sta indent_stack
     sta lex_pdepth
-    sta lex_dict_lvl
     beq lexer_next               // always: lex the first token
 
 // -----------------------------------------------------------------------------
@@ -197,8 +194,7 @@ _ln_match:
     cmp #TK_COMMA
     bcs _lex_emit_adv            // , : ;
     // ( ) [ ] also keep lex_pdepth, the count of brackets open at the current
-    // token — what tells expr_a whether a `>` closes the dict literal it
-    // is inside or is a comparison in a bracketed sub-expression (`_lbp_cur`).
+    // token: inside brackets a line end is white space (_lh_newline).
     tay
     lsr
     tya
@@ -348,11 +344,10 @@ _lh_comment:
     tay
     beq _ln_nl_end
 _lh_newline:
-    // Inside brackets — `(` `[` (lex_pdepth) or a dict literal's `<`
-    // (lex_dict_lvl, set by the parser) — a line end is white space: no
-    // token, and the next line's indentation means nothing.
+    // Inside brackets — a call, a subscript, a tuple, a list or dict
+    // literal (lex_pdepth) — a line end is white space: no token, and the
+    // next line's indentation means nothing.
     lda lex_pdepth
-    ora lex_dict_lvl
     beq !+
     jsr _lex_next_line
     jmp lexer_next
@@ -406,6 +401,91 @@ _lex_skip_line:
     rts
 
 // -----------------------------------------------------------------------------
+// _lex_skip_text — from the char at LEX_PTR (a line's first: never the end
+// of the source) to the end of the logical line: the first line end with no
+// `(` or `[` open. Text only — brackets are counted, strings (with their
+// `\` escapes) and comments stepped over, so a bracket inside either does
+// not count.
+//   out: A = that line end (LEX_PTR is on it), or 0 at the end of the source.
+//        Z is NOT valid.
+//   clobbers: X (the brackets open), Y, LEX_TOKEN_END (a string's quote).
+// What the lexer itself would refuse is taken as it comes — a string ends at
+// its line's end at the latest, any other control char is a char like the
+// rest — with one exception: a source that ends with a bracket open is ERR_LEX. Without
+// that an unclosed `[` in an arm that is not taken would quietly swallow the
+// rest of the program (and so would a closer that opens nothing: the count
+// goes below zero and never comes back).
+// Letters, digits and spaces — most of any text — take two or three
+// compares each: skipping a block this way costs 3-15 % more than the plain
+// run to the line end it replaced.
+// -----------------------------------------------------------------------------
+_lex_skip_text:
+    ldx #0
+    jsr _lex_cur
+    bne _lsk_test                // always
+_lsk_open:
+    inx
+    .byte $24                    // BIT zp: skip the dex
+_lsk_close:
+    dex
+_lsk_next:
+    jsr _lex_next_char
+_lsk_test:
+    beq _lsk_end
+    cmp #$2A
+    bcc _lsk_low
+    cmp #$5B                     // [
+    bcc _lsk_next                // digits, capitals, most operators
+    beq _lsk_open
+    cmp #$5D                     // ]
+    beq _lsk_close
+    bne _lsk_next                // always
+_lsk_low:
+    cmp #$20
+    beq _lsk_next
+    cmp #$0A
+    beq _lsk_eol
+    cmp #$0D
+    beq _lsk_eol
+    cmp #$28                     // (
+    beq _lsk_open
+    cmp #$29                     // )
+    beq _lsk_close
+    cmp #$23                     // #
+    beq _lsk_comment
+    cmp #$22                     // "
+    beq _lsk_string
+    cmp #$27                     // '
+    bne _lsk_next
+_lsk_string:
+    sta LEX_TOKEN_END            // the quote that ends it
+!scan:
+    jsr _lex_next_char
+    beq _lsk_end
+    cmp LEX_TOKEN_END
+    beq _lsk_next
+    cmp #$0A
+    beq _lsk_eol                 // not closed on its line
+    cmp #$0D
+    beq _lsk_eol
+    cmp #$5C                     // `\`: whatever follows is no quote
+    bne !scan-
+    jsr _lex_next_char
+    bne !scan-
+_lsk_end:
+    txa                          // A = 0 — unless a bracket is still open
+    bne _lex_panic2
+    rts
+_lsk_comment:
+    jsr _lex_skip_line           // A = the line end, or 0
+    tay
+    beq _lsk_end
+_lsk_eol:
+    cpx #0
+    bne _lsk_next                // inside brackets: white space
+    rts
+
+// -----------------------------------------------------------------------------
 // _lex_set_indent_target — turn a column into a depth.
 //   in:  X = column of the line that follows.
 //   out: indent_depth = LEX_INDENT_TARGET = X = the new depth.
@@ -440,15 +520,14 @@ _lex_set_indent_target:
 //   in:  the current token is the TK_INDENT that opens the block.
 //   out: the lexer is where token-by-token skipping to the matching DEDENT
 //        would have left it: that DEDENT consumed, the token after it current.
-// A string cannot hold a line end, so a block is the lines that stay at its
-// depth or deeper; they are measured, not tokenized. (What is skipped is
-// therefore not checked for lexical errors — and a bracketed expression that
-// spans lines must keep its continuation lines at the block's depth or deeper
-// to be skipped with it: here the brackets are not seen.)
+// A block is its logical lines for as long as they start at its depth or
+// deeper; they are measured, not tokenized. (What is skipped is therefore
+// not checked for lexical errors.) A logical line ends at the first line end
+// outside brackets, as it does for lexer_next: _lex_skip_text.
 // Leaf. Clobbers A, X, Y.
 // -----------------------------------------------------------------------------
 lexer_skip_block:
-    jsr _lex_skip_line           // the rest of this line
+    jsr _lex_skip_text           // the whole of this logical line
     tay
     beq !end+
     jsr _lex_next_line           // X = column of the next content line
@@ -920,7 +999,7 @@ _lex_from_offsets:
     rts
 
 // -----------------------------------------------------------------------------
-// Snapshots — the lexer's whole state as one LEX_SNAP_N (32) byte block on FS,
+// Snapshots — the lexer's whole state as one LEX_SNAP_N (31) byte block on FS,
 // so a caller can come back to a point in the source even after a compaction
 // has moved it: loops (the head is lexed again for every iteration) and calls
 // (the caller's position while a function body is lexed).
@@ -928,8 +1007,8 @@ _lex_from_offsets:
 //   (FSP),0..12   LEX_ZP_N bytes from LEX_SRC_HANDLE ($35-$41): the source
 //                 handle, the four pointers AS OFFSETS, LEX_TOKEN_KIND,
 //                 LEX_INDENT_TARGET, LEX_INDENT_CURRENT
-//   (FSP),13..31  LEX_AUX_N bytes from indent_stack: the stack, indent_depth,
-//                 lex_pdepth, lex_dict_lvl
+//   (FSP),13..30  LEX_AUX_N bytes from indent_stack: the stack, indent_depth,
+//                 lex_pdepth
 //
 //   lexer_save     push a snapshot
 //   lexer_reload   go back to the snapshot on FS top and keep it (loops)
@@ -939,7 +1018,7 @@ _lex_from_offsets:
 // Leaves: the block stays on FS in the caller's frame. Clobber A, X, Y.
 // -----------------------------------------------------------------------------
 .label LEX_ZP_N   = LEX_INDENT_CURRENT + 1 - LEX_SRC_HANDLE
-.label LEX_AUX_N  = INDENT_STACK_MAX + 3
+.label LEX_AUX_N  = INDENT_STACK_MAX + 2
 .label LEX_SNAP_N = LEX_ZP_N + LEX_AUX_N
 
 lexer_save:

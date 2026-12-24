@@ -330,7 +330,7 @@ _b_trig_hi:
 //
 // Both are val_str / val_repr (print.asm): one renderer writes the text —
 // INT, FLOAT, BOOL, NONE, CODE, and LIST "[e0,e1]", TUPLE "(e0,e1)", DICT
-// "<k0:v0>" with every item as REPR — into a string allocated once.
+// "[k0:v0]" with every item as REPR — into a string allocated once.
 // =============================================================================
 builtin_str:
     lda #1

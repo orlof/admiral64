@@ -501,38 +501,36 @@ def test_tuple_indexing(h):
 
 def test_empty_dict(h):
     from conftest import TYPE_DICT
-    assert _eval_container_type_and_len(h, "<>") == (TYPE_DICT, 0)
+    assert _eval_container_type_and_len(h, "[:]") == (TYPE_DICT, 0)
 
 
 def test_one_entry_dict(h):
     from conftest import TYPE_DICT
-    assert _eval_container_type_and_len(h, "<1: 10>") == (TYPE_DICT, 1)
+    assert _eval_container_type_and_len(h, "[1: 10]") == (TYPE_DICT, 1)
 
 
 def test_three_entry_dict(h):
     from conftest import TYPE_DICT
-    assert _eval_container_type_and_len(h, "<1: 10, 2: 20, 3: 30>") == (TYPE_DICT, 3)
+    assert _eval_container_type_and_len(h, "[1: 10, 2: 20, 3: 30]") == (TYPE_DICT, 3)
 
 
 def test_dict_indexing_int_key(h):
-    assert _eval(h, "<1: 10, 2: 20, 3: 30>[2]") == 20
+    assert _eval(h, "[1: 10, 2: 20, 3: 30][2]") == 20
 
 
 def test_dict_with_trailing_comma(h):
     from conftest import TYPE_DICT
-    assert _eval_container_type_and_len(h, "<1: 10,>") == (TYPE_DICT, 1)
+    assert _eval_container_type_and_len(h, "[1: 10,]") == (TYPE_DICT, 1)
 
 
 def test_dict_lt_dict_value(h):
-    """`<"A":1> < <"B":2>` — LT comparison between two dicts.
-    Verifies the angle-bracket dict syntax parses correctly when surrounded
-    by an actual `<` comparison operator."""
-    assert _eval_bool(h, '<"A": 1> < <"B": 2>') is True
+    """`["A":1] < ["B":2]` — LT comparison between two dicts."""
+    assert _eval_bool(h, '["A": 1] < ["B": 2]') is True
 
 
 def test_dict_lt_dict_value_false(h):
-    """Reverse case: `<"B":2> < <"A":1>` is False."""
-    assert _eval_bool(h, '<"B": 2> < <"A": 1>') is False
+    """Reverse case: `["B":2] < ["A":1]` is False."""
+    assert _eval_bool(h, '["B": 2] < ["A": 1]') is False
 
 
 # --- globals() / locals() ---------------------------------------------------
@@ -554,11 +552,11 @@ def test_print_globals_with_assigned_var(h):
 
 def test_print_globals_with_dict_var(h):
     """REPL idiom: assign a dict, then print globals()."""
-    _eval(h, 'd = <"ADMIRAL": 114>\nPRINT GLOBALS()')
+    _eval(h, 'd = ["ADMIRAL": 114]\nPRINT GLOBALS()')
 
 
 def test_print_self_referential_dict(h):
-    """`g = globals(); print g` — cycle in dict; recursion guard emits `<...>`
+    """`g = globals(); print g` — cycle in dict; recursion guard emits `[...]`
     instead of looping forever."""
     _eval(h, 'g = GLOBALS()\nPRINT g')
 
@@ -1683,8 +1681,8 @@ def test_program_compute_and_print(h):
     ("LEN([1, 2, 3])", 3),
     ("LEN([1, 2, 3, 4, 5, 6, 7])", 7),
     ("LEN((1, 2))", 2),
-    ("LEN(<>)", 0),
-    ("LEN(<1: 10, 2: 20>)", 2),
+    ("LEN([:])", 0),
+    ("LEN([1: 10, 2: 20])", 2),
 ])
 def test_len_builtin(h, text, expected):
     assert _eval(h, text) == expected
@@ -1933,7 +1931,7 @@ def test_nested_function_access_grandparent(h):
 def test_attribute_read_int(h):
     """`d.x` reads the value at key 'x' in dict d."""
     src = (
-        'd = <"x": 42>\n'
+        'd = ["x": 42]\n'
         'd.x'
     )
     assert _eval(h, src) == 42
@@ -1942,7 +1940,7 @@ def test_attribute_read_int(h):
 def test_attribute_read_chained(h):
     """`a.b.c` chains attribute access through nested dicts."""
     src = (
-        'a = <"b": <"c": 7>>\n'
+        'a = ["b": ["c": 7]]\n'
         'a.b.c'
     )
     assert _eval(h, src) == 7
@@ -1951,7 +1949,7 @@ def test_attribute_read_chained(h):
 def test_method_call_me_binding(h):
     """The receiver dict is bound as `me` in the method's scope."""
     src = (
-        'obj = <"value": 99, "get": "RETURN ME.value">\n'
+        'obj = ["value": 99, "get": "RETURN ME.value"]\n'
         'obj.get()'
     )
     assert _eval(h, src) == 99
@@ -1959,7 +1957,7 @@ def test_method_call_me_binding(h):
 
 def test_method_call_with_kwarg(h):
     src = (
-        'obj = <"base": 10, "add": "RETURN ME.base + n">\n'
+        'obj = ["base": 10, "add": "RETURN ME.base + n"]\n'
         'obj.add(n=5)'
     )
     assert _eval(h, src) == 15
@@ -1967,7 +1965,7 @@ def test_method_call_with_kwarg(h):
 
 def test_method_with_arithmetic(h):
     src = (
-        'rect = <"w": 4, "h": 5, "area": "RETURN ME.w * ME.h">\n'
+        'rect = ["w": 4, "h": 5, "area": "RETURN ME.w * ME.h"]\n'
         'rect.area()'
     )
     assert _eval(h, src) == 20
@@ -1976,7 +1974,7 @@ def test_method_with_arithmetic(h):
 def test_method_does_not_pollute_other_calls(h):
     """After `obj.method()`, plain calls don't see `me`."""
     src = (
-        'obj = <"f": "RETURN 0">\n'
+        'obj = ["f": "RETURN 0"]\n'
         'plain = "RETURN 42"\n'
         'obj.f()\n'
         'plain()'
@@ -1990,7 +1988,7 @@ def test_method_does_not_pollute_other_calls(h):
 def test_method_followed_by_arithmetic_then_plain_call(h):
     """`obj.f() + plain()` — plain() must NOT inherit me."""
     src = (
-        'obj = <"f": "RETURN ME.x", "x": 100>\n'
+        'obj = ["f": "RETURN ME.x", "x": 100]\n'
         'plain = "RETURN 1"\n'
         'obj.f() + plain()'
     )
@@ -2003,13 +2001,13 @@ def test_method_followed_by_arithmetic_then_plain_call(h):
 def test_property_read_doesnt_set_me_for_later_call(h):
     """`a.b` (no parens) followed by another `f()` later — f must not get me=a."""
     src = (
-        'd = <"x": 5>\n'
+        'd = ["x": 5]\n'
         'fn = "RETURN ME"\n'
         'd.x\n'                 # property read, no call follows
         'fn()'                  # plain call. me should be 0 (NONE-equivalent).
     )
     # If me leaked, fn would return d. With proper clearing, me is 0.
-    # Reading me as a value: scope_get("me") panics if not bound.
+    # Reading me as a value: scope_find panics if it is not bound.
     payload = list(src.encode("ascii"))
     handle = place_str(h, h.scratch, payload)
     h.rs_push(handle)
@@ -2021,7 +2019,7 @@ def test_method_inside_method(h):
     """A method calls another method on the same receiver. Inner method
     needs its own me binding (= the receiver of the inner call)."""
     src = (
-        'obj = <"x": 7, "helper": "RETURN ME.x * 2", "outer": "RETURN ME.helper() + 1">\n'
+        'obj = ["x": 7, "helper": "RETURN ME.x * 2", "outer": "RETURN ME.helper() + 1"]\n'
         'obj.outer()'
     )
     # outer.me = obj. helper called via me.helper() → helper.me = obj.
@@ -2032,7 +2030,7 @@ def test_method_inside_method(h):
 def test_state_mutation_via_me(h):
     """A method mutates the receiver via `me.key = ...`."""
     src = (
-        'counter = <"value": 0, "tick": "ME.value = ME.value + 1\\nRETURN ME.value">\n'
+        'counter = ["value": 0, "tick": "ME.value = ME.value + 1\\nRETURN ME.value"]\n'
         'counter.tick()\n'
         'counter.tick()\n'
         'counter.tick()\n'
@@ -2044,7 +2042,7 @@ def test_state_mutation_via_me(h):
 def test_attribute_assignment_simple(h):
     """`obj.x = value` writes into the dict."""
     src = (
-        'd = <"x": 1>\n'
+        'd = ["x": 1]\n'
         'd.x = 99\n'
         'd.x'
     )
@@ -2054,7 +2052,7 @@ def test_attribute_assignment_simple(h):
 def test_attribute_assignment_creates_key(h):
     """Assigning to a missing key creates it (dict_set's normal behavior)."""
     src = (
-        'd = <>\n'
+        'd = [:]\n'
         'd.fresh = 42\n'
         'd.fresh'
     )
@@ -2064,7 +2062,7 @@ def test_attribute_assignment_creates_key(h):
 def test_attribute_assignment_returns_none(h):
     """`d.x = v` evaluates to NONE (statement-as-expression convention)."""
     from conftest import TYPE_NONE
-    payload = list('d = <"x": 1>\nd.x = 99'.encode("ascii"))
+    payload = list('d = ["x": 1]\nd.x = 99'.encode("ascii"))
     handle = place_str(h, h.scratch, payload)
     h.rs_push(handle)
     h.call("parser_eval", max_steps=2_000_000)
@@ -2075,7 +2073,7 @@ def test_attribute_assignment_returns_none(h):
 def test_method_can_mutate_unrelated_global(h):
     """A method can also do regular scope_set on its own locals."""
     src = (
-        'obj = <"x": 5, "double": "n = ME.x * 2\\nRETURN n">\n'
+        'obj = ["x": 5, "double": "n = ME.x * 2\\nRETURN n"]\n'
         'obj.double()'
     )
     assert _eval(h, src) == 10
@@ -2084,11 +2082,11 @@ def test_method_can_mutate_unrelated_global(h):
 def test_full_object_pattern(h):
     """A more complete object: bank account with deposit + balance."""
     src = (
-        'account = <'
+        'account = ['
         '  "balance": 100, '
         '  "deposit": "ME.balance = ME.balance + amount\\nRETURN ME.balance", '
         '  "withdraw": "ME.balance = ME.balance - amount\\nRETURN ME.balance"'
-        '>\n'
+        ']\n'
         'account.deposit(amount=50)\n'
         'account.deposit(amount=25)\n'
         'account.withdraw(amount=10)\n'
@@ -2248,7 +2246,7 @@ def test_slice_does_not_mutate_source_list(h):
 def test_deep_dot_chain_4(h):
     """`a.b.c.d` — 4-level attribute chain."""
     src = (
-        'a = <"b": <"c": <"d": 99>>>\n'
+        'a = ["b": ["c": ["d": 99]]]\n'
         'a.b.c.d'
     )
     assert _eval(h, src) == 99
@@ -2256,7 +2254,7 @@ def test_deep_dot_chain_4(h):
 
 def test_deep_dot_chain_5(h):
     src = (
-        'r = <"a": <"b": <"c": <"d": <"e": 7>>>>>\n'
+        'r = ["a": ["b": ["c": ["d": ["e": 7]]]]]\n'
         'r.a.b.c.d.e'
     )
     assert _eval(h, src) == 7
@@ -2265,7 +2263,7 @@ def test_deep_dot_chain_5(h):
 def test_dot_then_subscript(h):
     """`a.lst[0]` — dot then list subscript."""
     src = (
-        'a = <"lst": [10, 20, 30]>\n'
+        'a = ["lst": [10, 20, 30]]\n'
         'a.lst[1]'
     )
     assert _eval(h, src) == 20
@@ -2274,7 +2272,7 @@ def test_dot_then_subscript(h):
 def test_subscript_then_dot(h):
     """`xs[0].name` — subscript then dot. xs is list-of-dicts."""
     src = (
-        'xs = [<"name": 100>, <"name": 200>]\n'
+        'xs = [["name": 100], ["name": 200]]\n'
         'xs[1].name'
     )
     assert _eval(h, src) == 200
@@ -2283,7 +2281,7 @@ def test_subscript_then_dot(h):
 def test_dict_subscript_then_dot(h):
     """`d[k].name` — dict-of-dicts subscript then dot."""
     src = (
-        'd = <1: <"x": 10>, 2: <"x": 20>>\n'
+        'd = [1: ["x": 10], 2: ["x": 20]]\n'
         'd[2].x'
     )
     assert _eval(h, src) == 20
@@ -2292,7 +2290,7 @@ def test_dict_subscript_then_dot(h):
 def test_dot_subscript_dot(h):
     """`a.lst[0].name`."""
     src = (
-        'a = <"lst": [<"name": 5>, <"name": 6>]>\n'
+        'a = ["lst": [["name": 5], ["name": 6]]]\n'
         'a.lst[1].name'
     )
     assert _eval(h, src) == 6
@@ -2301,7 +2299,7 @@ def test_dot_subscript_dot(h):
 def test_subscript_dot_subscript(h):
     """`xs[0].field[1]` — list-of-dicts-of-lists."""
     src = (
-        'xs = [<"v": [10, 20, 30]>]\n'
+        'xs = [["v": [10, 20, 30]]]\n'
         'xs[0].v[2]'
     )
     assert _eval(h, src) == 30
@@ -2310,7 +2308,7 @@ def test_subscript_dot_subscript(h):
 def test_long_mixed_path(h):
     """`a.b.c[0].d` — long mixed dot/subscript chain."""
     src = (
-        'a = <"b": <"c": [<"d": 42>]>>\n'
+        'a = ["b": ["c": [["d": 42]]]]\n'
         'a.b.c[0].d'
     )
     assert _eval(h, src) == 42
@@ -2328,7 +2326,7 @@ def test_nested_list_subscript(h):
 def test_dict_of_lists_of_dicts(h):
     """Mix of all container types with depth 4."""
     src = (
-        'data = <"items": [<"price": 100>, <"price": 200>]>\n'
+        'data = ["items": [["price": 100], ["price": 200]]]\n'
         'data.items[1].price'
     )
     assert _eval(h, src) == 200
@@ -2339,7 +2337,7 @@ def test_dict_of_lists_of_dicts(h):
 def test_chained_dot_assign(h):
     """`a.b.c = v` writes into the intermediate dict."""
     src = (
-        'a = <"b": <"c": 0>>\n'
+        'a = ["b": ["c": 0]]\n'
         'a.b.c = 99\n'
         'a.b.c'
     )
@@ -2349,7 +2347,7 @@ def test_chained_dot_assign(h):
 def test_chained_dot_assign_creates_key(h):
     """`a.b.fresh = v` creates a new key on the intermediate dict."""
     src = (
-        'a = <"b": <>>\n'
+        'a = ["b": [:]]\n'
         'a.b.fresh = 42\n'
         'a.b.fresh'
     )
@@ -2359,7 +2357,7 @@ def test_chained_dot_assign_creates_key(h):
 def test_dot_then_subscript_assign(h):
     """`a.lst[0] = v` — write to a list element via attribute."""
     src = (
-        'a = <"lst": [10, 20, 30]>\n'
+        'a = ["lst": [10, 20, 30]]\n'
         'a.lst[0] = 99\n'
         'a.lst[0]'
     )
@@ -2369,7 +2367,7 @@ def test_dot_then_subscript_assign(h):
 def test_subscript_then_dot_assign(h):
     """`xs[0].name = v` — write to attribute through subscript."""
     src = (
-        'xs = [<"name": 1>, <"name": 2>]\n'
+        'xs = [["name": 1], ["name": 2]]\n'
         'xs[0].name = 99\n'
         'xs[0].name'
     )
@@ -2389,7 +2387,7 @@ def test_nested_subscript_assign(h):
 def test_dict_of_dicts_subscript_assign(h):
     """`d[k1][k2] = v` — dict-of-dicts subscript chain assign."""
     src = (
-        'd = <1: <"x": 0>, 2: <"x": 0>>\n'
+        'd = [1: ["x": 0], 2: ["x": 0]]\n'
         'd[2]["x"] = 88\n'
         'd[2]["x"]'
     )
@@ -2399,7 +2397,7 @@ def test_dict_of_dicts_subscript_assign(h):
 def test_long_path_assign(h):
     """`a.b.c[0].d = v` — long mixed assign."""
     src = (
-        'a = <"b": <"c": [<"d": 0>]>>\n'
+        'a = ["b": ["c": [["d": 0]]]]\n'
         'a.b.c[0].d = 77\n'
         'a.b.c[0].d'
     )
@@ -2411,7 +2409,7 @@ def test_long_path_assign(h):
 def test_method_call_on_dot_chain(h):
     """`a.b.method()` — receiver is the dict reached via chain."""
     src = (
-        'a = <"b": <"v": 7, "get": "RETURN ME.v">>\n'
+        'a = ["b": ["v": 7, "get": "RETURN ME.v"]]\n'
         'a.b.get()'
     )
     assert _eval(h, src) == 7
@@ -2420,7 +2418,7 @@ def test_method_call_on_dot_chain(h):
 def test_method_call_on_subscript(h):
     """`xs[0].method()` — receiver is a list element."""
     src = (
-        'xs = [<"v": 11, "get": "RETURN ME.v">]\n'
+        'xs = [["v": 11, "get": "RETURN ME.v"]]\n'
         'xs[0].get()'
     )
     assert _eval(h, src) == 11
@@ -2429,7 +2427,7 @@ def test_method_call_on_subscript(h):
 def test_method_call_on_long_path(h):
     """`a.b.lst[0].method()` — long-path method invocation."""
     src = (
-        'a = <"b": <"lst": [<"v": 9, "get": "RETURN ME.v">]>>\n'
+        'a = ["b": ["lst": [["v": 9, "get": "RETURN ME.v"]]]]\n'
         'a.b.lst[0].get()'
     )
     assert _eval(h, src) == 9
@@ -2438,7 +2436,7 @@ def test_method_call_on_long_path(h):
 def test_method_mutates_deep_receiver(h):
     """Method on a deep receiver mutates that receiver, not the outer."""
     src = (
-        'a = <"b": <"v": 0, "set": "ME.v = n\\nRETURN ME.v">>\n'
+        'a = ["b": ["v": 0, "set": "ME.v = n\\nRETURN ME.v"]]\n'
         'a.b.set(n=5)\n'
         'a.b.v'
     )
@@ -2450,7 +2448,7 @@ def test_method_mutates_deep_receiver(h):
 def test_slice_on_attribute(h):
     """`a.lst[1:3]` — slice on attribute-accessed list."""
     src = (
-        'a = <"lst": [10, 20, 30, 40, 50]>\n'
+        'a = ["lst": [10, 20, 30, 40, 50]]\n'
         'a.lst[1:3]'
     )
     assert _eval_list_ints(h, src) == [20, 30]
@@ -2468,7 +2466,7 @@ def test_slice_on_nested_subscript(h):
 def test_slice_str_on_attribute(h):
     """`a.s[1:4]` — string slice via attribute."""
     src = (
-        'a = <"s": "abcdef">\n'
+        'a = ["s": "abcdef"]\n'
         'a.s[1:4]'
     )
     assert _eval_str(h, src) == b"bcd"
@@ -2488,7 +2486,7 @@ def test_list_subscript_assign_simple(h):
 
 def test_dict_string_key_then_list_index(h):
     """`d[\"a\"][1]` — string-keyed dict, value is a list."""
-    src = 'd = <"a": [1, 2, 3]>\nd["a"][1]'
+    src = 'd = ["a": [1, 2, 3]]\nd["a"][1]'
     assert _eval(h, src) == 2
 
 
@@ -2499,7 +2497,7 @@ def test_dict_string_key_then_list_index(h):
 def test_and_short_circuits_rhs_call(h):
     """`0 and bump()` must not call bump."""
     src = (
-        'tracker = <"n": 0>\n'
+        'tracker = ["n": 0]\n'
         'bump = "tracker.n = tracker.n + 1\\nRETURN 1"\n'
         'r = 0 AND bump()\n'           # LHS falsy → bump skipped
         'tracker.n'
@@ -2510,7 +2508,7 @@ def test_and_short_circuits_rhs_call(h):
 def test_and_evaluates_rhs_when_lhs_truthy(h):
     """`1 and bump()` must call bump."""
     src = (
-        'tracker = <"n": 0>\n'
+        'tracker = ["n": 0]\n'
         'bump = "tracker.n = tracker.n + 1\\nRETURN 1"\n'
         'r = 1 AND bump()\n'
         'tracker.n'
@@ -2521,7 +2519,7 @@ def test_and_evaluates_rhs_when_lhs_truthy(h):
 def test_or_short_circuits_rhs_call(h):
     """`1 or bump()` must not call bump."""
     src = (
-        'tracker = <"n": 0>\n'
+        'tracker = ["n": 0]\n'
         'bump = "tracker.n = tracker.n + 1\\nRETURN 1"\n'
         'r = 1 OR bump()\n'
         'tracker.n'
@@ -2532,7 +2530,7 @@ def test_or_short_circuits_rhs_call(h):
 def test_or_evaluates_rhs_when_lhs_falsy(h):
     """`0 or bump()` must call bump."""
     src = (
-        'tracker = <"n": 0>\n'
+        'tracker = ["n": 0]\n'
         'bump = "tracker.n = tracker.n + 1\\nRETURN 1"\n'
         'r = 0 OR bump()\n'
         'tracker.n'
@@ -2543,7 +2541,7 @@ def test_or_evaluates_rhs_when_lhs_falsy(h):
 def test_and_chain_stops_at_first_falsy(h):
     """`1 and 0 and bump()` — short-circuits at the 0; bump never called."""
     src = (
-        'tracker = <"n": 0>\n'
+        'tracker = ["n": 0]\n'
         'bump = "tracker.n = tracker.n + 1\\nRETURN 1"\n'
         'r = 1 AND 0 AND bump()\n'
         'tracker.n'
@@ -2554,7 +2552,7 @@ def test_and_chain_stops_at_first_falsy(h):
 def test_or_chain_stops_at_first_truthy(h):
     """`0 or 1 or bump()` — short-circuits at the 1; bump never called."""
     src = (
-        'tracker = <"n": 0>\n'
+        'tracker = ["n": 0]\n'
         'bump = "tracker.n = tracker.n + 1\\nRETURN 1"\n'
         'r = 0 OR 1 OR bump()\n'
         'tracker.n'
@@ -2566,7 +2564,7 @@ def test_short_circuit_with_subscript_rhs(h):
     """RHS containing a subscript must skip cleanly through `[ ]`."""
     src = (
         'xs = [10, 20, 30]\n'
-        'tracker = <"n": 0>\n'
+        'tracker = ["n": 0]\n'
         'mark = "tracker.n = 1\\nRETURN 0"\n'
         'r = 0 AND xs[mark()]\n'        # falsy short-circuit, mark not called
         'tracker.n'
@@ -2577,7 +2575,7 @@ def test_short_circuit_with_subscript_rhs(h):
 def test_short_circuit_with_dot_chain_rhs(h):
     """RHS like `a.b.c` must skip cleanly through dot chain."""
     src = (
-        'a = <"b": <"c": 0>>\n'
+        'a = ["b": ["c": 0]]\n'
         'r = 1 OR a.b.c\n'              # truthy short-circuit; access skipped
         'r'
     )
@@ -2587,7 +2585,7 @@ def test_short_circuit_with_dot_chain_rhs(h):
 def test_short_circuit_with_arithmetic_rhs(h):
     """RHS with + and * must skip through ordinary infix ops."""
     src = (
-        'tracker = <"n": 0>\n'
+        'tracker = ["n": 0]\n'
         'side = "tracker.n = 1\\nRETURN 5"\n'
         'r = 0 AND 2 + 3 * side()\n'
         'tracker.n'
@@ -2606,7 +2604,7 @@ def test_short_circuit_preserves_lhs_value(h):
 def test_short_circuit_with_paren_grouped_rhs(h):
     """RHS inside parens — depth tracker must consume the whole group."""
     src = (
-        'tracker = <"n": 0>\n'
+        'tracker = ["n": 0]\n'
         'side = "tracker.n = 1\\nRETURN 1"\n'
         'r = 0 AND (1 + side())\n'
         'tracker.n'
@@ -2617,7 +2615,7 @@ def test_short_circuit_with_paren_grouped_rhs(h):
 def test_short_circuit_with_unary_rhs(h):
     """RHS starts with prefix unary — skip must consume it."""
     src = (
-        'tracker = <"n": 0>\n'
+        'tracker = ["n": 0]\n'
         'side = "tracker.n = 1\\nRETURN 1"\n'
         'r = 1 OR -side()\n'            # truthy → skip; side not called
         'tracker.n'
@@ -2628,7 +2626,7 @@ def test_short_circuit_with_unary_rhs(h):
 def test_mixed_and_or_short_circuit(h):
     """`0 or 1 and side()` — `1 and side()` evaluates (1 truthy), side called."""
     src = (
-        'tracker = <"n": 0>\n'
+        'tracker = ["n": 0]\n'
         'side = "tracker.n = 7\\nRETURN 1"\n'
         'r = 0 OR 1 AND side()\n'
         'tracker.n'
@@ -2639,7 +2637,7 @@ def test_mixed_and_or_short_circuit(h):
 def test_short_circuit_in_if_condition(h):
     """`if 0 and side(): ...` — side not called even though `if` evaluates."""
     src = (
-        'tracker = <"n": 0>\n'
+        'tracker = ["n": 0]\n'
         'side = "tracker.n = 1\\nRETURN TRUE"\n'
         'IF 0 AND side():\n'
         '    PASS\n'
@@ -2683,11 +2681,11 @@ def test_multiline_list_empty(h):
 
 def test_multiline_dict_basic(h):
     src = (
-        'd = <\n'
+        'd = [\n'
         '    "a": 1,\n'
         '    "b": 2,\n'
         '    "c": 3\n'
-        '>\n'
+        ']\n'
         'd["b"]'
     )
     assert _eval(h, src) == 2
@@ -2696,10 +2694,10 @@ def test_multiline_dict_basic(h):
 def test_multiline_dict_value_on_next_line(h):
     """Newline after `:` allowed."""
     src = (
-        'd = <\n'
+        'd = [\n'
         '    "KEY":\n'
         '        99\n'
-        '>\n'
+        ']\n'
         'd["KEY"]'
     )
     assert _eval(h, src) == 99
@@ -2721,14 +2719,14 @@ def test_multiline_nested_literals(h):
     """List of dicts spanning many lines."""
     src = (
         'objs = [\n'
-        '    <\n'
+        '    [\n'
         '        "name": 1,\n'
         '        "value": 10\n'
-        '    >,\n'
-        '    <\n'
+        '    ],\n'
+        '    [\n'
         '        "name": 2,\n'
         '        "value": 20\n'
-        '    >\n'
+        '    ]\n'
         ']\n'
         'objs[1]["value"]'
     )
@@ -2738,7 +2736,7 @@ def test_multiline_nested_literals(h):
 def test_for_over_dict_iterates_entries(h):
     """`for k, v in d:` unpacks each entry tuple (admiral semantics)."""
     src = (
-        'd = <1: 10, 2: 20, 3: 30>\n'
+        'd = [1: 10, 2: 20, 3: 30]\n'
         'k_total = 0\n'
         'v_total = 0\n'
         'FOR k, v IN d:\n'
@@ -2763,7 +2761,7 @@ def test_inline_for_body(h):
 def test_inline_for_dict_tuple_target(h):
     """REPL idiom: `for name, size in dir(): print name`."""
     src = (
-        'd = <"ADMIRAL": 114>\n'
+        'd = ["ADMIRAL": 114]\n'
         'r = 0\n'
         'FOR name, size IN d: r = size\n'
         'r'
@@ -2804,7 +2802,7 @@ def test_inline_while_body(h):
 def test_for_over_dict_keys_only(h):
     """`for k, _ in d:` — Python-style "keys only" via underscore unpack."""
     src = (
-        'd = <"a": 1, "b": 2, "c": 3>\n'
+        'd = ["a": 1, "b": 2, "c": 3]\n'
         'count = 0\n'
         'FOR k, _ IN d:\n'
         '    count = count + d[k]\n'
@@ -2816,7 +2814,7 @@ def test_for_over_dict_keys_only(h):
 def test_for_over_dict_entry_via_index(h):
     """`for entry in d:` binds the whole (key, value) tuple — index it."""
     src = (
-        'd = <1: 100, 2: 200>\n'
+        'd = [1: 100, 2: 200]\n'
         'total = 0\n'
         'FOR entry IN d:\n'
         '    total = total + entry[0] + entry[1]\n'
@@ -2828,7 +2826,7 @@ def test_for_over_dict_entry_via_index(h):
 def test_for_over_empty_dict_zero_iterations(h):
     src = (
         'count = 0\n'
-        'FOR k, v IN <>:\n'
+        'FOR k, v IN [:]:\n'
         '    count = count + 1\n'
         'count'
     )
@@ -2838,7 +2836,7 @@ def test_for_over_empty_dict_zero_iterations(h):
 def test_for_over_dict_with_break(h):
     """`break` inside a dict-iter loop exits cleanly."""
     src = (
-        'd = <1: 10, 2: 20, 3: 30>\n'
+        'd = [1: 10, 2: 20, 3: 30]\n'
         'last_v = 0\n'
         'FOR k, v IN d:\n'
         '    last_v = v\n'
@@ -2863,7 +2861,7 @@ def test_short_circuit_in_while_condition(h):
     """`while False or side():` — side called, but result is `False or 0`
     on the second iteration (assuming side returns 0). Loop exits."""
     src = (
-        'tracker = <"n": 0>\n'
+        'tracker = ["n": 0]\n'
         'side = "tracker.n = tracker.n + 1\\nRETURN tracker.n < 3"\n'
         'WHILE FALSE OR side():\n'
         '    PASS\n'
@@ -3035,21 +3033,21 @@ def test_list_pop_until_one(h):
 
 
 def test_dict_subscript_present(h):
-    assert _eval(h, '<1: 10, 2: 20>[2]') == 20
+    assert _eval(h, '[1: 10, 2: 20][2]') == 20
 
 
 def test_dict_in_membership(h):
-    assert _eval_bool(h, '99 IN <1: 10>') is False
-    assert _eval_bool(h, '1 IN <1: 10>') is True
+    assert _eval_bool(h, '99 IN [1: 10]') is False
+    assert _eval_bool(h, '1 IN [1: 10]') is True
 
 
 def test_dict_keys_length(h):
-    assert _eval(h, 'LEN(<1: 10, 2: 20, 3: 30>.KEYS())') == 3
+    assert _eval(h, 'LEN([1: 10, 2: 20, 3: 30].KEYS())') == 3
 
 
 def test_dict_keys_iteration_via_subscript(h):
     src = (
-        'd = <1: 10, 2: 20, 3: 30>\n'
+        'd = [1: 10, 2: 20, 3: 30]\n'
         'd.KEYS()[1]'
     )
     assert _eval(h, src) == 2
@@ -3057,7 +3055,7 @@ def test_dict_keys_iteration_via_subscript(h):
 
 def test_dict_values_extracts_values(h):
     src = (
-        'd = <1: 10, 2: 20, 3: 30>\n'
+        'd = [1: 10, 2: 20, 3: 30]\n'
         'd.VALUES()[1]'
     )
     assert _eval(h, src) == 20
@@ -3066,7 +3064,7 @@ def test_dict_values_extracts_values(h):
 def test_dict_iterate_via_values(h):
     src = (
         'total = 0\n'
-        'FOR v IN <1: 10, 2: 20, 3: 30>.VALUES():\n'
+        'FOR v IN [1: 10, 2: 20, 3: 30].VALUES():\n'
         '    total = total + v\n'
         'total'
     )
@@ -3078,7 +3076,7 @@ def test_builtin_method_comes_before_a_dict_entry(h):
     is not shadowed, by a variable or by an entry. An entry with any other
     name is called as before."""
     src = (
-        'obj = <"KEYS": "RETURN 42", "F": "RETURN 42">\n'
+        'obj = ["KEYS": "RETURN 42", "F": "RETURN 42"]\n'
         'LEN(obj.KEYS()) * 100 + obj.F()'
     )
     assert _eval(h, src) == 242
@@ -3104,7 +3102,7 @@ def test_del_list_shrinks(h):
 
 def test_del_dict_key(h):
     src = (
-        'd = <1: 10, 2: 20, 3: 30>\n'
+        'd = [1: 10, 2: 20, 3: 30]\n'
         'DEL d[2]\n'
         'LEN(d)'
     )
@@ -3113,7 +3111,7 @@ def test_del_dict_key(h):
 
 def test_del_dict_then_in(h):
     src = (
-        'd = <1: 10, 2: 20>\n'
+        'd = [1: 10, 2: 20]\n'
         'DEL d[1]\n'
         '1 IN d'
     )
@@ -3353,7 +3351,7 @@ def test_augass_list_extend(h):
 def test_dict_create_returns_new_dict(h):
     """create() returns a fresh dict; modifying it doesn't touch the proto."""
     src = (
-        'p = <"x": 1>\n'
+        'p = ["x": 1]\n'
         'c = p.CREATE()\n'
         'c["x"] = 2\n'
         'p["x"]'
@@ -3363,7 +3361,7 @@ def test_dict_create_returns_new_dict(h):
 
 def test_dict_create_child_holds_own_writes(h):
     src = (
-        'p = <"x": 1>\n'
+        'p = ["x": 1]\n'
         'c = p.CREATE()\n'
         'c["x"] = 2\n'
         'c["x"]'
@@ -3374,7 +3372,7 @@ def test_dict_create_child_holds_own_writes(h):
 def test_dict_create_child_inherits_field(h):
     """Field defined on prototype is visible on child by attribute access."""
     src = (
-        'p = <"x": 7>\n'
+        'p = ["x": 7]\n'
         'c = p.CREATE()\n'
         'c.x'
     )
@@ -3384,7 +3382,7 @@ def test_dict_create_child_inherits_field(h):
 def test_dict_create_method_inherits_from_prototype(h):
     """Method defined on prototype runs on child via me-binding."""
     src = (
-        'ship = <"spd": 0, "go": "ME.spd = 8">\n'
+        'ship = ["spd": 0, "go": "ME.spd = 8"]\n'
         'shuttle = ship.CREATE()\n'
         'shuttle.go()\n'
         'shuttle.spd'
@@ -3394,7 +3392,7 @@ def test_dict_create_method_inherits_from_prototype(h):
 
 def test_dict_create_method_does_not_pollute_prototype(h):
     src = (
-        'ship = <"spd": 0, "go": "ME.spd = 8">\n'
+        'ship = ["spd": 0, "go": "ME.spd = 8"]\n'
         'shuttle = ship.CREATE()\n'
         'shuttle.go()\n'
         'ship.spd'
@@ -3405,7 +3403,7 @@ def test_dict_create_method_does_not_pollute_prototype(h):
 def test_dict_create_prototype_changes_propagate(h):
     """Updating the prototype is reflected in children that don't shadow."""
     src = (
-        'p = <"x": 1>\n'
+        'p = ["x": 1]\n'
         'c = p.CREATE()\n'
         'p["x"] = 99\n'
         'c.x'
@@ -3416,7 +3414,7 @@ def test_dict_create_prototype_changes_propagate(h):
 def test_dict_create_three_level_chain(h):
     """create() can chain — grandchild reads through grandparent."""
     src = (
-        'a = <"v": 5>\n'
+        'a = ["v": 5]\n'
         'b = a.CREATE()\n'
         'c = b.CREATE()\n'
         'c.v'
@@ -3428,7 +3426,7 @@ def test_dict_create_subscript_does_not_inherit(h):
     """A subscript reads the dict's own entries (like `IN`, KEYS, LEN); the
     prototype chain is the attribute's: `obj.key`."""
     src = (
-        'p = <"x": 11>\n'
+        'p = ["x": 11]\n'
         'c = p.CREATE()\n'
         'A = c["x"]\n'
         'B = "x" IN c\n'
@@ -3504,10 +3502,10 @@ def test_str_int_in_list_unchanged(h):
 
 
 def test_str_dict_quotes_string_keys_and_values(h):
-    """str(<'a': 'b'>) → "<'a':'b'>" — both key and value quoted, key/value
-    separator is a bare colon. Brackets are angle, not curly: the C64
-    character ROM has no `<` `>` glyphs."""
-    assert _eval_str(h, 'STR(<"a": "b">)') == b"<'a':'b'>"
+    """str(['a': 'b']) → "['a':'b']" — both key and value quoted, key/value
+    separator is a bare colon. Brackets are square, not curly: the C64
+    character ROM has no `{` `}` glyphs."""
+    assert _eval_str(h, 'STR(["a": "b"])') == b"['a':'b']"
 
 
 def test_str_tuple_quotes_inner(h):
@@ -3907,7 +3905,7 @@ def test_tuple_assign_with_subscript_target(h):
 def test_tuple_assign_with_attr_target(h):
     """`a, obj.x = (1, 99)` — mixed name + attribute LHS."""
     src = (
-        'obj = <"x": 0>\n'
+        'obj = ["x": 0]\n'
         'a, obj.x = (1, 99)\n'
         'a + obj.x * 10'
     )
@@ -3917,7 +3915,7 @@ def test_tuple_assign_with_attr_target(h):
 def test_tuple_assign_chain_target(h):
     """`a, obj.inner.v = (1, 99)` — chain attribute LHS."""
     src = (
-        'obj = <"inner": <"v": 0>>\n'
+        'obj = ["inner": ["v": 0]]\n'
         'a, obj.inner.v = (1, 99)\n'
         'a + obj.inner.v * 10'
     )
@@ -4009,7 +4007,7 @@ def test_no_regression_subscript_assign(h):
 
 def test_no_regression_attr_assign(h):
     src = (
-        'o = <>\n'
+        'o = [:]\n'
         'o.x = 7\n'
         'o.x'
     )
@@ -4073,7 +4071,7 @@ def test_for_tuple_unpack_over_list_of_lists(h):
 def test_for_dict_iteration_uses_keys_for_lookup(h):
     """Common idiom: `for k, v in d` to iterate entries directly."""
     src = (
-        'd = <"a": 1, "b": 2, "c": 3>\n'
+        'd = ["a": 1, "b": 2, "c": 3]\n'
         'total = 0\n'
         'FOR k, v IN d:\n'
         '    total = total + v\n'
@@ -4085,7 +4083,7 @@ def test_for_dict_iteration_uses_keys_for_lookup(h):
 def test_for_single_name_over_dict_binds_entry(h):
     """`for entry in d` binds the whole (key, value) tuple."""
     src = (
-        'd = <10: 1, 20: 2>\n'
+        'd = [10: 1, 20: 2]\n'
         'k0 = 0\n'
         'v0 = 0\n'
         'FOR entry IN d:\n'
@@ -4688,7 +4686,7 @@ def test_parser_exec_persists_vars_across_calls(h):
     h.rs_push(src1)
     h.call("parser_exec", max_steps=2_000_000)
 
-    # Turn 2: `x` (bare-name expression). Should resolve via scope_get and
+    # Turn 2: `x` (bare-name expression). Should resolve via scope_find and
     # return 7. parser_exec leaves RV = last statement's value.
     src2 = place_str(h, h.scratch + 0x100, list(b"x"))
     h.rs_push(src2)
@@ -4784,15 +4782,15 @@ def test_none_local_shadows_global(h):
 
 
 def test_none_attribute_stops_prototype_walk(h):
-    src = 'P = <"A": 1>\nO = <"^": P, "A": NONE>\nO.A IS NONE'
+    src = 'P = ["A": 1]\nO = ["^": P, "A": NONE]\nO.A IS NONE'
     assert _eval_bool(h, src) is True
-    src = 'P = <"A": 1>\nO = <"^": P, "A": NONE>\nO["A"] IS NONE'
+    src = 'P = ["A": 1]\nO = ["^": P, "A": NONE]\nO["A"] IS NONE'
     assert _eval_bool(h, src) is True
 
 
 def test_absent_key_still_reads_as_none(h):
-    assert _eval_bool(h, 'D = <>\nD["B"] IS NONE') is True
-    assert _eval_bool(h, 'D = <>\nD.B IS NONE') is True
+    assert _eval_bool(h, 'D = [:]\nD["B"] IS NONE') is True
+    assert _eval_bool(h, 'D = [:]\nD.B IS NONE') is True
 
 
 def test_unbound_name_is_err_name(h):
@@ -4819,15 +4817,17 @@ def test_del_unbinds_a_none_valued_name(h):
     assert h.mpu.memory[0x27] == ERR_NAME
 
 
-def test_dict_get_none_maps_missing_for_the_plugin_abi(h):
-    # SYS_DICT_GET keeps its documented contract: NONE if absent.
+def test_missing_is_mapped_to_none_before_user_code(h):
+    # dict_get's MISSING never leaves the kernel: rv_missing_to_none turns it
+    # into NONE (D[K], O.A), and leaves every other value alone.
     d = h.alloc_dict()
     key = place_str(h, h.scratch + 0x200, list(b"K"))
     h.rs_push(d)
     h.rs_push(key)
-    h.call("dict_get_none")
-    assert h.read_word(RV) == h.sym["NONE"]
-    h.rs_push(d)
-    h.rs_push(key)
     h.call("dict_get")
     assert h.read_word(RV) == h.sym["MISSING"]
+    h.call("rv_missing_to_none")
+    assert h.read_word(RV) == h.sym["NONE"]
+    h.write_word(RV, h.sym["TRUE"])
+    h.call("rv_missing_to_none")
+    assert h.read_word(RV) == h.sym["TRUE"]

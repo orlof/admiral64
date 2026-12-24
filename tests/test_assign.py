@@ -5,7 +5,7 @@ Covers:
   - assign() dispatches on target H_TYPE:
       TYPE_STR    → scope_set
       TYPE_REF    → dict_set on receiver
-      TYPE_SUB    → list_set or dict_set based on container type
+      TYPE_SUB    → sub_write: a list slot or dict_set, by container type
       TYPE_TUPLE  → arity-check then recursively assign each pair
 """
 
@@ -166,7 +166,7 @@ def test_assign_ref_writes_to_receiver_dict(h):
     assert call_dict_get(h, receiver, name) == value
 
 
-# --- assign: TYPE_SUB target → list_set ------------------------------------
+# --- assign: TYPE_SUB target → a list slot ---------------------------------
 
 
 def test_assign_sub_list_writes_at_index(h):

@@ -251,9 +251,9 @@ print_value:
 // -----------------------------------------------------------------------------
 // render — the text of a value through out_char, as REPR writes it:
 //   INT 12  FLOAT 1.5 / 3.0 / 1E+10  BOOL TRUE  NONE  STR 'AB'  CODE <CODE>
-//   LIST [1,2]  TUPLE (1,2) / (1,)  DICT <'A':1>
+//   LIST [1,2]  TUPLE (1,2) / (1,)  DICT ['A':1] / [:]
 // A container met again inside itself, or nested deeper than the HW stack
-// has room for, is written as [...] / (...) / <...>.
+// has room for, is written as [...] / (...).
 //
 //   in:  W0 = the value. Allocates nothing.
 //   clobbers: A, X, Y, W0..W3, B0..B3. B4..B7 are kept (a container saves
@@ -441,16 +441,23 @@ _r_value:
 
 _r_close:
     // (x,): without the comma a tuple of one item would read back as x.
+    // [:]: without the colon an empty dict would read back as a list.
+    .errorif TYPE_TUPLE >= TYPE_LIST || TYPE_LIST >= TYPE_DICT, "render: tuple < list < dict"
+    lda B5
+    bne _r_closer                    // 256 items or more (or the "..." mark)
     ldy #H_TYPE
     lda (B6),y
-    cmp #TYPE_TUPLE
+    cmp #TYPE_LIST
+    beq _r_closer
+    ldx B4                           // C = 1: a dict, marked when it has no item
+    bcs !+
+    dex                              // C = 0: a tuple, marked when it has one
+!:
     bne _r_closer
-    lda B5
-    bne _r_closer
-    ldx B4
-    dex
-    bne _r_closer
+    lda #':'
+    bcs !+
     lda #','
+!:
     jsr out_char
 _r_closer:
     ldx #3
@@ -475,8 +482,8 @@ _r_bracket:
     lda _r_brackets - TYPE_TUPLE,x
     jmp out_char
 _r_brackets:
-    .byte $28, $5B, $3C              // ( [ <
-    .byte $29, $5D, $3E              // ) ] >
+    .byte $28, $5B, $5B              // ( [ [    tuple, list, dict
+    .byte $29, $5D, $5D              // ) ] ]
 
 // Toggle FLAG_RENDERING of the container; Z = 1 if that cleared it.
 _r_flag:

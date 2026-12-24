@@ -1,7 +1,7 @@
 // -----------------------------------------------------------------------------
 // list.asm — TYPE_LIST allocator. Everything else lives in array.asm via
-// co-located aliases (`list_get`, `list_set`, `list_append`, `list_insert`,
-// `list_del`, `list_len` all share bodies with their `array_*` originals).
+// co-located aliases (`list_append`, `list_insert`, `list_del` share bodies
+// with their `array_*` originals).
 // -----------------------------------------------------------------------------
 
 #importonce

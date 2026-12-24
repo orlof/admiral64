@@ -32,7 +32,8 @@ MC_PLOT:
         sta B6
         lda (W2),y              // y    (0..199)
         sta B4
-        lda (W3),y              // ink  (0..3)
+        lda (W3),y              // ink  (0..3: the low two bits)
+        and #$03
         sta B7
 
         // Y = y & 7 (within-cell row).

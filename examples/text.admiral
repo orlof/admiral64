@@ -7,7 +7,7 @@
 # runs it with the plugins/gfx records on the pack-time disk, so the LOAD below
 # resolves, and SAVEs the finished dict as the one TEXT file.
 
-T = <>
+T = [:]
 T["_SHOW"] = LOAD("TEXT_SHOW")
 T["SHOW"] = "ME._SHOW()\nRETURN NONE"
 RETURN T

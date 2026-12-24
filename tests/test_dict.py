@@ -8,7 +8,7 @@ Supported key types: int, bool, str, tuple — anything val_cmp orders.
 
 from __future__ import annotations
 
-from conftest import RV, TYPE_DICT, TYPE_TUPLE, FSP_ZP
+from conftest import RV, TYPE_DICT, TYPE_TUPLE, FSP_ZP, W0
 from test_int_add import (
     H_FLAGS,
     H_PTR,
@@ -66,10 +66,10 @@ def call_dict_get(h, d: int, key: int) -> int:
 
 def call_dict_len(h, d: int) -> int:
     rsp_initial = h.rsp
-    h.rs_push(d)
-    h.call("dict_len")
+    h.write_word(W0, d)
+    h.call("deref_W0_to_W2")           # A:X = O_LEN, the entry count
     assert h.rsp == rsp_initial
-    return h.mpu.a
+    return h.mpu.a | (h.mpu.x << 8)
 
 
 # --- dict_alloc -------------------------------------------------------------

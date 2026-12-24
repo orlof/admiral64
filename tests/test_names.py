@@ -72,7 +72,7 @@ def test_str_cmp_random(h):
 # --- dict order and lookup --------------------------------------------------
 
 def test_string_keys_sort_by_bytes_then_length(h):
-    assert out(h, 'D=<>\nD["AB"]=1\nD["B"]=2\nD["A"]=3\nD["ABC"]=4\nD[""]=5\nD["AA"]=6\n'
+    assert out(h, 'D=[:]\nD["AB"]=1\nD["B"]=2\nD["A"]=3\nD["ABC"]=4\nD[""]=5\nD["AA"]=6\n'
                   'PRINT D.KEYS()\nPRINT D["A"],D["AB"],D["ABC"],D[""],D["AA"],D["B"],D["C"]\n') == \
         ["['','A','AA','AB','ABC','B']", "3 1 4 5 6 2 NONE"]
 
@@ -80,28 +80,28 @@ def test_string_keys_sort_by_bytes_then_length(h):
 def test_int_and_string_keys_in_one_dict(h):
     """Type tags order keys of different types (ints before strings); a string
     key is found among int keys and an int key among strings."""
-    assert out(h, 'D=<>\nD["B"]=1\nD[2]=2\nD["A"]=3\nD[1]=4\nD[30]=5\n'
+    assert out(h, 'D=[:]\nD["B"]=1\nD[2]=2\nD["A"]=3\nD[1]=4\nD[30]=5\n'
                   'PRINT D.KEYS()\nPRINT D[1],D[2],D[30],D["A"],D["B"],D[3],D["C"]\n') == \
         ["[1,2,30,'A','B']", "4 2 5 3 1 NONE NONE"]
 
 
 def test_string_keys_longer_than_a_page(h):
     k1, k2, k3 = "K" * 300, "K" * 299 + "L", "K" * 301
-    assert out(h, f'D=<>\nD["{k1}"]=1\nD["{k2}"]=2\nD["{k3}"]=3\nD["K"]=4\n'
+    assert out(h, f'D=[:]\nD["{k1}"]=1\nD["{k2}"]=2\nD["{k3}"]=3\nD["K"]=4\n'
                   f'PRINT D["{k1}"],D["{k2}"],D["{k3}"],D["K"],LEN(D)\n'
                   f'D["{k1}"]=9\nPRINT D["{k1}"],LEN(D)\n') == ["1 2 3 4 4", "9 4"]
 
 
 def test_many_keys_binary_search(h):
     """More than 255 entries: the 16-bit lo / hi / mid of dict_find."""
-    assert out(h, 'D=<>\nFOR I=0 TO 299:\n    D["K"+STR(I)]=I\n'
+    assert out(h, 'D=[:]\nFOR I=0 TO 299:\n    D["K"+STR(I)]=I\n'
                   'S=0\nFOR I=0 TO 299:\n    S=S+D["K"+STR(I)]\n'
                   'PRINT S,LEN(D),D["K299"],D["K0"],D["K300"]\n', max_steps=60_000_000) == \
         ["44850 300 299 0 NONE"]
 
 
 def test_update_keeps_one_entry(h):
-    assert out(h, 'D=<"A":1>\nD["A"]=2\nD["A"]=3\nD.A=4\nPRINT D,LEN(D)\n') == ["<'A':4> 1"]
+    assert out(h, 'D=["A":1]\nD["A"]=2\nD["A"]=3\nD.A=4\nPRINT D,LEN(D)\n') == ["['A':4] 1"]
 
 
 def test_name_and_string_keys_are_the_same_key(h):
@@ -114,28 +114,28 @@ def test_name_and_string_keys_are_the_same_key(h):
 def test_prototype_chain(h):
     """`O.A` reads along the `^` chain; `O["A"]` is the dict's own entry, as
     `IN`, KEYS and LEN see it."""
-    assert out(h, 'A=<"V":1,"W":2>\nB=<"^":A,"W":3>\nC=<"^":B>\n'
+    assert out(h, 'A=["V":1,"W":2]\nB=["^":A,"W":3]\nC=["^":B]\n'
                   'PRINT C.V,C.W,C.Z,C["V"],B.V,A.Z,B["W"],"V" IN C\n') == ["1 3 NONE NONE 1 NONE 3 FALSE"]
 
 
 def test_lazy_attribute_reads_the_prototype_chain(h):
     """A lazy `O.A` (a tuple item, the target of `op=`) is read like a plain
     one; a lazy `O["A"]` like a plain subscript."""
-    assert out(h, 'P=<"X":1>\nO=<"^":P>\nT=O.X,O["X"]\nO.X+=1\nPRINT T,O.X,P.X\n') == ["(1,NONE) 2 1"]
+    assert out(h, 'P=["X":1]\nO=["^":P]\nT=O.X,O["X"]\nO.X+=1\nPRINT T,O.X,P.X\n') == ["(1,NONE) 2 1"]
 
 
 @pytest.mark.parametrize("src, want", [
     # "_" is an ordinary key and an ordinary name: no link
-    ('P=<"X":1>\nO=<"_":P>\nPRINT O.X,O._.X\n', ["NONE 1"]),
+    ('P=["X":1]\nO=["_":P]\nPRINT O.X,O._.X\n', ["NONE 1"]),
     # ... so what the shell binds to `_` is not a prototype of the globals
-    ('D=<"S":42>\nG=GLOBALS()\nG["_"]=D\nPRINT G.S,G["S"],"S" IN G,_.S\n', ["NONE NONE FALSE 42"]),
+    ('D=["S":42]\nG=GLOBALS()\nG["_"]=D\nPRINT G.S,G["S"],"S" IN G,_.S\n', ["NONE NONE FALSE 42"]),
     # CREATE links with "^"; the link is an entry like any other
-    ('P=<"X":1>\nO=P.CREATE()\nPRINT O.X,O["^"] IS P,O.KEYS()==["^"],"_" IN O\n', ["1 TRUE TRUE FALSE"]),
+    ('P=["X":1]\nO=P.CREATE()\nPRINT O.X,O["^"] IS P,O.KEYS()==["^"],"_" IN O\n', ["1 TRUE TRUE FALSE"]),
     # a call's scope is linked to the globals the same way: its attributes
     # read like its names
     ('K=7\nF="X=1\\nL=LOCALS()\\nRETURN L.X+L.K"\nPRINT F()\n', ["8"]),
     # only a dict is a link
-    ('O=<"^":5,"A":1>\nPRINT O.A,O.B\n', ["1 NONE"]),
+    ('O=["^":5,"A":1]\nPRINT O.A,O.B\n', ["1 NONE"]),
 ])
 def test_the_link_key_is_the_caret(h, src, want):
     """An object's prototype and a scope's parent are the same link, "^" —
@@ -566,11 +566,11 @@ def test_every_method_in_its_own_table_only(h, table):
     ('_F="RETURN 1"\nZAP="RETURN 2"\nUPDATE="RETURN 3"\nF9="RETURN 4"\nPRINT _F(),ZAP(),UPDATE(),F9()\n', ["1 2 3 4"]),
     ('IFS=1\nINS=2\nORB=3\nNOTE=4\nELSEWHERE=5\nPRINTER=6\nI=7\nWHILES=8\nPRINT IFS,INS,ORB,NOTE,ELSEWHERE,PRINTER,I,WHILES\n',
      ["1 2 3 4 5 6 7 8"]),
-    ('L=[3]\nL.APPEND(4)\nL.INSERT(0,2)\nD=<"K":1>\nPRINT L.POP(),L,"AB".UPPER(),"A,B".SPLIT(","),D.KEYS()\n',
+    ('L=[3]\nL.APPEND(4)\nL.INSERT(0,2)\nD=["K":1]\nPRINT L.POP(),L,"AB".UPPER(),"A,B".SPLIT(","),D.KEYS()\n',
      ["4 [2,3] AB ['A','B'] ['K']"]),
     # a method of the type comes before the dict's own entry of that name,
     # as a builtin does before a variable; reading the entry is not a call
-    ('O=<"FIND":"R 5","KEYS":"R 6">\nPRINT O.KEYS(),O.KEYS,O.VALUES()\nO.FIND="RETURN 5"\nPRINT O.FIND()\n',
+    ('O=["FIND":"R 5","KEYS":"R 6"]\nPRINT O.KEYS(),O.KEYS,O.VALUES()\nO.FIND="RETURN 5"\nPRINT O.FIND()\n',
      ["['FIND','KEYS'] R 6 ['R 5','R 6']", "5"]),
 ])
 def test_names_next_to_table_entries(h, src, want):
@@ -581,7 +581,7 @@ def test_names_next_to_table_entries(h, src, want):
 
 @pytest.mark.parametrize("src", [
     'X="A".APPEND(1)\n', 'X="A".KEYS()\n', "X=[1].UPPER()\n", "X=[1].KEYS()\n", "X=[1].APPEN(1)\n",
-    "X=[1].APPENDS(1)\n", 'X=<"A":1>.POP()\n', 'X=<"A":1>.KEY()\n', "X=(1,2).POP()\n", "X=5 .POP()\n",
+    "X=[1].APPENDS(1)\n", 'X=["A":1].POP()\n', 'X=["A":1].KEY()\n', "X=(1,2).POP()\n", "X=5 .POP()\n",
     'X="A".' + "U" * 255 + "()\n", 'X="A".' + "U" * 300 + "()\n",
 ])
 def test_a_method_the_type_does_not_have_is_err_type(h, src):

@@ -87,10 +87,9 @@ scope_push_child:
     jmp dict_set                     // consumes 3 → RS: [..., old, new]
 
 // -----------------------------------------------------------------------------
-// scope_get / scope_find — the value bound to a name.
-//   scope_get:  in: RS top = the name (TYPE_STR / TYPE_NAME), consumed.
-//   scope_find: in: W2 = the name's bytes, B0:B1 = their length — the name
-//               need not be an object: nud_name passes the source text.
+// scope_find — the value bound to a name.
+//   in:  W2 = the name's bytes, B0:B1 = their length — the name need not be
+//        an object: nud_name passes the source text.
 //   out: RV = value handle. ERR_NAME if the name is bound nowhere.
 //   clobbers: A, X, Y, W0..W3, B0..B6, RV2. B7 is not touched.
 //
@@ -101,15 +100,12 @@ scope_push_child:
 //      parents, once.
 // A name bound to NONE is a hit like any other.
 //
-// No frame: both run in the register file of the calling V4' body — or of
+// No frame: it runs in the register file of the calling V4' body — or of
 // expr_a, for nud_name — through dict_chain / dict_find, which compare
 // the name's bytes with the stored keys. Nothing allocates. A read of a root-scope
-// variable is about 1 000-1 500 cycles; with the frames of scope_get,
+// variable is about 1 000-1 500 cycles; with the frames of the old scope_get,
 // dict_get, the search and one val_cmp per probe it was 5 000-10 000.
 // -----------------------------------------------------------------------------
-scope_get:
-    rs_pop(W0)
-    jsr deref_W0_len_b0              // W2 = the name's bytes, B0:B1 = length
 scope_find:
     lda #0
     sta B6                           // dict_find: a string key, by its bytes

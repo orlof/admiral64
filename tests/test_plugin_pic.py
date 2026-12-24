@@ -282,3 +282,23 @@ table: .byte 1, 2, 3
 """)
     assert r.returncode == 0, r.stdout + r.stderr
     assert "PIC verified" in r.stdout
+
+
+# --- retired slots ------------------------------------------------------------
+
+RETIRED = {4: "SYS_POSTAMBLE_ARG0_RV", 37: "SYS_DICT_GET",
+           42: "SYS_LIST_GET", 44: "SYS_LIST_LEN"}
+
+
+def test_retired_slots_keep_their_place_and_panic(h):
+    """The routines behind these slots had no caller and are gone. The table is
+    ABI, so the slot stays where it was — as a jump to panic_name — and
+    sys.inc no longer names it: a plugin that asks for one fails to assemble."""
+    text = (ROOT / "src" / "sys.inc").read_text()
+    panic = h.sym["panic_name"]
+    for slot, name in RETIRED.items():
+        addr = 0x0820 + 3 * slot
+        assert list(h.mpu.memory[addr:addr + 3]) == [0x4C, *_word(panic)], name
+        assert not re.search(rf"\.const {name}\b", text), name
+        assert not re.search(rf"SYS_TAB \+ 3\*{slot}\b", text), name
+    assert _sys("SYS_CONSOLE") == 0x0820 + 3 * 50      # nothing has moved

@@ -44,7 +44,7 @@ def read_tuple_slot(h, tuple_handle: int, index: int) -> int:
     return h.read_word(obj + O_HEADER + 2 * index)
 
 
-# --- tuple_alloc -------------------------------------------------------------
+# --- the allocator (_array_alloc_init, TYPE_TUPLE) ---------------------------
 
 
 def test_alloc_tuple_sets_type_tag(h):
@@ -82,21 +82,18 @@ def test_alloc_tuple_payload_is_zeroed(h):
         assert h.read_word(obj + O_HEADER + 2 * i) == 0, f"slot {i}"
 
 
-# --- tuple_get ---------------------------------------------------------------
+# --- element read (array_at_w) -----------------------------------------------
 
 
 def _call_tuple_get(h, tuple_handle: int, index: int) -> int:
-    """V4' tuple_get: tuple on RS, index on FS. Returns RV (child handle)."""
+    """array_at_w: W0 = the tuple, A:X = the index → A:X = the child handle."""
     rsp_initial = h.rsp
     fsp_initial = h.read_word(0x02)
-    h.rs_push(tuple_handle)
-    # Push index as a word onto FS.
-    h.write_word(0x02, fsp_initial - 2)  # decrement FSP by 2
-    h.write_word(fsp_initial - 2, index & 0xFFFF)
-    h.call("tuple_get")
-    assert h.rsp == rsp_initial, "tuple_get violated RS discipline"
-    assert h.read_word(0x02) == fsp_initial, "tuple_get violated FS discipline"
-    return h.read_word(RV)
+    h.write_word(W0, tuple_handle)
+    h.call("array_at_w", a=index & 0xFF, x=(index >> 8) & 0xFF)
+    assert h.rsp == rsp_initial, "array_at_w touched RS"
+    assert h.read_word(0x02) == fsp_initial, "array_at_w touched FS"
+    return h.mpu.a | (h.mpu.x << 8)
 
 
 def test_tuple_get_reads_slot(h):
@@ -113,15 +110,15 @@ def test_tuple_get_returns_zero_for_unset_slot(h):
     assert _call_tuple_get(h, handle, 2) == 0
 
 
-# --- tuple_len ---------------------------------------------------------------
+# --- length (deref_W0_to_W2) -------------------------------------------------
 
 
 def _call_tuple_len(h, tuple_handle: int) -> int:
     rsp_initial = h.rsp
-    h.rs_push(tuple_handle)
-    h.call("tuple_len")
+    h.write_word(W0, tuple_handle)
+    h.call("deref_W0_to_W2")
     assert h.rsp == rsp_initial
-    return h.mpu.a
+    return h.mpu.a | (h.mpu.x << 8)
 
 
 def test_tuple_len_basic(h):

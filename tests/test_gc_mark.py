@@ -372,10 +372,10 @@ def test_marking_costs_the_live_graph_not_its_depth(h):
     ("L=[]\nFOR I=0 TO 119:\n L=[I,L]\nX=MEM()\nX=MEM()\nN=0\nWHILE LEN(L)>0:\n N+=L[0]\n L=L[1]\nPRINT N\n",
      "7140"),
     # dicts in a list, lists in the dicts
-    ("L=[]\nFOR I=0 TO 39:\n L.APPEND(<\"A\":I,\"B\":[I,I]>)\nX=MEM()\nN=0\nFOR E IN L:\n N+=E.A+E.B[1]\nPRINT N,LEN(L)\n",
+    ("L=[]\nFOR I=0 TO 39:\n L.APPEND([\"A\":I,\"B\":[I,I]])\nX=MEM()\nN=0\nFOR E IN L:\n N+=E.A+E.B[1]\nPRINT N,LEN(L)\n",
      "1560 40"),
     # cycles through a list, a dict and an attribute
-    ("A=[1,2]\nB=<\"A\":A,\"N\":3>\nA.APPEND(B)\nA.APPEND(A)\nB.S=B\nX=MEM()\nX=MEM()\nPRINT LEN(A),A[2].N,A[3][0],B.S.S.N,A[2].A[1]\n",
+    ("A=[1,2]\nB=[\"A\":A,\"N\":3]\nA.APPEND(B)\nA.APPEND(A)\nB.S=B\nX=MEM()\nX=MEM()\nPRINT LEN(A),A[2].N,A[3][0],B.S.S.N,A[2].A[1]\n",
      "4 3 1 3 2"),
     # appending after a collection: the slack slot the length waited in is free again
     ("L=[[1]]\nL.APPEND([2])\nX=MEM()\nFOR I=0 TO 5:\n L.APPEND([I])\n X=MEM()\nPRINT LEN(L),L[1][0],L[7][0],L\n",

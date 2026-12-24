@@ -113,7 +113,7 @@ def test_hires_clear_clears_bitmap(h):
 
 
 def test_hires_plot_sets_pixel_bits(h):
-    _run(h, HIRES + "\nH.SHOW()\nH.CLEAR()\nH.PLOT(X=0, Y=0)\nH.PLOT(X=8, Y=0)\nH.PLOT(X=7, Y=0)\n0")
+    _run(h, HIRES + "\nH.SHOW()\nH.CLEAR()\nH.PLOT(X=0, Y=0, MODE=1)\nH.PLOT(X=8, Y=0, MODE=1)\nH.PLOT(X=7, Y=0, MODE=1)\n0")
     # (0,0): byte $E000, bit 7.  (8,0): next cell byte $E008, bit 7.
     # (7,0): same byte as (0,0), bit 0 -> $E000 becomes $80|$01 = $81.
     assert _byte(h, 0xE000) == 0x81
@@ -123,9 +123,102 @@ def test_hires_plot_sets_pixel_bits(h):
 def test_hires_plot_uses_row_table_for_y(h):
     # (0,8) is char row 1, in-cell row 0 -> byte = ytbl[1] = $E140.
     # (0,1) is char row 0, in-cell row 1 -> byte = $E000 + 1.
-    _run(h, HIRES + "\nH.SHOW()\nH.CLEAR()\nH.PLOT(X=0, Y=8)\nH.PLOT(X=0, Y=1)\n0")
+    _run(h, HIRES + "\nH.SHOW()\nH.CLEAR()\nH.PLOT(X=0, Y=8, MODE=1)\nH.PLOT(X=0, Y=1, MODE=1)\n0")
     assert _byte(h, 0xE140) == 0x80
     assert _byte(h, 0xE001) == 0x80
+
+
+# --- MODE: how PLOT and DRAW write (1 set, 0 clear, -1 flip) -----------------
+
+def _bitmap(h) -> bytes:
+    return bytes(h.mpu.memory[0xE000:0xFF40])
+
+
+def test_hires_plot_mode_clear(h):
+    # (0,0) and (7,0) set, then (0,0) cleared: only bit 0 is left. Clearing a
+    # dark pixel leaves it dark and its byte alone.
+    _run(h, HIRES + "\nH.CLEAR()\nH.PLOT(X=0, Y=0, MODE=1)\nH.PLOT(X=7, Y=0, MODE=1)\n"
+                    "H.PLOT(X=9, Y=0, MODE=1)\nH.PLOT(X=0, Y=0, MODE=0)\nH.PLOT(X=8, Y=0, MODE=0)\n0")
+    assert _byte(h, 0xE000) == 0x01
+    assert _byte(h, 0xE008) == 0x40
+
+
+def test_hires_plot_mode_flip(h):
+    # (3,0) dark -> lit; (0,0) lit -> dark; (5,1) flipped twice -> as it was.
+    _run(h, HIRES + "\nH.CLEAR()\nH.PLOT(X=0, Y=0, MODE=1)\nH.PLOT(X=7, Y=0, MODE=1)\n"
+                    "H.PLOT(X=3, Y=0, MODE=-1)\nH.PLOT(X=0, Y=0, MODE=-1)\n"
+                    "H.PLOT(X=5, Y=1, MODE=-1)\nH.PLOT(X=5, Y=1, MODE=-1)\n0")
+    assert _byte(h, 0xE000) == 0x11
+    assert _byte(h, 0xE001) == 0x00
+
+
+@pytest.mark.parametrize("call", [
+    "H.PLOT(X=0, Y=0)",
+    "H.DRAW(X0=0, Y0=0, X1=3, Y1=0)",
+    "H.TEXT(COL=0, ROW=0, S=\"0\")",
+    "H.TEXT(COL=0, ROW=0, S=\"0\", MODE=1)",
+])
+def test_hires_mode_is_not_optional(h, call):
+    # No default and no attribute behind it: a name that is not bound.
+    with pytest.raises(AssertionError, match=r"ERROR_CODE=\$0B"):
+        _run(h, HIRES + "\nH.CLEAR()\n" + call + "\n0")
+    assert not any(_bitmap(h))
+
+
+def test_hires_native_slots_take_the_mode_last(h):
+    _run(h, HIRES + "\nH.CLEAR()\nH._PLOT(0, 0, 1)\nH._PLOT(1, 0, 1)\nH._PLOT(1, 0, 0)\n"
+                    "H._PLOT(2, 0, -1)\nH._DRAW(0, 1, 7, 1, 1)\nH._DRAW(2, 1, 5, 1, 0)\n"
+                    "H._DRAW(0, 2, 0, 5, 1)\nH._DRAW(0, 3, 0, 4, -1)\n0")
+    assert _byte(h, 0xE000) == 0xA0
+    assert _byte(h, 0xE001) == 0xC3
+    assert [_byte(h, 0xE002 + i) for i in range(4)] == [0x80, 0x00, 0x00, 0x80]
+
+
+# A picture for the lines below to cross: a diagonal, a cross, a row near the
+# top. Every line takes the first point, the x-major loop or the y-major loop
+# (or two of them) through pixels that are lit and pixels that are dark.
+_GROUND = ("H.DRAW(X0=0, Y0=0, X1=319, Y1=199, MODE=1)\nH.DRAW(X0=160, Y0=0, X1=160, Y1=199, MODE=1)\n"
+           "H.DRAW(X0=0, Y0=100, X1=319, Y1=100, MODE=1)\nH.DRAW(X0=0, Y0=3, X1=319, Y1=3, MODE=1)\n")
+_LINES = [
+    (10, 3, 300, 3),          # along a lit row: all lit
+    (0, 90, 319, 110),        # x-major, right and down
+    (319, 5, 2, 150),         # x-major, left and down
+    (300, 180, 20, 60),       # x-major, left and up
+    (150, 0, 170, 199),       # y-major, down and right
+    (170, 199, 150, 0),       # y-major, up and left
+    (200, 190, 120, 2),       # y-major, up and left, steep
+    (160, 100, 160, 100),     # one point, lit
+    (17, 77, 17, 77),         # one point, dark
+    (0, 199, 319, 0),         # corner to corner, up
+]
+
+
+@pytest.mark.parametrize("line", _LINES)
+def test_hires_draw_modes_against_set(h, line):
+    """Mode 1 is the line itself; the other two are that line taken out of,
+    or flipped in, whatever was there — byte for byte over the bitmap."""
+    def draw(mode):
+        return "H.DRAW(X0=%d, Y0=%d, X1=%d, Y1=%d, MODE=%d)\n" % (line + (mode,))
+
+    def picture(body):
+        _run(h, HIRES + "\nH.CLEAR()\n" + body + "0", max_steps=60_000_000)
+        return _bitmap(h)
+
+    ground = picture(_GROUND)
+    alone = picture(draw(1))
+    assert any(alone)
+    assert picture(_GROUND + draw(1)) == bytes(g | a for g, a in zip(ground, alone))
+    assert picture(_GROUND + draw(0)) == bytes(g & ~a & 0xFF for g, a in zip(ground, alone))
+    assert picture(_GROUND + draw(-1)) == bytes(g ^ a for g, a in zip(ground, alone))
+    assert picture(_GROUND + draw(-1) + draw(-1)) == ground
+
+
+def test_hires_draw_flip_on_an_empty_bitmap_is_the_line(h):
+    _run(h, HIRES + "\nH.CLEAR()\nH.DRAW(X0=5, Y0=9, X1=77, Y1=140, MODE=1)\n0")
+    line = _bitmap(h)
+    _run(h, HIRES + "\nH.CLEAR()\nH.DRAW(X0=5, Y0=9, X1=77, Y1=140, MODE=-1)\n0")
+    assert _bitmap(h) == line
+    assert sum(bin(b).count("1") for b in line) == 132       # dy + 1 pixels
 
 
 TEXT = _body("text.admiral", "T")
@@ -174,19 +267,34 @@ def test_mc_color_fills_matrix_and_leaves_ink3_to_the_kernel(h):
     m = h.mpu.memory
     for a in (0xD800, 0xDA10):
         m[a] = 0xEE
-    _run(h, MC + "\nM.COLOR(C01=1, C10=2, C11=3)\n0")
+    _run(h, MC + "\nM.COLOR(C00=11, C01=1, C10=2, C11=3)\n0")
     assert _byte(h, 0xDC00) == 0x12          # (1<<4)|2
     assert _byte(h, 0xDFE7) == 0x12
     assert _cell(h, "GFX_INK3") == 0x03
+    assert _cell(h, "GFX_BG") == 0x0B        # ink 0: the background
     assert (m[0xD800], m[0xDA10]) == (0xEE, 0xEE)    # colour RAM is the text view's now
     assert _cell(h, "VIC_ON") == 0xFF
 
 
 def test_mc_color_reaches_colour_ram_when_the_bitmap_shows(h):
-    _run(h, MC + "\nM.SHOW()\nM.COLOR(C01=1, C10=2, C11=3)\n0")
+    _run(h, MC + "\nM.SHOW()\nM.COLOR(C00=11, C01=1, C10=2, C11=3)\n0")
     _serve(h)
     assert (_byte(h, 0xD800) & 0x0F) == 0x03  # color RAM low nibble
     assert (_byte(h, 0xDBE7) & 0x0F) == 0x03
+    assert _byte(h, 0xD021) == 0x0B           # and the background with it
+
+
+def test_mc_color_keeps_each_colour_to_four_bits(h):
+    _run(h, MC + "\nM.COLOR(C00=22, C01=1, C10=2, C11=19)\n0")
+    assert _cell(h, "GFX_BG") == 0x06
+    assert _cell(h, "GFX_INK3") == 0x03
+
+
+def test_mc_plot_keeps_the_ink_to_its_own_pixel(h):
+    # Ink 7 is ink 3: nothing spills into the pixel on the left.
+    _run(h, MC + "\nM.CLEAR()\nM.PLOT(X=1, Y=0, INK=7)\nM.PLOT(X=3, Y=1, INK=5)\n0")
+    assert _byte(h, 0xE000) == 0x30
+    assert _byte(h, 0xE001) == 0x01
 
 
 def test_mc_plot_sets_2bit_field(h):
@@ -218,13 +326,13 @@ def test_mc_plot_far_corner(h):
 
 def test_hires_draw_horizontal(h):
     # (0..3, 0) -> byte $E000, bits 7,6,5,4 -> $F0.
-    _run(h, HIRES + "\nH.SHOW()\nH.CLEAR()\nH.DRAW(X0=0, Y0=0, X1=3, Y1=0)\n0", max_steps=80_000_000)
+    _run(h, HIRES + "\nH.SHOW()\nH.CLEAR()\nH.DRAW(X0=0, Y0=0, X1=3, Y1=0, MODE=1)\n0", max_steps=80_000_000)
     assert _byte(h, 0xE000) == 0xF0
 
 
 def test_hires_draw_diagonal(h):
     # (0,0)(1,1)(2,2) -> $E000 bit7, $E001 bit6, $E002 bit5.
-    _run(h, HIRES + "\nH.SHOW()\nH.CLEAR()\nH.DRAW(X0=0, Y0=0, X1=2, Y1=2)\n0")
+    _run(h, HIRES + "\nH.SHOW()\nH.CLEAR()\nH.DRAW(X0=0, Y0=0, X1=2, Y1=2, MODE=1)\n0")
     assert _byte(h, 0xE000) == 0x80
     assert _byte(h, 0xE001) == 0x40
     assert _byte(h, 0xE002) == 0x20
@@ -232,20 +340,20 @@ def test_hires_draw_diagonal(h):
 
 def test_hires_draw_long_horizontal(h):
     # 16-pixel horizontal at y=4: spans cells 0 and 1 (bytes $E004 and $E00C).
-    _run(h, HIRES + "\nH.SHOW()\nH.CLEAR()\nH.DRAW(X0=0, Y0=4, X1=15, Y1=4)\n0")
+    _run(h, HIRES + "\nH.SHOW()\nH.CLEAR()\nH.DRAW(X0=0, Y0=4, X1=15, Y1=4, MODE=1)\n0")
     assert _byte(h, 0xE004) == 0xFF
     assert _byte(h, 0xE00C) == 0xFF
 
 
 def test_hires_draw_reversed(h):
     # Reverse direction (x1 < x0): (3,0)->(0,0) should plot the same 4 pixels.
-    _run(h, HIRES + "\nH.SHOW()\nH.CLEAR()\nH.DRAW(X0=3, Y0=0, X1=0, Y1=0)\n0")
+    _run(h, HIRES + "\nH.SHOW()\nH.CLEAR()\nH.DRAW(X0=3, Y0=0, X1=0, Y1=0, MODE=1)\n0")
     assert _byte(h, 0xE000) == 0xF0
 
 
 def test_hires_draw_vertical(h):
     # Vertical line at x=0, y=0..3: $E000..$E003 all bit7.
-    _run(h, HIRES + "\nH.SHOW()\nH.CLEAR()\nH.DRAW(X0=0, Y0=0, X1=0, Y1=3)\n0")
+    _run(h, HIRES + "\nH.SHOW()\nH.CLEAR()\nH.DRAW(X0=0, Y0=0, X1=0, Y1=3, MODE=1)\n0")
     for off in range(4):
         assert _byte(h, 0xE000 + off) == 0x80, f"byte $E00{off}"
 
@@ -253,7 +361,7 @@ def test_hires_draw_vertical(h):
 def test_hires_draw_crosses_charrow(h):
     # Diagonal (0,7)->(1,8): jumps from char row 0 (byte $E007) to char row 1
     # (byte $E140, since (y&7)=0 at y=8) — exercises the row-table lookup.
-    _run(h, HIRES + "\nH.SHOW()\nH.CLEAR()\nH.DRAW(X0=0, Y0=7, X1=1, Y1=8)\n0")
+    _run(h, HIRES + "\nH.SHOW()\nH.CLEAR()\nH.DRAW(X0=0, Y0=7, X1=1, Y1=8, MODE=1)\n0")
     assert _byte(h, 0xE007) == 0x80
     assert _byte(h, 0xE140) == 0x40
 
@@ -264,7 +372,7 @@ def test_hires_draw_fullscreen_diagonal(h):
     # and bit 7 wrongly read as the sign — DSY/DDY came out inverted, y
     # under-ran, charrow indexed past the row table into DLOOP, JMP (DLOOP)
     # jumped to a wild address.
-    _run(h, HIRES + "\nH.SHOW()\nH.CLEAR()\nH.DRAW(X0=0, Y0=0, X1=319, Y1=199)\n0", max_steps=30_000_000)
+    _run(h, HIRES + "\nH.SHOW()\nH.CLEAR()\nH.DRAW(X0=0, Y0=0, X1=319, Y1=199, MODE=1)\n0", max_steps=30_000_000)
     assert _byte(h, 0xE000) == 0x80                   # (0,0) plotted
     assert _byte(h, 0xFF3F) != 0                      # last bitmap byte touched (endpoint area)
 
@@ -356,7 +464,7 @@ _GLYPH_1 = [0xFE, 0xDC, 0xBA, 0x98, 0x76, 0x54, 0x32, 0x10]    # PETSCII '1' -> 
 def test_hires_text_one_char_at_origin(h):
     # PETSCII '0' = $30 -> screen code $30 -> font at $D000 + $30*8 = $D180.
     _stub_glyph(h, 0x30, _GLYPH_0)
-    _run(h, HIRES + "\nH.SHOW()\nH.CLEAR()\nH.TEXT(COL=0, ROW=0, S=\"0\")\n0")
+    _run(h, HIRES + "\nH.SHOW()\nH.CLEAR()\nH.TEXT(COL=0, ROW=0, S=\"0\", MODE=1, BGMODE=0)\n0")
     for i, b in enumerate(_GLYPH_0):
         assert _byte(h, 0xE000 + i) == b, f"byte $E00{i}"
 
@@ -365,7 +473,7 @@ def test_hires_text_advances_per_char(h):
     # "01" -> cells (0,0) and (1,0): bytes $E000-$E007 and $E008-$E00F.
     _stub_glyph(h, 0x30, _GLYPH_0)              # '0'
     _stub_glyph(h, 0x31, _GLYPH_1)              # '1'
-    _run(h, HIRES + "\nH.SHOW()\nH.CLEAR()\nH.TEXT(COL=0, ROW=0, S=\"01\")\n0")
+    _run(h, HIRES + "\nH.SHOW()\nH.CLEAR()\nH.TEXT(COL=0, ROW=0, S=\"01\", MODE=1, BGMODE=0)\n0")
     for i, b in enumerate(_GLYPH_0):
         assert _byte(h, 0xE000 + i) == b
     for i, b in enumerate(_GLYPH_1):
@@ -375,14 +483,64 @@ def test_hires_text_advances_per_char(h):
 def test_hires_text_at_nonzero_col_row(h):
     # '0' at (col=2, row=1): bitmap = ytbl[1] + 2*8 = $E140 + 16 = $E150.
     _stub_glyph(h, 0x30, _GLYPH_0)
-    _run(h, HIRES + "\nH.SHOW()\nH.CLEAR()\nH.TEXT(COL=2, ROW=1, S=\"0\")\n0")
+    _run(h, HIRES + "\nH.SHOW()\nH.CLEAR()\nH.TEXT(COL=2, ROW=1, S=\"0\", MODE=1, BGMODE=0)\n0")
     for i, b in enumerate(_GLYPH_0):
         assert _byte(h, 0xE150 + i) == b
 
 
+# --- MODE / BGMODE in TEXT: pen and paper, each set / clear / transparent -----
+
+_UNDER = [0xFF, 0x00, 0xA5, 0x5A, 0x0F, 0xF0, 0x3C, 0xC3]     # what the cell held
+_UNDER_SRC = "".join("POKE(%d, %d)\n" % (0xE000 + i, b) for i, b in enumerate(_UNDER))
+
+
+def _text_part(mode: int, bits: int, old: int) -> int:
+    """What a mode makes of the pixels `bits` selects, over the byte `old`."""
+    return {1: bits, 0: 0, -1: bits & old}[mode]
+
+
+@pytest.mark.parametrize("mode", [1, 0, -1])
+@pytest.mark.parametrize("bgmode", [1, 0, -1])
+def test_hires_text_pen_and_paper_modes(h, mode, bgmode):
+    _stub_glyph(h, 0x30, _GLYPH_0)
+    _run(h, HIRES + "\nH.CLEAR()\n" + _UNDER_SRC +
+         "H.TEXT(COL=0, ROW=0, S=\"0\", MODE=%d, BGMODE=%d)\n0" % (mode, bgmode))
+    want = [_text_part(mode, g, old) | _text_part(bgmode, g ^ 0xFF, old)
+            for g, old in zip(_GLYPH_0, _UNDER)]
+    assert [_byte(h, 0xE000 + i) for i in range(8)] == want
+    assert _byte(h, 0xE008) == 0                       # the next cell is not touched
+
+
+def test_hires_text_both_transparent_changes_nothing(h):
+    _stub_glyph(h, 0x30, _GLYPH_0)
+    _run(h, HIRES + "\nH.CLEAR()\n" + _UNDER_SRC +
+         "H.TEXT(COL=0, ROW=0, S=\"0\", MODE=-1, BGMODE=-1)\n0")
+    assert [_byte(h, 0xE000 + i) for i in range(8)] == _UNDER
+
+
+def test_hires_text_modes_hold_for_every_char_of_the_string(h):
+    # An overlay ("01", pen set, paper transparent) on two cells.
+    _stub_glyph(h, 0x30, _GLYPH_0)
+    _stub_glyph(h, 0x31, _GLYPH_1)
+    under = "".join("POKE(%d, 129)\n" % (0xE000 + i) for i in range(16))
+    _run(h, HIRES + "\nH.CLEAR()\n" + under + "H.TEXT(COL=0, ROW=0, S=\"01\", MODE=1, BGMODE=-1)\n0")
+    assert [_byte(h, 0xE000 + i) for i in range(8)] == [g | 0x81 for g in _GLYPH_0]
+    assert [_byte(h, 0xE008 + i) for i in range(8)] == [g | 0x81 for g in _GLYPH_1]
+
+
+def test_hires_native_text_takes_the_modes_last(h):
+    _stub_glyph(h, 0x30, _GLYPH_0)
+    under = "".join("POKE(%d, 60)\n" % (0xE000 + i) for i in range(24))
+    _run(h, HIRES + "\nH.CLEAR()\n" + under +
+         "H._TEXT(0, 0, \"0\", 1, 0)\nH._TEXT(1, 0, \"0\", 0, 0)\nH._TEXT(2, 0, \"0\", 1, -1)\n0")
+    assert [_byte(h, 0xE000 + i) for i in range(8)] == _GLYPH_0
+    assert [_byte(h, 0xE008 + i) for i in range(8)] == [0] * 8
+    assert [_byte(h, 0xE010 + i) for i in range(8)] == [g | (60 & ~g & 0xFF) for g in _GLYPH_0]
+
+
 def test_hires_text_empty_string_is_noop(h):
     _stub_glyph(h, 0x30, _GLYPH_0)
-    _run(h, HIRES + "\nH.SHOW()\nH.CLEAR()\nH.TEXT(COL=0, ROW=0, S=\"\")\n0")
+    _run(h, HIRES + "\nH.SHOW()\nH.CLEAR()\nH.TEXT(COL=0, ROW=0, S=\"\", MODE=1, BGMODE=0)\n0")
     # Bitmap should be all zeros — TEXT must not have written anything.
     for i in range(8):
         assert _byte(h, 0xE000 + i) == 0

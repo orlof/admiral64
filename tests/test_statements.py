@@ -93,7 +93,7 @@ def test_a_second_comparison_in_a_row_is_a_syntax_error(h, src):
 @pytest.mark.parametrize("src, want", [
     ("L=[1]\nPRINT (1<2)<3,1<2 AND 2<3,1<2 OR 3<1,NOT 1<2,1+1==2,1 IN L AND 2 NOT IN L\n",
      ["TRUE TRUE TRUE FALSE TRUE TRUE"]),
-    ('D=<"A":(1<2)>\nX=1<2\nPRINT D,X\n', ["<'A':TRUE> TRUE"]),
+    ('D=["A":(1<2)]\nX=1<2\nPRINT D,X\n', ["['A':TRUE] TRUE"]),
 ])
 def test_comparisons_combine_through_and_or_and_parentheses(h, src, want):
     assert out(h, src) == want
@@ -204,11 +204,11 @@ def test_return_allocates_nothing(h, built):
 
 @pytest.mark.parametrize("src, want", [
     ('FOR C IN "AB": PRINT C\n', ["A", "B"]),
-    ('D=<"A":1,"B":2>\nFOR K,V IN D: PRINT K,V\n', ["A 1", "B 2"]),
-    ('D=<"A":1>\nFOR E IN D: PRINT E\n', ["('A',1)"]),
+    ('D=["A":1,"B":2]\nFOR K,V IN D: PRINT K,V\n', ["A 1", "B 2"]),
+    ('D=["A":1]\nFOR E IN D: PRINT E\n', ["('A',1)"]),
     ("FOR A,B IN [(1,2),(3,4)]: PRINT A+B\n", ["3", "7"]),
     ("FOR (A,B) IN [(1,2)]: PRINT B,A\n", ["2 1"]),
-    ("O=<>\nFOR O.X IN [1,2]: PRINT O.X\n", ["1", "2"]),
+    ("O=[:]\nFOR O.X IN [1,2]: PRINT O.X\n", ["1", "2"]),
     ("L=[0]\nFOR L[0] IN (5,6): PRINT L\n", ["[5]", "[6]"]),
     ("L=[1,2,3]\nFOR X IN L:\n  IF X==1: L.APPEND(9)\n  PRINT X\n", ["1", "2", "3", "9"]),
     ("FOR I=0 TO 2:\n  FOR J=0 TO 1:\n    PRINT I,J\n",
@@ -226,14 +226,14 @@ def test_for_needs_a_sequence(h, src):
 # --- DEL ----------------------------------------------------------------------
 
 @pytest.mark.parametrize("src, want", [
-    ('O=<"A":1,"B":2>\nDEL O.A\nPRINT O\n', ["<'B':2>"]),
-    ('O=<"A":1,"B":2>\nDEL O["B"]\nPRINT O\n', ["<'A':1>"]),
+    ('O=["A":1,"B":2]\nDEL O.A\nPRINT O\n', ["['B':2]"]),
+    ('O=["A":1,"B":2]\nDEL O["B"]\nPRINT O\n', ["['A':1]"]),
     ("L=[[1,2],[3,4]]\nDEL L[0][1]\nPRINT L\n", ["[[1],[3,4]]"]),      # used to delete L[0]
-    ('O=<"L":[1,2,3]>\nDEL O.L[-1]\nPRINT O\n', ["<'L':[1,2]>"]),
-    ('O=<"P":<"Q":1,"R":2>>\nDEL O.P.Q\nPRINT O\n', ["<'P':<'R':2>>"]),
+    ('O=["L":[1,2,3]]\nDEL O.L[-1]\nPRINT O\n', ["['L':[1,2]]"]),
+    ('O=["P":["Q":1,"R":2]]\nDEL O.P.Q\nPRINT O\n', ["['P':['R':2]]"]),
     ("L=[1,2,3]\nDEL L[-1]\nDEL L[0]\nPRINT L\n", ["[2]"]),
     ("L=[1,2,3]\nI=1\nDEL L[I]\nPRINT L\n", ["[1,3]"]),
-    ("A=1\nB=2\nDEL A\nPRINT GLOBALS()\n", ["<'B':2>"]),
+    ("A=1\nB=2\nDEL A\nPRINT GLOBALS()\n", ["['B':2]"]),
     ('F="X=1\\nY=2\\nDEL X\\nRETURN LEN(LOCALS())"\nPRINT F()\n', ["2"]),     # Y and the `^` link
 ])
 def test_del(h, src, want):
@@ -243,8 +243,8 @@ def test_del(h, src, want):
 @pytest.mark.parametrize("src, code", [
     ("DEL QQ\n", ERR_NAME),
     ("A=1\nDEL A\nDEL A\n", ERR_NAME),
-    ("O=<>\nDEL O.A\n", ERR_INDEX),
-    ('O=<>\nDEL O["A"]\n', ERR_INDEX),
+    ("O=[:]\nDEL O.A\n", ERR_INDEX),
+    ('O=[:]\nDEL O["A"]\n', ERR_INDEX),
     ("L=[1]\nDEL L[5]\n", ERR_INDEX),
     ("L=[1]\nDEL L.A\n", ERR_TYPE),
     ("T=(1,2)\nDEL T[0]\n", ERR_TYPE),
@@ -266,7 +266,7 @@ def test_del_of_a_global_from_a_function_is_a_name_error(h):
 
 @pytest.mark.parametrize("src, want", [
     ("A=B=1\nPRINT A,B\n", ["1 1"]),
-    ("O=<>\nL=[0]\nO.X=L[0]=Y=5\nPRINT O.X,L,Y\n", ["5 [5] 5"]),
+    ("O=[:]\nL=[0]\nO.X=L[0]=Y=5\nPRINT O.X,L,Y\n", ["5 [5] 5"]),
     ("X=A,B=1,2\nPRINT X,A,B\n", ["(1,2) 1 2"]),
     ("B=1\nA=B+=2\nPRINT A,B\n", ["3 3"]),
     ("L=[0,0]\nL[0]=L[1]=5\nPRINT L\n", ["[5,5]"]),
@@ -287,17 +287,17 @@ def test_an_assignment_statement_has_no_value(h):
 
 
 @pytest.mark.parametrize("src, want", [
-    ('O=<>\nO.A=1\nO.A=2\nO.B=O.A+1\nPRINT O,O.A,O.B\n', ["<'A':2,'B':3> 2 3"]),
-    ('O=<"P":<>>\nO.P.Q=5\nO.P.Q=O.P.Q+1\nPRINT O\n', ["<'P':<'Q':6>>"]),
-    ('O=<"N":1>\nO.N+=2\nO.N*=3\nPRINT O.N\n', ["9"]),
-    ("O=<>\nO.A,O.B=1,2\nPRINT O\n", ["<'A':1,'B':2>"]),
-    ('P=<"X":1>\nO=<"^":P>\nO.X=2\nPRINT O.X,P.X\n', ["2 1"]),       # a store never climbs the prototype chain
+    ('O=[:]\nO.A=1\nO.A=2\nO.B=O.A+1\nPRINT O,O.A,O.B\n', ["['A':2,'B':3] 2 3"]),
+    ('O=["P":[:]]\nO.P.Q=5\nO.P.Q=O.P.Q+1\nPRINT O\n', ["['P':['Q':6]]"]),
+    ('O=["N":1]\nO.N+=2\nO.N*=3\nPRINT O.N\n', ["9"]),
+    ("O=[:]\nO.A,O.B=1,2\nPRINT O\n", ["['A':1,'B':2]"]),
+    ('P=["X":1]\nO=["^":P]\nO.X=2\nPRINT O.X,P.X\n', ["2 1"]),       # a store never climbs the prototype chain
     ("L=[1,2,3]\nL[0]=9\nL[-1]=7\nL[1]=L[0]+1\nPRINT L\n", ["[9,10,7]"]),
-    ('D=<>\nD[1]="A"\nD["K"]=2\nD[1]="B"\nPRINT D\n', ["<1:'B','K':2>"]),
+    ('D=[:]\nD[1]="A"\nD["K"]=2\nD[1]="B"\nPRINT D\n', ["[1:'B','K':2]"]),
     ("L=[1]\nL[0]+=4\nPRINT L\n", ["[5]"]),
-    ('L=[[1,2],<>]\nL[0][1]=5\nL[1]["A"]=L[0]\nPRINT L\n', ["[[1,5],<'A':[1,5]>]"]),
-    ('F="RETURN X*2"\nO=<>\nO.V=F(X=4)\nL=[0]\nL[0]=F(X=5)\nPRINT O,L\n', ["<'V':8> [10]"]),
-    ('O=<>\nN="%s"\nO.%s=1\nPRINT O[N]\n' % ("V" * 40, "V" * 40), ["1"]),
+    ('L=[[1,2],[:]]\nL[0][1]=5\nL[1]["A"]=L[0]\nPRINT L\n', ["[[1,5],['A':[1,5]]]"]),
+    ('F="RETURN X*2"\nO=[:]\nO.V=F(X=4)\nL=[0]\nL[0]=F(X=5)\nPRINT O,L\n', ["['V':8] [10]"]),
+    ('O=[:]\nN="%s"\nO.%s=1\nPRINT O[N]\n' % ("V" * 40, "V" * 40), ["1"]),
 ])
 def test_attribute_and_subscript_stores(h, src, want):
     assert out(h, src) == want
@@ -310,7 +310,7 @@ def test_attribute_and_subscript_stores(h, src, want):
     ('L=[1]\nL["A"]=0\n', ERR_TYPE),
     ("T=(1,2)\nT[0]=5\n", ERR_TYPE),
     ('S="AB"\nS[0]="X"\n', ERR_TYPE),
-    ("O=<>\n1+O.A=2\n", ERR_TYPE),
+    ("O=[:]\n1+O.A=2\n", ERR_TYPE),
     ("L=[1]\n1+L[0]=2\n", ERR_TYPE),
 ])
 def test_store_errors(h, src, code):
@@ -320,7 +320,7 @@ def test_store_errors(h, src, code):
 def test_storing_to_an_attribute_that_exists_allocates_nothing(h, built):
     """`o.a = expr` writes into the entry's pair, like `NAME = expr`: no name
     string, no TYPE_REF, no frame of dict_set or assign."""
-    base = 'O=<"A":0>\nV=5\n'
+    base = 'O=["A":0]\nV=5\n'
     n1 = _count(_fresh(built), base + "O.A=V\n", ["alloc", "dict_set", "alloc_ref", "preamble"])
     n4 = _count(_fresh(built), base + "O.A=V\nO.A=V\nO.A=V\nO.A=V\n",
                 ["alloc", "dict_set", "alloc_ref", "preamble"])
@@ -363,7 +363,7 @@ def test_tuples(h, src, want):
 @pytest.mark.parametrize("src, want", [
     ("L=[1,2]\nPRINT 3 NOT IN L,1 NOT IN L,NOT 3 IN L\n", ["TRUE FALSE TRUE"]),
     ('PRINT "X" NOT IN "ABC","B" NOT IN "ABC"\n', ["TRUE FALSE"]),
-    ('D=<"A":1>\nPRINT "A" NOT IN D,"B" NOT IN D\n', ["FALSE TRUE"]),
+    ('D=["A":1]\nPRINT "A" NOT IN D,"B" NOT IN D\n', ["FALSE TRUE"]),
     ("L=[1,2]\nIF 3 NOT IN L AND 1 IN L: PRINT \"OK\"\n", ["OK"]),
     ("L=[1]\nPRINT 0 OR 2 NOT IN L,1 AND 1 NOT IN L\n", ["TRUE FALSE"]),
     ("L=[1]\nX=1 OR QQ NOT IN L\nPRINT X\n", ["1"]),      # skipped, not evaluated
@@ -378,10 +378,10 @@ def test_not_in(h, src, want):
      ["TRUE TRUE FALSE TRUE TRUE TRUE TRUE"]),
     ("PRINT TRUE IN [1],0 IN [FALSE],[1]==[TRUE]\n", ["TRUE TRUE TRUE"]),
     ('PRINT 1=="1","A"==1,NONE==0,NONE==NONE,[]==()\n', ["FALSE FALSE FALSE TRUE FALSE"]),
-    ('D=<1:"A">\nPRINT D[TRUE]\n', ["A"]),
+    ('D=[1:"A"]\nPRINT D[TRUE]\n', ["A"]),
     # equal keys are one entry, and an update keeps the key it found
-    ('D=<1:"A">\nD[TRUE]="B"\nPRINT D,LEN(D)\n', ["<1:'B'> 1"]),
-    ('D=<TRUE:1,1:2>\nPRINT D\n', ["<TRUE:2>"]),
+    ('D=[1:"A"]\nD[TRUE]="B"\nPRINT D,LEN(D)\n', ["[1:'B'] 1"]),
+    ('D=[TRUE:1,1:2]\nPRINT D\n', ["[TRUE:2]"]),
 ])
 def test_numbers_compare_by_value(h, src, want):
     assert out(h, src) == want
@@ -390,7 +390,7 @@ def test_numbers_compare_by_value(h, src, want):
 @pytest.mark.parametrize("src, want", [
     ("PRINT 1==1.0,1.0==1,1!=1.0,2<2.5,2.5<2,3>=3.0,-1<-0.5\n", ["TRUE TRUE FALSE TRUE FALSE TRUE TRUE"]),
     ("PRINT 1.0 IN [1],1 IN [1.0],[1]==[1.0],(1,2)==(1.0,2),[1,2.5]<[1,3]\n", ["TRUE TRUE TRUE TRUE TRUE"]),
-    ('D=<1:"A",2.5:"B">\nPRINT D[1.0],D[2.5],1.0 IN D,3.0 IN D\n', ["A B TRUE FALSE"]),
+    ('D=[1:"A",2.5:"B"]\nPRINT D[1.0],D[2.5],1.0 IN D,3.0 IN D\n', ["A B TRUE FALSE"]),
     ("PRINT 16777217==16777217.0,2147483647<2147483648.0,1000000>999999.5\n", ["TRUE TRUE TRUE"]),
     ("PRINT TRUE==1.0,FALSE<0.5\n", ["TRUE TRUE"]),
 ])
@@ -424,10 +424,10 @@ def _fresh_fp(built):
 # --- calls --------------------------------------------------------------------
 
 @pytest.mark.parametrize("src, want", [
-    ('O=<"F":"RETURN 7">\nPRINT (O.F)()\n', ["7"]),          # used to be ERR_TYPE
+    ('O=["F":"RETURN 7"]\nPRINT (O.F)()\n', ["7"]),          # used to be ERR_TYPE
     ('L=["RETURN X+1"]\nPRINT (L[0])(X=1)\n', ["2"]),
     ('F="RETURN 7"\nPRINT (F)()\n', ["7"]),
-    ('O=<"F":"RETURN ME.V","V":3>\nPRINT O.F()\n', ["3"]),   # only `o.f()` binds ME
+    ('O=["F":"RETURN ME.V","V":3]\nPRINT O.F()\n', ["3"]),   # only `o.f()` binds ME
 ])
 def test_a_parenthesised_callee_is_read_like_any_operand(h, src, want):
     assert out(h, src) == want
@@ -436,7 +436,7 @@ def test_a_parenthesised_callee_is_read_like_any_operand(h, src, want):
 @pytest.mark.parametrize("src, code", [
     ("X=5\nX()\n", ERR_TYPE),
     ("(5)()\n", ERR_TYPE),
-    ('O=<"F":"RETURN ME">\n(O.F)()\n', ERR_NAME),            # no receiver: ME is not bound
+    ('O=["F":"RETURN ME"]\n(O.F)()\n', ERR_NAME),            # no receiver: ME is not bound
     ('F="RETURN 1"\nF(1)\n', ERR_SYNTAX),                    # keyword arguments only
 ])
 def test_call_errors(h, src, code):
@@ -448,7 +448,7 @@ def test_call_errors(h, src, code):
     ('S="A,B,C"\nPRINT S.SPLIT(","),S.FIND("B"),S.FIND("B",3),S.REPLACE(",","-")\n',
      ["['A','B','C'] 2 -1 A-B-C"]),
     ("L=[3,1]\nL.APPEND(2)\nL.INSERT(0,9)\nPRINT L,L.POP(),L\n", ["[9,3,1,2] 2 [9,3,1]"]),
-    ('D=<"A":1,"B":2>\nPRINT D.KEYS(),D.VALUES()\n', ["['A','B'] [1,2]"]),
+    ('D=["A":1,"B":2]\nPRINT D.KEYS(),D.VALUES()\n', ["['A','B'] [1,2]"]),
     ("PRINT LEN(STR(LEN([1,2,3])))\n", ["1"]),               # a call in an argument
     ('PRINT REPR("A"),REPR(1),STR([1,"A"])\n', ["'A' 1 [1,'A']"]),
     ("PRINT CMP(1,2),CMP(2,1),CMP(1,1)\n", ["-1 1 0"]),
@@ -466,9 +466,9 @@ def test_builtin_arity(h, src):
 def test_a_builtin_call_builds_no_argument_tuple(h, built):
     """The arguments stay on RS: the call allocates nothing of its own."""
     base = 'S="ABC"\nN=0\n'
-    n1 = _count(_fresh(built), base + "LEN(S)\n", ["alloc", "tuple_alloc"])
-    n4 = _count(_fresh(built), base + "LEN(S)\nLEN(S)\nLEN(S)\nLEN(S)\n", ["alloc", "tuple_alloc"])
-    assert n1["tuple_alloc"] == n4["tuple_alloc"] == 0
+    n1 = _count(_fresh(built), base + "LEN(S)\n", ["alloc", "tuple_from_rs"])
+    n4 = _count(_fresh(built), base + "LEN(S)\nLEN(S)\nLEN(S)\nLEN(S)\n", ["alloc", "tuple_from_rs"])
+    assert n1["tuple_from_rs"] == n4["tuple_from_rs"] == 0
     # (LEN's result is an inline INT: a handle, no heap block)
     assert n4["alloc"] == n1["alloc"]
 
@@ -484,14 +484,14 @@ def test_rs_is_balanced_after_calls(h):
 # --- attribute names ----------------------------------------------------------
 
 @pytest.mark.parametrize("src, want", [
-    ('O=<>\nO.IN=1\nO.PRINT=2\nO.IF=3\nO.IF+=1\nPRINT O.IN,O.PRINT,O.IF,O["IN"]\n', ["1 2 4 1"]),
-    ('O=<"NOT":"RETURN 5">\nPRINT O.NOT()\n', ["5"]),
+    ('O=[:]\nO.IN=1\nO.PRINT=2\nO.IF=3\nO.IF+=1\nPRINT O.IN,O.PRINT,O.IF,O["IN"]\n', ["1 2 4 1"]),
+    ('O=["NOT":"RETURN 5"]\nPRINT O.NOT()\n', ["5"]),
 ])
 def test_a_keyword_is_an_attribute_name_after_a_dot(h, src, want):
     assert out(h, src) == want
 
 
-@pytest.mark.parametrize("src", ["O=<>\nX=O.1\n", "O=<>\nX=O.\n", "O=<>\nX=O.+1\n"])
+@pytest.mark.parametrize("src", ["O=[:]\nX=O.1\n", "O=[:]\nX=O.\n", "O=[:]\nX=O.+1\n"])
 def test_an_attribute_needs_a_name(h, src):
     assert err(h, src) == ERR_SYNTAX
 

@@ -268,7 +268,7 @@
                               // container — set by builtin_str on entry to
                               // _bstr_list / _bstr_tuple / _bstr_dict, cleared
                               // on exit. If set on entry the renderer emits
-                              // the matching ellipsis (`<...>` etc.) and
+                              // the matching ellipsis (`[...]` etc.) and
                               // returns instead of recursing.
                               // Bits $0F are unused and free for future
                               // flags.
@@ -458,9 +458,9 @@
 // the order of `_ts_ctx_tab` (task.asm); the offsets below are where each
 // segment lands and are checked against that table.
 .const IMG_ZPSAVE  = $100   // 53: ZP register file $02-$1F, $31-$47
-.const IMG_INDENT  = $135   // 19: lexer indent_stack, indent_depth, lex_pdepth, lex_dict_lvl
-.const IMG_LEDIT   = $148   // 71: repl_line_buf (64) + 7 editor scalars
-.const IMG_SIZE    = $18F   // 399
+.const IMG_INDENT  = $135   // 18: lexer indent_stack, indent_depth, lex_pdepth
+.const IMG_LEDIT   = $147   // 71: repl_line_buf (64) + 7 editor scalars
+.const IMG_SIZE    = $18E   // 398
 .const CON_BUF_SIZE = 1000  // the hidden console's cells (25*40)
 // Stack sizes, from measured use (2026-12-23, ADMIRAL_FS_PROFILE): the
 // in-language assembler (examples/asm.admiral) peaks at 740 B of FS and 96 B
@@ -476,7 +476,7 @@
 .const TA_CON      = TA_IMG + IMG_SIZE
 .const TA_BLK1     = TA_CON + CON_BUF_SIZE
 .const TA_BLK0     = TA_BLK1 + TASK_BLOCK_SIZE
-.const TASK_AREA_SIZE = TA_BLK0 + TASK_BLOCK_SIZE                   // $1977 = 6519
+.const TASK_AREA_SIZE = TA_BLK0 + TASK_BLOCK_SIZE                   // $1976 = 6518
 
 // --- Heap region layout (bump allocator) -------------------------------------
 // With MEM_NORMAL ($34) the entire upper RAM is ours: $A000-$BFFF (under

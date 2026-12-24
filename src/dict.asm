@@ -277,7 +277,7 @@ _df_w3_ind:
 // dict_get — look up `key`, return value handle or MISSING.
 //   in:  RS: dict (deeper), key (top).
 //   out: RV = value handle, or MISSING if key not present (a NONE value is a
-//        hit). Args consumed. Plugins get NONE for a miss (dict_get_none).
+//        hit). Args consumed.
 // -----------------------------------------------------------------------------
 dict_get:
     preamble_args(2, 0)
@@ -392,12 +392,9 @@ _dc_find:
     jmp dict_find
 
 // -----------------------------------------------------------------------------
-// dict_get_none — dict_get with NONE for a miss: the plugin ABI (SYS_DICT_GET)
-// and every path that hands a lookup result to user code (`D[K]`, `O.A`).
-// rv_missing_to_none — leaf: RV = NONE if RV is MISSING. Clobbers A.
+// rv_missing_to_none — leaf: RV = NONE if RV is MISSING. Clobbers A. Every
+// path that hands a lookup result to user code (`D[K]`, `O.A`) ends here.
 // -----------------------------------------------------------------------------
-dict_get_none:
-    jsr dict_get
 rv_missing_to_none:
     lda RV
     cmp #<MISSING

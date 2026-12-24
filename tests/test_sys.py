@@ -1,5 +1,5 @@
 """SYS + IMPORT: the system dict is the implicit last scope of every name
-lookup (scope_get), and `IMPORT "NAME"` loads a library into it once.
+lookup (scope_find), and `IMPORT "NAME"` loads a library into it once.
 
 Uses the `hde` disk (EDIT on the mock 1541): EDIT must come from SYS.
 """
@@ -74,7 +74,7 @@ def test_del_from_sys_unbinds(hde):
 def test_link_stored_in_sys_cannot_loop(hde):
     # SYS is searched once per lookup (a flag, not an address check), so a
     # "^" put into SYS extends the chain but cannot cycle back into it.
-    assert ev(hde, 'IMPORT "EDIT"\nSYS["^"] = <"Q": 7>\nQ') == 7
+    assert ev(hde, 'IMPORT "EDIT"\nSYS["^"] = ["Q": 7]\nQ') == 7
     assert panics(hde, 'NOPE') == ERR_NAME
 
 

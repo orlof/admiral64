@@ -56,18 +56,18 @@ The whole kernel is one `admiral.prg` assembled from `src/admiral.asm`, which `#
 | `$0801-$080C` | BASIC stub: `10 SYS2233` |
 | `$0810-$081F` | Plugin ABI **data directory**: addresses of `NONE`, `TRUE`, `FALSE`, `INT_0`, `INT_1` |
 | `$0820-$08B8` | Plugin ABI **jump table**: 51 three-byte `jmp` slots (`sys.inc`, `systab.asm`). Append-only |
-| `$08B9 … kernel_end` | Kernel code and its variables. Currently ends at `$5FEC` (22 509 bytes) |
+| `$08B9 … kernel_end` | Kernel code and its variables. Currently ends at `$5FFA` (22 523 bytes) |
 | `HEAP_BASE … NEXT_DATA` | Heap **data**, growing up. `HEAP_BASE` = `kernel_end` rounded up to a page (currently `$6000`) |
-| `NEXT_HANDLE … ceiling − $1977` | **Handle table**, growing down |
-| `ceiling − $1977 … ceiling` | The **task area** (6 519 bytes): the stacks of the two tasks, the rest image, the hidden console's cells |
+| `NEXT_HANDLE … ceiling − $1976` | **Handle table**, growing down |
+| `ceiling − $1976 … ceiling` | The **task area** (6 518 bytes): the stacks of the two tasks, the rest image, the hidden console's cells |
 | `$FFF8` | Handle ceiling in the text configuration |
 | `$FFFA-$FFFF` | NMI / RESET / IRQ vectors, in RAM (the ROM's copies are used when KERNAL is banked in) |
 
-The heap spans the RAM under BASIC ROM (`$A000`), the `$C000` gap, the RAM under I/O (`$D000`) and under KERNAL (`$E000`) — all plain RAM in the steady state. Handles and data share what is left between `HEAP_BASE` and the task area: 34 433 bytes now. **The rule: at least 32 KB in the text configuration** — an `.errorif` in `admiral.asm` fails the build when the kernel or the task area grows past it.
+The heap spans the RAM under BASIC ROM (`$A000`), the `$C000` gap, the RAM under I/O (`$D000`) and under KERNAL (`$E000`) — all plain RAM in the steady state. Handles and data share what is left between `HEAP_BASE` and the task area: 34 434 bytes now. **The rule: at least 32 KB in the text configuration** — an `.errorif` in `admiral.asm` fails the build when the kernel or the task area grows past it.
 
 `BITMAP(TRUE)` restarts the system with the ceiling at `$DC00` (`HEAP_HANDLE_START_GFX`), leaving `$DC00-$FFFF` to a colour matrix, an 8000-byte bitmap and a row table for the graphics libraries (`plugins/gfx/`). `_heap_apply` moves the ceiling (`GFX_CONFIG`), builds the row table, fills the matrix and clears the bitmap. Drawing is user-space code; showing the bitmap is the kernel's (see *Consoles*: the view).
 
-### The datasette buffer (`$033C-$03DA`)
+### The datasette buffer (`$033C-$03D9`)
 
 Tape is never used, so its buffer holds state that must not depend on the PRG's zero fill:
 
@@ -78,9 +78,9 @@ Tape is never used, so its buffer holds state that must not depend on the PRG's 
 | `$0388-$0393` | Cleared by `task_init`: `t_shell_retry`, `t_wake`, `t_brk`, `t_kwait` (one entry per task), `ts_hwsp`, `ts_two` |
 | `$0394-$0399` | The view (`sys.inc`, an address the graphics plugins use): `GFX_VIS`, `VIC_ON` — cleared by `task_init` with the tables —, `GFX_CONFIG` (set by `cold` / `BITMAP`, survives the warm boot), `GFX_MODE`, `GFX_BG`, `GFX_INK3` (set by `_heap_apply` on a graphics boot) |
 | `$039A-$03C7` | Free |
-| `$03C8-$03DA` | The lexer's state outside zero page: `indent_stack` (16), `indent_depth`, `lex_pdepth`, `lex_dict_lvl` (per task: part of the context) |
+| `$03C8-$03D9` | The lexer's state outside zero page: `indent_stack` (16), `indent_depth`, `lex_pdepth` (per task: part of the context) |
 
-`task_init` clears its tables in one loop; `lexer_init` sets the lexer's bytes. `$03DB` is `FLOW`, the parser's control-flow byte (see the parser); `$03DC-$03FD` is free (the test harness puts its `parser_eval` stub there).
+`task_init` clears its tables in one loop; `lexer_init` sets the lexer's bytes. `$03DA` is free; `$03DB` is `FLOW`, the parser's control-flow byte (see the parser); `$03DC-$03FD` is free (the test harness puts its `parser_eval` stub there).
 
 ### `$01` banking
 
@@ -149,18 +149,18 @@ Both software stacks grow down; a push pre-decrements. There is no fixed stack r
 
 | Offset (`TA_*`) | Size | Content |
 |---|---|---|
-| `TA_IMG` `$000` | 399 | The **rest image**: the hardware stack (256, indexed by the stack address's low byte) and the context (143) of the task that is *not* running |
-| `TA_CON` `$18F` | 1000 | The cells of the hidden console |
-| `TA_BLK1` `$577` | `$A00` | Task 1: FS 2 KB, then RS 512 B (256 handles) |
-| `TA_BLK0` `$F77` | `$A00` | Task 0: the same |
+| `TA_IMG` `$000` | 398 | The **rest image**: the hardware stack (256, indexed by the stack address's low byte) and the context (142) of the task that is *not* running |
+| `TA_CON` `$18E` | 1000 | The cells of the hidden console |
+| `TA_BLK1` `$576` | `$A00` | Task 1: FS 2 KB, then RS 512 B (256 handles) |
+| `TA_BLK0` `$F76` | `$A00` | Task 0: the same |
 
 The context is one contiguous run inside the image, defined once by `_ts_ctx_tab` in `task.asm` (`.errorif`s tie the `IMG_*` offsets to it):
 
 | Offset | Size | Content |
 |---|---|---|
 | `IMG_ZPSAVE` `$100` | 53 | Zero page `$02-$1F`, `$31-$47` |
-| `IMG_INDENT` `$135` | 19 | Lexer state outside ZP: `indent_stack`, `indent_depth`, `lex_pdepth`, `lex_dict_lvl` |
-| `IMG_LEDIT` `$148` | 71 | Line editor: `repl_line_buf` and 7 scalars |
+| `IMG_INDENT` `$135` | 18 | Lexer state outside ZP: `indent_stack`, `indent_depth`, `lex_pdepth` |
+| `IMG_LEDIT` `$147` | 71 | Line editor: `repl_line_buf` and 7 scalars |
 
 There is one image, not one per task: of two tasks exactly one rests, so a switch *swaps* the live state with the image in place.
 
@@ -228,20 +228,20 @@ A ROM error — overflow, illegal quantity, division by zero — would normally 
 
 ### Containers share one substrate
 
-Tuple, list and dict have the same payload — N handle words — and the same code, in `array.asm`. `list.asm` and `tuple.asm` hold only an allocator each; the per-type names (`list_get`, `tuple_len`, …) are extra labels on the `array_*` bodies.
+Tuple, list and dict have the same payload — N handle words — and the same code, in `array.asm`. `list.asm` and `tuple.asm` hold only a constructor each (`list_alloc`, `tuple_from_rs`); the per-type names (`list_append`, `list_del`, `tuple_set_leaf`, …) are extra labels on the `array_*` bodies. There are no framed get / set / len routines: an element is read and written through the leaves below, behind `array_index`, and the length is `deref_W0_to_W2`'s A:X.
 
 | Operation | Notes |
 |---|---|
 | `_array_alloc_init` | Allocate, zero, set `O_LEN` |
 | `array_index` | The one checked subscript: an INT, negative counts from the end, `ERR_INDEX` outside the length. Read, write, `DEL` and string indexing all use it |
-| `array_get`, `array_set`, `array_at_w`, `array_slot_w`, `slot_w2` | Element access at a 16-bit index |
+| `array_at_w`, `array_set_leaf_w`, `array_slot_w`, `slot_w2` | Element access at a 16-bit index (leaves, unchecked) |
 | `array_insert` | Open a gap and store; clips an index past the end. `array_append` is `array_insert` at index `$FFFF` |
 | `array_del` | Close the gap |
 | `_array_grow` | Double the capacity through `heap_realloc` |
 | `array_slice` | 16-bit, Python clipping; also slices strings |
 | `array_merge`, `array_repeat`, `array_find` | `+`, `*`, `IN` for lists, tuples and strings |
 
-A **dict** is the same array with a binary search on top (`dict_find`, in `val_cmp`'s key order): O(log n) lookup, O(n) insert and delete. An update writes the new value into the entry's pair object and keeps the key that is there (`D[TRUE] = X` on a dict with the key `1` changes the value of `1`); only a new key allocates a pair. `dict_get` returns `MISSING` for an absent key, so `NONE` is an ordinary storable value; `dict_attr` / `dict_proto` follow the prototype link `"^"` for attribute lookup — the key and the walk (`dict_chain`) by which a call's scope reaches the root scope: an object's prototype and a scope's parent are one mechanism, and since `^` is no identifier no assignment to a name can make a link (it used to be `_`, the name the shell binds its last result to) — `O.A` only: a subscript `D[K]` (`sub_read`) reads the dict's own entries, like `IN`, `KEYS` and `LEN`; `dict_get_none` (the plugin ABI's `SYS_DICT_GET`) maps `MISSING` to `NONE`. A new dict has room for 4 entries (`DICT_CAP0` — what the first insert used to grow it to), a call's scope for 8 (`SCOPE_CAP0`), so binding the arguments and the first locals costs no `heap_realloc`; `dict_set` inserts a new pair in its own frame (`_ains_core`).
+A **dict** is the same array with a binary search on top (`dict_find`, in `val_cmp`'s key order): O(log n) lookup, O(n) insert and delete. An update writes the new value into the entry's pair object and keeps the key that is there (`D[TRUE] = X` on a dict with the key `1` changes the value of `1`); only a new key allocates a pair. `dict_get` returns `MISSING` for an absent key, so `NONE` is an ordinary storable value; `dict_attr` / `dict_proto` follow the prototype link `"^"` for attribute lookup — the key and the walk (`dict_chain`) by which a call's scope reaches the root scope: an object's prototype and a scope's parent are one mechanism, and since `^` is no identifier no assignment to a name can make a link (it used to be `_`, the name the shell binds its last result to) — `O.A` only: a subscript `D[K]` (`sub_read`) reads the dict's own entries, like `IN`, `KEYS` and `LEN`; `rv_missing_to_none` maps `MISSING` to `NONE` on every path that hands a lookup result to user code. A new dict has room for 4 entries (`DICT_CAP0` — what the first insert used to grow it to), a call's scope for 8 (`SCOPE_CAP0`), so binding the arguments and the first locals costs no `heap_realloc`; `dict_set` inserts a new pair in its own frame (`_ains_core`).
 
 **The search has no frame.** `dict_find` is a leaf that works in the register file of the V4' body calling it. A string key — nearly every key there is: names, attributes — is given as *bytes and a length*, not as an object, and compared with the stored keys by `str_cmp`; one probe is about 300 cycles. Any other key type goes through `val_cmp`, one frame per probe. `dict_search` takes a key handle and picks the mode (`dict_key`); `dict_pair_val` fetches the value of the entry found.
 
@@ -307,7 +307,7 @@ One routine writes the text of any value: `render` (W0 = the value) walks it and
 
 `out_begin` … `out_str` bracket a *producer*: a text of up to 32 bytes — a number, a small list — is copied out of `OUT_BUF` after one run; for a longer one `out_str` returns C = 1 and the producer runs once more, into the string. So a string is built with one allocation and no intermediate strings (it was one `array_merge` per piece: `STR` of a list of 250 numbers took 19 M cycles and 11 collections, now 0.65 M and one allocation). Nothing between `out_begin` and the end may allocate, yield or print: the vector is global and the second run writes through a raw pointer. `render` allocates nothing — an INT's digits wait on the HW stack (`div10_b0` divides a byte at a time and skips leading zero bytes), a FLOAT's text is FOUT's at `$0100`, with `.0` added when it has neither a `.` nor an exponent (`3.0`, never `3`) — and fetches every item through its container's handle, so the collection `out_str` may run between the two runs does not disturb it.
 
-A container saves the enclosing one's place (4 bytes + the return address) on the HW stack. One that is met again inside itself (`FLAG_RENDERING`), or nested deeper than the stack has room for (`HW_STACK_MIN + 16`: about 25 levels), is written `[...]` / `(...)` / `<...>` — never an error.
+A container saves the enclosing one's place (4 bytes + the return address) on the HW stack. One that is met again inside itself (`FLAG_RENDERING`), or nested deeper than the stack has room for (`HW_STACK_MIN + 16`: about 25 levels), is written `[...]` / `(...)` — never an error. A dict is written in square brackets like a list, `['A':1]`; what tells an empty one from an empty list is its colon, `[:]`, as the comma tells `(1,)` from `1` (`_r_close`).
 
 `val_str` / `val_repr` (the value on RS top, where it stays as the root) are `STR` and `REPR`; `+` with a string calls `val_str` directly. `str_build` (`str.asm`) packages the bracket for a builtin: the code after `jsr str_build`, up to its `rts`, is the producer, and the builtin leaves through `postamble` with the string — `UPPER`, `LOWER`, `REPLACE`, `JOIN`, `HEX`. A producer loads its pointers itself on every run, from the arguments on RS (`rs_peek_at`; `W3` is its own).
 
@@ -455,9 +455,9 @@ A pull tokenizer over a `TYPE_STR`. One current token lives in zero page as a ki
 - **Dispatch.** One 128-byte table, `lex_class`, holds per character two flag bits (identifier char, hex digit) and a 6-bit code. A code below `LEX_NH` indexes nine handlers (end, newline, comment, string, letter, digit, `.`, `!`, illegal). Any other code *is* a token kind: punctuation is emitted straight from the table, and one routine, `_lh_op`, derives every operator form from the kind of the bare operator — `op=` is the kind plus a constant, `<=` `>=` the kind plus one, and `**` `//` `<<` `>>` come from a four-entry table. `.errorif`s pin the token numbering this relies on.
 - **Escapes.** `\n` `\r` `\t` `\\` `\"` `\'` `\0` `\xNN`, the letter in either case (`_lex_esc_find` folds it): `\N` and `\X4A` are what an unshifted C64 keyboard types, and what the pack tools store on the disk.
 - **Keywords.** A generated table bucketed by first letter (`kw_idx` / `kw_tab`, see "Static name tables" below). A one-char name, and a name whose first letter starts no keyword, are settled by the index alone; any other identifier is compared against that letter's records — one to four, most of them rejected by their length byte — by `name_scan1`. The check costs about 150 cycles per identifier of two letters or more (it was about 360 when the table was grouped by length and a record was skipped char by char).
-- **Lines.** A line end (LF or CR) is `TK_NEWLINE`; `_lex_next_line` then runs on to the first line with content, blank and comment-only lines being transparent, and `_lex_set_indent_target` turns that line's column into a depth through `indent_stack`. `lexer_next` emits one `TK_INDENT` / `TK_DEDENT` per call until the current depth meets it. The end of the source counts as a line at column 0. **Inside brackets a line end is white space**: while `lex_pdepth` (open `(` / `[`) or `lex_dict_lvl` (a dict literal the parser is in) is non-zero, `_lh_newline` consumes the line end, the blank and comment lines after it and the next line's indentation, and goes on to the next token — no `TK_NEWLINE`, no change of depth. The parser therefore knows nothing about layout inside a literal or a call (it restores `lex_dict_lvl` before it consumes a literal's closing `>`, so the line end after it counts again).
-- **Skipping.** `lexer_skip_block` skips an indented block as text: a string cannot hold a line end, so a block is the lines at its depth or deeper, and those are measured rather than tokenized. What is skipped is therefore not checked for lexical errors — and a bracketed expression that spans lines must keep its continuation lines at the block's depth or deeper to be skipped with it.
-- **Snapshots.** `lexer_save` pushes the whole state as one 32-byte block on FS: 13 bytes of zero page with the four pointers turned into offsets, 19 bytes of indent and nesting state. `lexer_reload` returns to the snapshot and keeps it — a loop returns to its head this way for every iteration — `lexer_restore` returns and pops, `lexer_drop` pops unused. Loops and function calls nest by stacking snapshots.
+- **Lines.** A line end (LF or CR) is `TK_NEWLINE`; `_lex_next_line` then runs on to the first line with content, blank and comment-only lines being transparent, and `_lex_set_indent_target` turns that line's column into a depth through `indent_stack`. `lexer_next` emits one `TK_INDENT` / `TK_DEDENT` per call until the current depth meets it. The end of the source counts as a line at column 0. **Inside brackets a line end is white space**: while `lex_pdepth` (the `(` and `[` open at the current token) is non-zero, `_lh_newline` consumes the line end, the blank and comment lines after it and the next line's indentation, and goes on to the next token — no `TK_NEWLINE`, no change of depth. The parser therefore knows nothing about layout inside a literal or a call, and every bracket of the language is one the lexer counts — the reason a dict literal is written in `[ ]`.
+- **Skipping.** `lexer_skip_block` skips an indented block as text: a block is its *logical* lines for as long as they start at its depth or deeper, and those are measured rather than tokenized. A logical line ends at the first line end outside brackets — `_lex_skip_text` counts `(` `[` `)` `]` and steps over strings (with their `\` escapes) and comments, so a statement that runs over several lines is skipped whole, however its continuation lines are indented: the same rule `_lh_newline` applies when the block runs. It costs 3–15 % more than the plain line scan it replaced (50–59 cycles a char; a token costs ~250). What is skipped is not checked for lexical errors, with one exception: a source that ends with a bracket open is `ERR_LEX`, since an unclosed `[` in an arm that is not taken would otherwise swallow the rest of the program without a word.
+- **Snapshots.** `lexer_save` pushes the whole state as one 31-byte block on FS: 13 bytes of zero page with the four pointers turned into offsets, 18 bytes of indent and nesting state. `lexer_reload` returns to the snapshot and keeps it — a loop returns to its head this way for every iteration — `lexer_restore` returns and pops, `lexer_drop` pops unused. Loops and function calls nest by stacking snapshots.
 
 ### Parser (`parser.asm`)
 
@@ -470,14 +470,15 @@ A Pratt parser with no tree: `nud_*` (prefix) and `led_*` (infix) handlers take 
 - **Binding powers are even.** Bit 0 of the rbp (`LBP_FORCE`) says the caller wants a value; `expr_value` and `infix_eval` set it. An odd rbp binds exactly like the even one below it, so the loop is unchanged — the bit is read by `_want_lazy` and at the end of `expr_a`.
 - **`nud_name`** usually allocates nothing. It advances the lexer first, because what the name is depends on the next token, and `_want_lazy` decides. A name that is only read — the usual case — is looked up straight from the bytes of the source text (`scope_find`). `NAME = expr` and `NAME op= expr` are done right there as well, with no name object: the name's place waits on the HW stack as its distance from `LEX_END` (which neither a compaction nor a call in the RHS changes), the value is written into the pair of the current scope's dict (`dict_find`), and only a name that is not bound there yet gets its object and goes through `dict_set`. An item of a comma tuple, and a name that ends an expression whose caller did not set `LBP_FORCE` (an item of `(A, B)`), become a lazy `TYPE_NAME`, since either may turn out to be a target. Before `(` a builtin becomes the static marker `BUILTIN_FN` carrying the impl address for `led_lparen`, which dispatches it without a frame (`_call_dispatch`).
 - **`led_dot`, `led_lbrack`** ask `_want_lazy` too: `O.A` and `C[I]` that are only read give the value at once (`dict_attr` with the name's source bytes; `sub_read`) — no name string, no `TYPE_REF` / `TYPE_SUB`, no frame. Only a possible target is built as a lazy object.
-- **`skip_expr_a`** (A = rbp, frameless, `B5`/`B6` only) walks tokens without evaluating, for short-circuit `AND`/`OR` and the conditions of arms that can no longer run. **`skip_suite`** skips a suite: a block through the lexer's `lexer_skip_block`, an inline body token by token. Untaken `IF`/`ELIF`/`ELSE` arms and loop exits use it.
+- **`skip_expr_a`** (A = rbp, frameless, `B5`/`B6` only) walks tokens without evaluating, for short-circuit `AND`/`OR` and the conditions of arms that can no longer run. A bracketed part — a call, a subscript, a literal — is skipped to its closer by the lexer's own count: the first token at which `lex_pdepth` is back to what it was before the opener. **`skip_suite`** skips a suite: a block through the lexer's `lexer_skip_block`, an inline body token by token. Untaken `IF`/`ELIF`/`ELSE` arms and loop exits use it.
 - **Statements** — `parser_stmt` dispatches `IF`, `WHILE`, `FOR`, `BREAK`, `CONTINUE`, `PASS`, `RETURN`, `DEL`, `PRINT`, `CLS`, `IMPORT` (one compare: the statement keywords are the last tokens), else an expression statement. It is also the preemption point: it checks `TASK_SWITCH_PENDING` and the break request first. Every statement runs with no frame ("statement context": the callers of `parser_stmt` keep nothing in the register file across it) — `parser_suite` and the loops included; a loop keeps its state on RS (`FOR ... IN`: target and container) and the HW stack (the index). `FOR ... IN` binds its target through `assign_x`: from the second iteration on the name is bound, and its value goes straight into the pair `dict_find` returns — no `dict_set`, no frame. The counting loop `FOR target = A TO B [STEP S]` keeps `[target, end, step]` on RS and nothing else: the target is the counter. After the body its value is read back, `STEP` added (`int_add`, so INTs only, wrapping at 32 bits) and the sum stored, then compared with `END` (`val_cmp`; the step's sign says which side is past it — `END` itself is in). For a name bound in the current scope that is one `name_find`: the value comes out of the entry and the sum goes back into it (the scope's block is looked up again after the sum, which allocates; the entry's index does not change). Any other single target is read by `eval` and written by `assign_x`. There is no list and no `RANGE`: an iteration allocates the counter's INT and nothing else. Only `IMPORT`'s loader (`import_rs`) is framed.
 - **Where a statement ends.** A simple statement must be followed by a line end, the end of the source, `;` or — after an inline `IF` body — `ELIF` / `ELSE`; anything else is `ERR_SYNTAX` (`stmt_end`). `A = 1 B = 2` used to run as two statements. `;` separates statements on a line, in a block and in an inline suite (`IF X: A = 1; B = 2` — the whole rest of the line is the body). `run_stmts` is the one statement loop: `parser_exec` and a function call both use it.
 - **Assignment** is an expression of the lowest precedence whose value is used only by another assignment: the right-hand side is parsed at `LBP_RHS`, and an assignment parsed at that power returns the stored value (`A = B = 1`, `X = L[0] = 5`); anywhere else it returns `NONE`, so a statement has no value for the shell to print. A condition and `RETURN`'s value are parsed at `LBP_ASSIGN`, which makes `IF A = 1:` and `RETURN A = 5` syntax errors.
 - **`DEL target`** parses its target like the left side of an assignment and removes exactly that: a name from the current scope (`ERR_NAME`), `O.A` / `D[K]` from the dict (`ERR_INDEX`), `L[I]` from the list — also through a path (`DEL O.L[-1]`).
 - **Loops** take one lexer snapshot at the loop head and return to it (`lexer_reload`) for each iteration.
 - **Control flow** is one byte, `FLOW` (`$03DB`): `BREAK`, `CONTINUE` and `RETURN` set it, every suite stops as soon as it is non-zero, and the loop (`_loop_flow`) or the call (`run_stmts`) it belongs to clears it. `RETURN`'s value stays in `RV`. Nothing is allocated, and a statement's result is never tested for being a control marker. `BREAK` / `CONTINUE` that reach the end of a function body or of the program are `ERR_SYNTAX`; a top-level `RETURN` ends the program. The byte is 0 whenever a task can be switched out — at a statement boundary and inside an expression — so one cell serves every task; `task_init` and `error_handler` clear it.
-- **Dict literals** are written `<k: v, ...>`. While one is open at the current nesting depth, `_lbp_cur` gives `<`, `>`, `<<`, `>>` no binding power, so the `>` closes the literal; inside parentheses or brackets they are operators again (`lex_pdepth`, `lex_dict_lvl`).
+- **List and dict literals** share `[` (`nud_lbrack`): `[]` and `[a, b]` are lists, `[:]` and `[k: v, ...]` dicts. The first item is parsed before anything is allocated; a `:` after it makes it the first key. Each container then has its own loop (`list_append` / `dict_set` per item, the container rooted on RS), so `[1, 2: 3]` and `[1: 2, 3]` are `ERR_SYNTAX` at the token that does not fit. `<`, `>`, `<<`, `>>` are operators and nothing else — `_lbp_cur` is a table read. (Until 2026-12 a dict was written `<k: v>`: the parser had to tell a closing `>` from a comparison by nesting depth, split `>>` in two, and tell the lexer that a line end inside one was white space. All of that is gone.)
+- **Slices** are `led_lbrack`'s: `c[a:b]` pushes `[container, start, stop]` for `array_slice`. An end that is left out is a static INT — `INT_0` for the start, `INT_MAX` for the stop, which `array_slice` clips to the length like any bound past the end — so `c[a:]`, `c[:b]` and `c[:]` allocate the slice and nothing else. In NUD position `[:]` is the empty dict; the two never meet.
 - `X NOT IN C` is an operator of its own (`led_not`, the comparison level); `NOT X IN C` still works.
 - Nothing of the comparison level chains: after its right operand a comparison (`<` `<=` `>` `>=` `==` `!=`), `IN` / `NOT IN` and `IS` / `IS NOT` check the next token (`_cmp_end`), and another operator of the level is `ERR_SYNTAX` — `A < B < C` would otherwise compare the truth value of `A < B` with `C`, and `X IN L == TRUE` would be no clearer.
 - After a `.` any keyword is an attribute name (`O.IN`, `O.PRINT`).
@@ -499,7 +500,7 @@ Both have a frameless front: `eval` (and `eval_rv`, the same for a handle alread
 
 A scope is a dict from name to value. `scope_find` searches `CURRENT_SCOPE`, then follows the `^` key to the parent (a function's scope links to the task's root scope), then looks once in the system dict `SYS` (`KROOT_SYS`, created on first use; `IMPORT` loads libraries into it) and its parents. A miss is `ERR_NAME`. `X = NONE` binds `X`; `DEL X` unbinds.
 
-`scope_find` takes the name as bytes and a length (W2, B0:B1) and builds no frame: it is `dict_chain` over the scope and then over `SYS`. `nud_name` calls it with a pointer into the source text, `eval` with a lazy name's payload, `scope_get` with a name on RS. Reading a variable of the root scope costs about 1 000–1 500 cycles, and one more search per scope level from inside a function.
+`scope_find` takes the name as bytes and a length (W2, B0:B1) and builds no frame: it is `dict_chain` over the scope and then over `SYS`. `nud_name` calls it with a pointer into the source text, `eval` with a lazy name's payload. Reading a variable of the root scope costs about 1 000–1 500 cycles, and one more search per scope level from inside a function.
 
 ### Calls
 
@@ -587,8 +588,7 @@ A plugin is a `TYPE_CODE` object: machine code loaded from disk (`EDIT`, `SORT`,
 
 - **No drive.** With no device 8 on the bus the disk routines are expected to hang rather than fail with `ERR_DISK` (found by reading the code; not reproduced on hardware, and py65 cannot show it).
 - **Exceptions.** `TRY` / `EXCEPT` / `FINALLY` / `RAISE` are tokens without statements.
-- **`<1: 2>==D`** needs a space before `==`: the lexer reads `>=`.
-- **Skipped blocks are not lexed.** An illegal character or an unterminated string in an untaken `IF` arm is reported only when the arm runs.
+- **Skipped blocks are not lexed.** An illegal character or an unterminated string in an untaken `IF` arm is reported only when the arm runs (unbalanced brackets are reported: `ERR_LEX` from a skipped block, `ERR_SYNTAX` from a skipped expression).
 - **Indentation** that returns to a column between two open levels opens a new level instead of being an error.
 - **GC cost.** A mark + sweep every 256 allocations is 6–9 % of the cycles of an allocation-heavy loop; the mark phase repeats whole passes over the reserved list (see `PLANS/optimization-todo.md`, E1).
 - **`_relink_to_tail`** walks the singly linked reserved list to find the predecessor — O(N) per list growth and per loaded container.

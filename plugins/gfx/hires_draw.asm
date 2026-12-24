@@ -17,8 +17,15 @@
 lib_base:
         jsr SYS_LENTER          // +0 signature (W0 := entry = HIRES_DRAW)
 
-// ===== HIRES_DRAW(x0=W1, y0=W2, x1=W3, y1=B0:B1): Bresenham line =============
-// Port of xcb3 lib_gfx's `Draw` (single-buffer, set-mode-only). Count-driven,
+// ===== HIRES_DRAW(x0=W1, y0=W2, x1=W3, y1=B0:B1, mode=B2:B3): Bresenham line ==
+// mode (gfx.inc, "Draw mode"): 0 clears the line's pixels, 1 sets them, -1
+// flips them. Every pixel of the line is written exactly once, so the same
+// call again in flip mode puts back what was there (the same end points in
+// the same order: the line from the other end may take other pixels).
+//
+// Port of xcb3 lib_gfx's `Draw` (single-buffer). Its three pixel writes are
+// patched per mode there; a payload is read-only here, so each write tests
+// the mode (B4) instead: +7 / +8 cycles a pixel in set mode. Count-driven,
 // x-major / y-major split, incremental pointer — the body fits in backward-
 // branch range so no JMP-indirect / DLOOP cell is needed (and W0 — the code
 // base in the new ABI — is therefore free to repurpose as the bitmap ptr).
@@ -31,6 +38,7 @@ lib_base:
 //   B1  = Xi: $00 = right, $FF = left
 //   B2  = Yi: $00 = down,  $FF = up
 //   B3  = current bit mask within the cell byte
+//   B4  = mode: 0 clear, 1..$7F set, $80..$FF flip
 //   DERR (16-bit) = Bresenham error term
 //   Y reg = current within-cell row (0..7)
 HIRES_DRAW:
@@ -68,6 +76,8 @@ HIRES_DRAW:
         ldy #0
         lda (B0),y                  // y1   (arg 4 → B0:B1 indirect)
         sta ARG_Y1
+        lda (B2),y                  // mode (arg 5 → B2:B3 indirect)
+        sta B4
 
         // --- dx = |x1-x0|, Xi in {0,$FF}; dy = |y1-y0|, Yi in {0,$FF} ---
         ldx #0                       // Xi default = right
@@ -133,8 +143,18 @@ hd_mk_loop:
 hd_mk_done:
         sta B3                       // B3 = mask
 
-        // --- plot the first point ---
-        ora (W0),y                   // A still = mask
+        // --- write the first point (A still = mask) ---
+        ldx B4
+        bmi hd_p_flip
+        bne hd_p_set
+        eor #$FF                     // clear: old AND NOT mask
+        and (W0),y
+        .byte $2C                    // (bit abs: skip the eor)
+hd_p_flip:
+        eor (W0),y
+        .byte $2C                    // (bit abs: skip the ora)
+hd_p_set:
+        ora (W0),y
         sta (W0),y
 
         // Local relay: hd_x_major is past the relative-branch reach, so the
@@ -231,13 +251,27 @@ hd_y_left:
 
 hd_y_plot:
         lda B3
+        ldx B4
+        bmi hd_y_flip
+        beq hd_y_clr
         ora (W0),y
+hd_y_put:
         sta (W0),y
 
         dec W2
         bne hd_y_loop
         clc                     // unified ABI: C clear = int return (value unused)
         rts
+        // The other two modes, out of the loop: inline (as at the other two
+        // writes) they would take the last 8 bytes of its closing branch's
+        // reach.
+hd_y_clr:
+        eor #$FF                     // clear: old AND NOT mask
+        and (W0),y
+        .byte $2C                    // (bit abs: skip the eor)
+hd_y_flip:
+        eor (W0),y
+        bra(hd_y_put)
 
         // ===== x-major: count = dx (16-bit), each step moves x; sometimes y =====
 hd_x_major:
@@ -336,6 +370,16 @@ hd_x_base_hi:
 
 hd_x_plot:
         lda B3
+        ldx B4
+        bmi hd_x_flip
+        bne hd_x_set
+        eor #$FF                     // clear: old AND NOT mask
+        and (W0),y
+        .byte $2C                    // (bit abs: skip the eor)
+hd_x_flip:
+        eor (W0),y
+        .byte $2C                    // (bit abs: skip the ora)
+hd_x_set:
         ora (W0),y
         sta (W0),y
 

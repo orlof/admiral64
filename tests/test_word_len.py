@@ -541,7 +541,7 @@ def test_tuple_eq_long_equal(h):
 def test_dict_300_entries_len(h):
     """A dict with 300 entries reports len 300."""
     src = (
-        'd = <>\n'
+        'd = [:]\n'
         'i = 0\n'
         'WHILE i < 300:\n'
         '    d[i] = i * 2\n'
@@ -554,7 +554,7 @@ def test_dict_300_entries_len(h):
 def test_dict_get_past_127(h):
     """dict[k] for a key whose bin-search index is > 127 returns right value."""
     src = (
-        'd = <>\n'
+        'd = [:]\n'
         'i = 0\n'
         'WHILE i < 300:\n'
         '    d[i] = i * 2\n'
@@ -567,7 +567,7 @@ def test_dict_get_past_127(h):
 def test_dict_get_past_byte_at_high_key(h):
     """dict[k] with k > 255 (key value past byte boundary) works."""
     src = (
-        'd = <>\n'
+        'd = [:]\n'
         'i = 0\n'
         'WHILE i < 300:\n'
         '    d[i] = i * 2\n'
@@ -580,7 +580,7 @@ def test_dict_get_past_byte_at_high_key(h):
 def test_dict_del_past_127(h):
     """del d[k] where k's slot is > 127 shrinks len by 1."""
     src = (
-        'd = <>\n'
+        'd = [:]\n'
         'i = 0\n'
         'WHILE i < 300:\n'
         '    d[i] = i * 2\n'
@@ -594,7 +594,7 @@ def test_dict_del_past_127(h):
 def test_dict_del_past_127_remaining_intact(h):
     """After del at idx > 127, neighbouring entries stay intact."""
     src = (
-        'd = <>\n'
+        'd = [:]\n'
         'i = 0\n'
         'WHILE i < 300:\n'
         '    d[i] = i * 2\n'
@@ -608,7 +608,7 @@ def test_dict_del_past_127_remaining_intact(h):
 def test_dict_in_membership_long(h):
     """`k in d` for k whose slot is > 127 returns True."""
     src = (
-        'd = <>\n'
+        'd = [:]\n'
         'i = 0\n'
         'WHILE i < 300:\n'
         '    d[i] = i\n'

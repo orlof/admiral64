@@ -17,6 +17,15 @@
 // the Admiral-level wrappers). Routines may clobber W0..W3 / B0..B7 / A / X /
 // Y. They write plain RAM ($01=$34); the TEXT routines bank in char ROM.
 //
+// Draw mode: HIRES_PLOT and HIRES_DRAW take it as their last argument — the
+// low byte of an int: 0 clears the pixels, 1 ($01-$7F) sets them, -1
+// ($80-$FF) flips them. HIRES_TEXT takes two, mode and bgmode: one for the
+// glyph's pixels, one for the rest of the cell — 0 clears, 1 sets, -1 is
+// transparent (what is there stays); a text has no flip. The MC routines
+// take an ink where these take a mode: the pixel's value, 0..3, ink 0 being
+// the background. No routine has a default for an argument left out, or
+// checks the count: the wrappers (examples/*.admiral) always pass them all.
+//
 // The VIC is the kernel's (sys.inc, "The view"): no routine here writes a
 // VIC register, the CIA2 bank bits or colour RAM. The SHOW routines set
 // GFX_MODE and ask for the view in GFX_VIS, MC_COLOR leaves ink 3 in

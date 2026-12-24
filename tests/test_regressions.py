@@ -84,13 +84,13 @@ def test_subscripts_in_range_still_work(h):
 
 
 def test_list_index_above_255(h):
-    """list_set used to drop the high byte of the index: L[256]=7 wrote L[0]."""
+    """The list store used to drop the high byte of the index: L[256]=7 wrote L[0]."""
     assert out(h, "L=[0]*300\nL[256]=7\nL[299]=8\nPRINT L[0],\nPRINT L[256],\n"
                   "PRINT L[299]\n") == ["078"]
 
 
 def test_attribute_is_dict_key(h):
-    assert out(h, 'D=<>\nD.X=5\nPRINT D["X"],\nD["Y"]=6\nPRINT D.Y\n') == ["56"]
+    assert out(h, 'D=[:]\nD.X=5\nPRINT D["X"],\nD["Y"]=6\nPRINT D.Y\n') == ["56"]
 
 
 # --- float ROM calls must not touch console state ----------------------------
@@ -112,7 +112,7 @@ def test_float_rom_scratch_misses_console_state(hfp, src):
 def test_dict_keys_values_any_size(h, n):
     """KEYS()/VALUES() used to allocate the list with an 8-bit length: 128
     entries and up wrote past the allocation."""
-    assert out(h, f"D=<>\nFOR I=0 TO {n}-1:\n D[I]=I+1\n"
+    assert out(h, f"D=[:]\nFOR I=0 TO {n}-1:\n D[I]=I+1\n"
                   "K=D.KEYS()\nV=D.VALUES()\n"
                   f"PRINT LEN(K),\nPRINT K[{n - 1}],\nPRINT V[{n - 1}],\nPRINT V[0]\n",
                max_steps=60_000_000) == [f"{n}{n - 1}{n}1"]
@@ -148,18 +148,24 @@ def test_slice_type_errors(h, src):
     assert err(h, src) == ERR_TYPE
 
 
-# --- dict literals: `<` `>` as brackets vs. comparisons -------------------------
+# --- dict literals: `<` `>` inside one are the operators they are anywhere ------
+#     (when the literal was written `<k: v>` they needed brackets of their own)
 
 @pytest.mark.parametrize("src, want", [
-    ('D=<"A": (1<2)>\nPRINT D["A"]\n', "TRUE"),          # the documented way
-    ('D=<"A": [1<2, 3>>1]>\nPRINT D["A"]\n', "[TRUE,1]"),
-    ('D=<"A": LEN("AB")<3>\nPRINT D\n', None),             # bare `<` still ends
-    ('F="RETURN 1 < 2"\nD=<"A": F()>\nPRINT D["A"]\n', "TRUE"),
-    ('F="RETURN X > 1"\nD=<"A": F(X=2), "B": F(X=0)>\n'
+    ('D=["A": (1<2)]\nPRINT D["A"]\n', "TRUE"),
+    ('D=["A": [1<2, 3>>1]]\nPRINT D["A"]\n', "[TRUE,1]"),
+    ('D=["A": LEN("AB")<3]\nPRINT D\n', "['A':TRUE]"),
+    ('D=[1<2: 3>2, 4>>1: 1<<3, 2>=2: 1<=0]\nPRINT D\n', "[TRUE:FALSE,2:8]"),
+    ('D=["A": 1 <\n 2]\nPRINT D\n', "['A':TRUE]"),
+    ('D=<"A": 1>\n', None),                               # the old syntax is gone
+    ('D=<>\n', None),
+    ('PRINT <1:2>\n', None),
+    ('F="RETURN 1 < 2"\nD=["A": F()]\nPRINT D["A"]\n', "TRUE"),
+    ('F="RETURN X > 1"\nD=["A": F(X=2), "B": F(X=0)]\n'
      'PRINT D["A"],\nPRINT D["B"]\n', "TRUEFALSE"),
-    ('D=<"A": <"B": (2>1)>>\nPRINT D\n', "<'A':<'B':TRUE>>"),
-    ('D=<1: <2: <3: 4>>>\nPRINT D\n', "<1:<2:<3:4>>>"),
-    ('D=<"A": 1 OR 2, "B": <>>\nPRINT D\n', "<'A':1,'B':<>>"),
+    ('D=["A": ["B": (2>1)]]\nPRINT D\n', "['A':['B':TRUE]]"),
+    ('D=[1: [2: [3: 4]]]\nPRINT D\n', "[1:[2:[3:4]]]"),
+    ('D=["A": 1 OR 2, "B": [:]]\nPRINT D\n', "['A':1,'B':[:]]"),
 ])
 def test_dict_literal_comparisons(h, src, want):
     if want is None:
@@ -169,18 +175,19 @@ def test_dict_literal_comparisons(h, src, want):
 
 
 def test_error_in_dict_literal_leaves_comparisons_working(h):
-    """An error inside `<...>` used to leave the `<` `>` binding powers
-    patched to 0 for the rest of the session."""
-    assert err(h, 'X=<"A": NOSUCH>\n') == 0x0B
+    """An error inside a dict literal used to leave the `<` `>` binding
+    powers patched to 0 for the rest of the session (the literal was written
+    `<k: v>` then; nothing is patched any more)."""
+    assert err(h, 'X=["A": NOSUCH]\n') == 0x0B
     assert out(h, "PRINT 1<2,\nPRINT 3>4,\nPRINT 1<<4,\nPRINT 256>>4\n") \
         == ["TRUEFALSE1616"]
 
 
 @pytest.mark.parametrize("src, want", [
-    ('X=5 OR <"A":1>\nPRINT X\n', "5"),                    # skipped dict literal
-    ('X=0 AND <"A":(1>2), "B":<>>\nPRINT X\n', "0"),
-    ('X=0 OR <"A":1>\nPRINT X\n', "<'A':1>"),
-    ('X=1 OR <"A":<"B":2>>\nPRINT X\nPRINT 7\n', "1|7"),
+    ('X=5 OR ["A":1]\nPRINT X\n', "5"),                    # skipped dict literal
+    ('X=0 AND ["A":(1>2), "B":[:]]\nPRINT X\n', "0"),
+    ('X=0 OR ["A":1]\nPRINT X\n', "['A':1]"),
+    ('X=1 OR ["A":["B":2]]\nPRINT X\nPRINT 7\n', "1|7"),
 ])
 def test_short_circuit_skips_dict_literal(h, src, want):
     assert out(h, src) == want.split("|")
@@ -201,7 +208,7 @@ def test_elif_side_effects_only_until_taken(h):
 
 
 def test_break_in_if_arm_survives_skipped_elif(h):
-    assert out(h, 'FOR I=0 TO 4:\n IF I==2:\n  BREAK\n ELIF <"A":1>:\n'
+    assert out(h, 'FOR I=0 TO 4:\n IF I==2:\n  BREAK\n ELIF ["A":1]:\n'
                   '  PRINT "X",\n ELSE:\n  PRINT I,\nPRINT "DONE"\n'
                ) == ["XXDONE"]
 
@@ -222,7 +229,7 @@ def test_save_load_long_list(hd, n):
 def test_save_load_many_objects(hd):
     """More than 255 objects: the work list and the id-map were walked with
     8-bit indices (and the id-map with index*2 in Y: 128 was the real limit)."""
-    assert out(hd, 'D=<>\nFOR I=0 TO 149:\n D[I]=[I,STR(I)]\n'
+    assert out(hd, 'D=[:]\nFOR I=0 TO 149:\n D[I]=[I,STR(I)]\n'
                    'SAVE("T",D)\nE=LOAD("T")\n'
                    'PRINT LEN(E),\nPRINT E[149],\nPRINT E[0],\nPRINT E[77][1]\n',
                max_steps=400_000_000) == ["150[149,'149'][0,'0']77"]
@@ -230,7 +237,7 @@ def test_save_load_many_objects(hd):
 
 def test_load_restores_singletons(hd):
     """Loaded NONE / TRUE / FALSE are the singletons again, so IS works."""
-    assert out(hd, 'SAVE("T",[NONE,TRUE,FALSE,<"K":NONE>,(TRUE,)])\nM=LOAD("T")\n'
+    assert out(hd, 'SAVE("T",[NONE,TRUE,FALSE,["K":NONE],(TRUE,)])\nM=LOAD("T")\n'
                    "PRINT M[0] IS NONE,\nPRINT M[1] IS TRUE,\nPRINT M[2] IS FALSE,\n"
                    'PRINT M[3]["K"] IS NONE,\nPRINT M[4][0] IS TRUE\n'
                    'SAVE("U",NONE)\nPRINT LOAD("U") IS NONE,\n'
@@ -313,7 +320,7 @@ def test_right_types_still_work(hfp):
                     'PRINT L.POP(),\nPRINT INT("-120"),\nPRINT INT("007")\n'
                     'POKE(1064,1)\nPRINT PEEK(1064)\n'
                     "FOR C IN \"AB\":\n PRINT C,\nFOR X IN (1,2):\n PRINT X,\n"
-                    "FOR K IN <3:4>:\n PRINT K\n"
+                    "FOR K IN [3:4]:\n PRINT K\n"
                 ) == ["TRUE22AXYC['A','B'][1,2,3]3-1207", "1", "AB12(3,4)"]
 
 
@@ -383,9 +390,9 @@ def test_runstop_at_idle_prompt_breaks_the_wait(h):
 
 
 def test_del_missing_key_is_err_index(h):
-    assert err(h, "D=<1:2>\nDEL D[5]\n") == ERR_INDEX
-    assert out(h, "D=<1:2,3:4>\nDEL D[1]\nPRINT D\nX=7\nDEL X\nPRINT LEN(LOCALS())\n"
-               ) == ["<3:4>", "1"]
+    assert err(h, "D=[1:2]\nDEL D[5]\n") == ERR_INDEX
+    assert out(h, "D=[1:2,3:4]\nDEL D[1]\nPRINT D\nX=7\nDEL X\nPRINT LEN(LOCALS())\n"
+               ) == ["[3:4]", "1"]
 
 
 @pytest.mark.parametrize("calls,expected", [

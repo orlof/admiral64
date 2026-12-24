@@ -418,9 +418,9 @@ def test_comparison_level_operators_do_not_chain(h, src):
 def test_comparisons_combine_through_brackets_and_logic(h):
     rows = out(h, "PRINT (1<2)==TRUE, (1 IN [1])==TRUE, 1==(1 IN [TRUE]), (NONE IS NONE) IS TRUE\n"
                   "PRINT 1<2 AND 2<3, 1 IN [1] AND 2 NOT IN [1], NOT 1==2, NOT 1 IN [2], 1<2 OR 1 IS 2\n"
-                  "PRINT [1<2, 2<1, 1 IN [1]], (1<2, 3 IS 3)\nPRINT <(1<2): (2>1)>, 1+1==2, 2*3<7, 1<2+3\n")
+                  "PRINT [1<2, 2<1, 1 IN [1]], (1<2, 3 IS 3)\nPRINT [(1<2): (2>1)], 1+1==2, 2*3<7, 1<2+3\n")
     assert rows == ["TRUE TRUE TRUE TRUE", "TRUE TRUE TRUE TRUE TRUE",
-                    "[TRUE,FALSE,TRUE] (TRUE,FALSE)", "<TRUE:TRUE> TRUE TRUE TRUE"]
+                    "[TRUE,FALSE,TRUE] (TRUE,FALSE)", "[TRUE:TRUE] TRUE TRUE TRUE"]
 
 
 # --- val_cmp / val_eq: the frameless front -------------------------------------------
@@ -437,7 +437,7 @@ def test_comparing_different_kinds_builds_no_frame(h, built):
 
 
 def test_order_across_kinds_and_identity(h):
-    rows = out(h, 'S="A"\nL=[1]\nT=(1,)\nD=<1:2>\n'
+    rows = out(h, 'S="A"\nL=[1]\nT=(1,)\nD=[1:2]\n'
                   'PRINT 1<S, S<1, 1==S, NONE==0, NONE==NONE\nPRINT NONE==FALSE, S==S, L==L, D==D, T==T\n'
                   'PRINT L==T, [1]==[1], (1,)==(1,), [1]<[1,0], [2]>[1,9]\n'
                   'PRINT (S<L)!=(L<S), (T<L)!=(L<T), (D<L)!=(L<D), (NONE<1)!=(1<NONE)\n'
@@ -480,26 +480,26 @@ def test_val_cmp_keeps_the_register_file(h):
     ("L = [1,\n     2,\n 3\n]\nPRINT L\n", ["[1,2,3]"]),
     ("L = [\n\n  1,   # one\n\n  2,   # two\n]\nPRINT L\n", ["[1,2]"]),
     ("T = (1,\n     2)\nPRINT T\n", ["(1,2)"]),
-    ("D = <1: 2,\n     3:\n       4\n>\nPRINT D\n", ["<1:2,3:4>"]),
-    ("D = <\n  1: <2: 3,\n      4: 5>,\n  6: [7,\n      8]\n>\nPRINT D\nPRINT 1\n", ["<1:<2:3,4:5>,6:[7,8]>", "1"]),
-    ("D = <>\nE = <1:<>>\nPRINT D\nPRINT E\n", ["<>", "<1:<>>"]),
+    ("D = [1: 2,\n     3:\n       4\n]\nPRINT D\n", ["[1:2,3:4]"]),
+    ("D = [\n  1: [2: 3,\n      4: 5],\n  6: [7,\n      8]\n]\nPRINT D\nPRINT 1\n", ["[1:[2:3,4:5],6:[7,8]]", "1"]),
+    ("D = [:]\nE = [1:[:]]\nPRINT D\nPRINT E\n", ["[:]", "[1:[:]]"]),
     ("PRINT LEN(\n [1, 2]\n)\n", ["2"]),
     ("L=[5,6,7]\nPRINT L[\n 1\n], L[0:\n 2]\n", ["6 [5,6]"]),
     ('F="RETURN A+B"\nPRINT F(A=1,\n        B=2)\n', ["3"]),
-    ("PRINT (1 <\n 2), [1 ==\n 1], <1: (2 >\n 1)>\n", ["TRUE [TRUE] <1:TRUE>"]),
+    ("PRINT (1 <\n 2), [1 ==\n 1], [1: (2 >\n 1)]\n", ["TRUE [TRUE] [1:TRUE]"]),
     # The lines inside brackets have no indentation of their own: the block
     # goes on where the statement started.
     ("IF 1:\n X = [1,\n2,\n         3]\n PRINT X\nPRINT 9\n", ["[1,2,3]", "9"]),
     ("IF 1:\n IF 1:\n  X = (1 +\n 1)\n  PRINT X\n PRINT 8\nPRINT 9\n", ["2", "8", "9"]),
     ("X=0 AND [1,\n 2]\nPRINT X\n", ["0"]),                     # a skipped operand
-    ("X=1 OR <1:\n 2>\nPRINT X\n", ["1"]),
+    ("X=1 OR [1:\n 2]\nPRINT X\n", ["1"]),
     ("IF 0:\n X = [1,\n      2]\n PRINT X\nPRINT 9\n", ["9"]),        # a skipped block
 ])
 def test_a_line_end_inside_brackets_is_white_space(h, src, want):
     assert out(h, src) == want
 
 
-@pytest.mark.parametrize("src", ["PRINT 1 +\n 2\n", "X = 1 *\n2\n", "PRINT (1 +\n", "L = [1,\n", "D = <1:\n",
+@pytest.mark.parametrize("src", ["PRINT 1 +\n 2\n", "X = 1 *\n2\n", "PRINT (1 +\n", "L = [1,\n", "D = [1:\n",
                                  "PRINT 1 <\n 2\n"])
 def test_a_line_end_outside_brackets_ends_the_statement(h, src):
     assert err(h, src) == ERR_SYNTAX
@@ -529,8 +529,8 @@ def test_concatenation_and_repeat_edges(hfp):
 
 
 @pytest.mark.parametrize("src", ["PRINT [1]+(1,)\n", "PRINT (1,)+[1]\n", "PRINT [1]+1\n", "PRINT 1+[1]\n",
-                                 "PRINT <1:2>+<3:4>\n", "PRINT NONE+NONE\n", "PRINT [1]+NONE\n",
-                                 "PRINT <1:2>*2\n", "PRINT NONE*2\n", "PRINT \"A\"*\"B\"\n"])
+                                 "PRINT [1:2]+[3:4]\n", "PRINT NONE+NONE\n", "PRINT [1]+NONE\n",
+                                 "PRINT [1:2]*2\n", "PRINT NONE*2\n", "PRINT \"A\"*\"B\"\n"])
 def test_sequence_operator_type_errors(h, src):
     assert err(h, src) == ERR_TYPE
 

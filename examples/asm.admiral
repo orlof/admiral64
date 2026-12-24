@@ -16,52 +16,52 @@
 #
 # MODE CODES: 0=IMP 1=IMM 2=ZP 3=ZPX 4=ZPY 5=ABS 6=ABX 7=ABY 8=(ZP),Y 9=(ZP,X)
 
-A = <
-  "OPC": <
-    "LDA": <1: 169, 2: 165, 3: 181, 5: 173, 6: 189, 7: 185, 8: 177, 9: 161>,
-    "LDX": <1: 162, 2: 166, 4: 182, 5: 174, 7: 190>,
-    "LDY": <1: 160, 2: 164, 3: 180, 5: 172, 6: 188>,
-    "STA": <2: 133, 3: 149, 5: 141, 6: 157, 7: 153, 8: 145, 9: 129>,
-    "STX": <2: 134, 4: 150, 5: 142>,
-    "STY": <2: 132, 3: 148, 5: 140>,
-    "ADC": <1: 105, 2: 101, 3: 117, 5: 109, 8: 113>,
-    "SBC": <1: 233, 2: 229, 5: 237, 8: 241>,
-    "AND": <1: 41, 2: 37, 5: 45, 8: 49>,
-    "ORA": <1: 9, 2: 5, 5: 13, 8: 17>,
-    "EOR": <1: 73, 2: 69, 5: 77, 8: 81>,
-    "CMP": <1: 201, 2: 197, 5: 205, 8: 209>,
-    "CPX": <1: 224, 2: 228, 5: 236>,
-    "CPY": <1: 192, 2: 196, 5: 204>,
-    "INC": <2: 230, 3: 246, 5: 238>,
-    "DEC": <2: 198, 3: 214, 5: 206>,
-    "ASL": <0: 10, 2: 6, 5: 14>,
-    "LSR": <0: 74, 2: 70, 5: 78>,
-    "ROL": <0: 42, 2: 38, 5: 46>,
-    "ROR": <0: 106, 2: 102, 5: 110>,
-    "BIT": <2: 36, 5: 44>,
-    "JMP": <5: 76>,
-    "JSR": <5: 32>,
-    "INX": <0: 232>,
-    "INY": <0: 200>,
-    "DEX": <0: 202>,
-    "DEY": <0: 136>,
-    "TAX": <0: 170>,
-    "TAY": <0: 168>,
-    "TXA": <0: 138>,
-    "TYA": <0: 152>,
-    "CLC": <0: 24>,
-    "SEC": <0: 56>,
-    "PHA": <0: 72>,
-    "PLA": <0: 104>,
-    "NOP": <0: 234>,
-    "RTS": <0: 96>
-  >,
-  "BRA": <"BNE": 208, "BEQ": 240, "BCC": 144, "BCS": 176, "BMI": 48, "BPL": 16, "BVC": 80, "BVS": 112>,
-  "REG": <"W0": 16, "W1": 18, "W2": 20, "W3": 22, "B0": 24, "B1": 25, "B2": 26, "B3": 27, "B4": 28, "B5": 29, "B6": 30, "B7": 31, "RV": 14>,
-  "LBL": <>,
+A = [
+  "OPC": [
+    "LDA": [1: 169, 2: 165, 3: 181, 5: 173, 6: 189, 7: 185, 8: 177, 9: 161],
+    "LDX": [1: 162, 2: 166, 4: 182, 5: 174, 7: 190],
+    "LDY": [1: 160, 2: 164, 3: 180, 5: 172, 6: 188],
+    "STA": [2: 133, 3: 149, 5: 141, 6: 157, 7: 153, 8: 145, 9: 129],
+    "STX": [2: 134, 4: 150, 5: 142],
+    "STY": [2: 132, 3: 148, 5: 140],
+    "ADC": [1: 105, 2: 101, 3: 117, 5: 109, 8: 113],
+    "SBC": [1: 233, 2: 229, 5: 237, 8: 241],
+    "AND": [1: 41, 2: 37, 5: 45, 8: 49],
+    "ORA": [1: 9, 2: 5, 5: 13, 8: 17],
+    "EOR": [1: 73, 2: 69, 5: 77, 8: 81],
+    "CMP": [1: 201, 2: 197, 5: 205, 8: 209],
+    "CPX": [1: 224, 2: 228, 5: 236],
+    "CPY": [1: 192, 2: 196, 5: 204],
+    "INC": [2: 230, 3: 246, 5: 238],
+    "DEC": [2: 198, 3: 214, 5: 206],
+    "ASL": [0: 10, 2: 6, 5: 14],
+    "LSR": [0: 74, 2: 70, 5: 78],
+    "ROL": [0: 42, 2: 38, 5: 46],
+    "ROR": [0: 106, 2: 102, 5: 110],
+    "BIT": [2: 36, 5: 44],
+    "JMP": [5: 76],
+    "JSR": [5: 32],
+    "INX": [0: 232],
+    "INY": [0: 200],
+    "DEX": [0: 202],
+    "DEY": [0: 136],
+    "TAX": [0: 170],
+    "TAY": [0: 168],
+    "TXA": [0: 138],
+    "TYA": [0: 152],
+    "CLC": [0: 24],
+    "SEC": [0: 56],
+    "PHA": [0: 72],
+    "PLA": [0: 104],
+    "NOP": [0: 234],
+    "RTS": [0: 96]
+  ],
+  "BRA": ["BNE": 208, "BEQ": 240, "BCC": 144, "BCS": 176, "BMI": 48, "BPL": 16, "BVC": 80, "BVS": 112],
+  "REG": ["W0": 16, "W1": 18, "W2": 20, "W3": 22, "B0": 24, "B1": 25, "B2": 26, "B3": 27, "B4": 28, "B5": 29, "B6": 30, "B7": 31, "RV": 14],
+  "LBL": [:],
 
   # GO(SRC) - assemble SRC, return the machine-code byte string.
-  "GO": "ME.LBL = <>\nFOR K, V IN ME.REG:\n  ME.LBL[K] = V\nLNS = SRC.SPLIT(CHR(10))\nPC = 0\nFOR LN IN LNS:\n  T = ME.TRIM(L=LN)\n  IF LEN(T) == 0:\n    PASS\n  ELIF ORD(T[LEN(T)-1]) == 58:\n    ME.LBL[T[0:LEN(T)-1]] = PC\n  ELSE:\n    PC = PC + ME.SIZE(T=T)\nOUT = \"\"\nPC = 0\nFOR LN IN LNS:\n  T = ME.TRIM(L=LN)\n  IF LEN(T) == 0:\n    PASS\n  ELIF ORD(T[LEN(T)-1]) == 58:\n    PASS\n  ELSE:\n    OUT = OUT + ME.EMIT(T=T, PC=PC)\n    PC = PC + ME.SIZE(T=T)\nRETURN CODE(OUT)",
+  "GO": "ME.LBL = [:]\nFOR K, V IN ME.REG:\n  ME.LBL[K] = V\nLNS = SRC.SPLIT(CHR(10))\nPC = 0\nFOR LN IN LNS:\n  T = ME.TRIM(L=LN)\n  IF LEN(T) == 0:\n    PASS\n  ELIF ORD(T[LEN(T)-1]) == 58:\n    ME.LBL[T[0:LEN(T)-1]] = PC\n  ELSE:\n    PC = PC + ME.SIZE(T=T)\nOUT = \"\"\nPC = 0\nFOR LN IN LNS:\n  T = ME.TRIM(L=LN)\n  IF LEN(T) == 0:\n    PASS\n  ELIF ORD(T[LEN(T)-1]) == 58:\n    PASS\n  ELSE:\n    OUT = OUT + ME.EMIT(T=T, PC=PC)\n    PC = PC + ME.SIZE(T=T)\nRETURN CODE(OUT)",
 
   # TRIM(L) - drop a ';' comment and surrounding spaces.
   "TRIM": "P = L.FIND(CHR(59))\nIF P >= 0:\n  L = L[0:P]\nI = 0\nWHILE I < LEN(L) AND ORD(L[I]) == 32:\n  I += 1\nJ = LEN(L)\nWHILE J > I AND ORD(L[J-1]) == 32:\n  J = J - 1\nRETURN L[I:J]",
@@ -89,6 +89,6 @@ A = <
 
   # EMIT(T, PC) - emit the machine-code bytes for trimmed line T at offset PC.
   "EMIT": "PR = ME.PARTS(T=T)\nMN = PR[0]\nOP = PR[1]\nIF MN IN ME.BRA:\n  TG = ME.LBL[OP]\n  D = TG - (PC + 2)\n  IF D < 0:\n    D = D + 256\n  RETURN CHR(ME.BRA[MN]) + CHR(D)\nR = ME.CLASS(OP=OP)\nM = R[0]\nV = R[1]\nOC = ME.OPC[MN][M]\nIF M == 0:\n  RETURN CHR(OC)\nIF M == 5 OR M == 6 OR M == 7:\n  RETURN CHR(OC) + CHR(V & 255) + CHR((V >> 8) & 255)\nRETURN CHR(OC) + CHR(V & 255)"
->
+]
 
 RETURN A

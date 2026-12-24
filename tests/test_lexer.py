@@ -635,7 +635,7 @@ def _state(h):
     m = h.mpu.memory
     aux = h.sym["indent_stack"]
     return (_kind(h), _span(h), h.read_word(LEX_PTR), m[LEX_INDENT_TARGET],
-            m[LEX_INDENT_CURRENT], bytes(m[aux:aux + 19]))
+            m[LEX_INDENT_CURRENT], bytes(m[aux:aux + 18]))
 
 
 def test_lexer_reload_keeps_the_snapshot(h):
@@ -646,7 +646,7 @@ def test_lexer_reload_keeps_the_snapshot(h):
     fsp0 = h.read_word(FSP)
     h.call("lexer_save")
     fsp1 = h.read_word(FSP)
-    assert fsp0 - fsp1 == 32
+    assert fsp0 - fsp1 == 31
     want = _state(h)
     for steps in (3, 9, 1):
         for _ in range(steps):

@@ -213,6 +213,9 @@ loop_top:
 
 The worked example is `HIRES_DRAW` in `plugins/gfx/hires_draw.asm` — see how it uses one
 `DLOOP` cell for both the dispatch relay (`hd_x_relay`) and the loop tail.
+It also shows what replaces self-modifying code: the routine it was ported
+from patches its three pixel writes per draw mode, this one keeps the mode
+in a zero-page byte and tests it at each write.
 
 ---
 
@@ -306,9 +309,15 @@ H = LOAD("HIRES")            -- mono 320x200 — file IS the dict, no ()
 H.SHOW()                     -- the bitmap is hi-res, and on show (F8 hides it)
 H.COLOR(FG=1, BG=6)          -- kwarg form, shell-quiet
 H.CLEAR()                    -- zero the bitmap   (CLS is a reserved word)
-H.PLOT(X=160, Y=100)         -- set a pixel
-H.DRAW(X0=0, Y0=0, X1=319, Y1=199)   -- Bresenham line
-H.TEXT(COL=5, ROW=3, S="HELLO")      -- glyphs from char ROM (charset 0); colour from matrix
+H.PLOT(X=160, Y=100, MODE=1) -- MODE: 1 sets the pixel, 0 clears it, -1 flips it
+H.DRAW(X0=0, Y0=0, X1=319, Y1=199, MODE=-1)  -- Bresenham line; flipped, the
+                             -- same DRAW again puts back what was there
+H.TEXT(COL=5, ROW=3, S="HELLO", MODE=1, BGMODE=0)
+                             -- glyphs from char ROM (charset 0); colour from
+                             -- the matrix. MODE is for the letter's pixels,
+                             -- BGMODE for the rest of its cell: 1 sets,
+                             -- 0 clears, -1 leaves what is there (a text
+                             -- does not flip). 1 and 0: an opaque letter
 LOAD("TEXT").SHOW()          -- back to the text console (what F8 does)
 ```
 
@@ -318,7 +327,7 @@ screen RAM, `11` from color RAM):
 ```
 M = LOAD("MC")
 M.SHOW()
-M.COLOR(C01=1, C10=2, C11=7)
+M.COLOR(C00=0, C01=1, C10=2, C11=7)     -- the four inks; 00 is the background
 M.PLOT(X=80, Y=100, INK=2)              -- ink 0..3
 M.DRAW(X0=0, Y0=0, X1=159, Y1=199, INK=3)
 M.TEXT(COL=5, ROW=3, S="HI", INK=2, BG=0)  -- ink/bg 0..3; 3-MC-px-wide glyphs
@@ -428,7 +437,10 @@ with, is kept in the table and does nothing.)
 2. Call the kernel **only** through the `SYS_*` jump-table slots and read
    kernel statics only through the `SYSD_*` directory and the fixed RAM
    constants (`src/sys.inc`, table at `$0810-$08B8` — fixed, append-only;
-   51 slots).
+   51 slots). Four slots are retired (4, 37, 42, 44 — once
+   `SYS_POSTAMBLE_ARG0_RV`, `SYS_DICT_GET`, `SYS_LIST_GET`, `SYS_LIST_LEN`):
+   they have no name in `sys.inc` and end in `ERR_NAME`. A list's length
+   and slots are `SYS_DEREF_W0_TO_W2`'s A:X and `W2`.
 3. Never `jsr`/`jmp`/`lda`/`sta` an internal label directly; no
    `#<label`/`#>label`; no variables or SMC inside the payload; `scall` for
    `GATE` slots. `tools/build_plugin.py` assembles at three bases and fails

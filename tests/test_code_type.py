@@ -111,7 +111,7 @@ def test_str_of_code_returns_static(h):
 def test_print_dict_with_code_doesnt_panic(h):
     # Dict containing a TYPE_CODE value used to panic ERR_TYPE because _str_w0
     # didn't know TYPE_CODE; render is via the new STR_CODE static fall-through.
-    src = ('D = <>\n'
+    src = ('D = [:]\n'
            'D["F"] = CODE("\\x60")\n'
            'STR(D)')
     out = _eval_str_bytes(h, src)

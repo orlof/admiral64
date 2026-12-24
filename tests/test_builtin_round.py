@@ -58,7 +58,7 @@ def nums(n, name="L"):
     ("FOR T=0 TO 6 STEP 0:\n PRINT T,\n T+=2\n", ["0246"]),     # a step of 0 does not move
     ("N=0\nFOR T=1 TO 9:\n IF T==5: T=0; N+=1\n IF N==2: BREAK\nPRINT T,N\n", ["0 2"]),
     # Any single target; nested loops; a body on the header's line.
-    ("O=<\"A\":0>\nFOR O.A=1 TO 3: PRINT O.A,\nPRINT\nPRINT O.A\n", ["123", "4"]),
+    ("O=[\"A\":0]\nFOR O.A=1 TO 3: PRINT O.A,\nPRINT\nPRINT O.A\n", ["123", "4"]),
     ("L=[0,0]\nFOR L[1]=7 TO 9: PASS\nPRINT L\n", ["[0,10]"]),
     ("L=[0,0]\nFOR L[-1]=1 TO 2: PRINT L,\n", ["[0,1][0,2]"]),
     ("FOR I=0 TO 2:\n FOR J=I TO 2: PRINT I*10+J,\n PRINT\n", ["012", "1112", "22"]),
@@ -71,12 +71,12 @@ def nums(n, name="L"):
     ('I=77\nF="FOR I=1 TO 3: PASS\\nRETURN I"\nPRINT F(),I\n', ["4 77"]),
     # A BOOL counts as 1 / 0; TO and STEP are attribute names like any keyword.
     ("FOR T=0 TO TRUE: PRINT T,\n", ["01"]),
-    ("O=<\"TO\":2,\"STEP\":5>\nFOR T=O.TO TO O.STEP STEP O.TO: PRINT T,\n", ["24"]),
+    ("O=[\"TO\":2,\"STEP\":5]\nFOR T=O.TO TO O.STEP STEP O.TO: PRINT T,\n", ["24"]),
     # The sum wraps at 32 bits, like every INT: past the top the counter is
     # below the end again. (The body leaves; nothing else would.)
     ("N=0\nFOR T=2147483646 TO 2147483647:\n N+=1\n IF N==4: BREAK\nPRINT N,T\n", ["4 -2147483647"]),
     # The other FOR is what it was.
-    ("FOR I IN [1,2]: PRINT I,\nPRINT\nFOR K,V IN <1:2>: PRINT K,V\n", ["12", "1 2"]),
+    ("FOR I IN [1,2]: PRINT I,\nPRINT\nFOR K,V IN [1:2]: PRINT K,V\n", ["12", "1 2"]),
 ])
 def test_for_to(h, src, want):
     assert out(h, src, max_steps=40_000_000) == want
@@ -148,7 +148,7 @@ def test_for_to_survives_collections(h):
     # A function's loop variable is its own: the root's name is not touched.
     ('I=99\nF="FOR I IN [1,2]:\\n PASS\\nRETURN I"\nPRINT F(),I\n', ["2 99"]),
     ("FOR A,B IN [(1,2),(3,4)]:\n PRINT A+B\n", ["3", "7"]),
-    ('O=<"A":0>\nFOR O.A IN [5,6]:\n PASS\nPRINT O.A\n', ["6"]),
+    ('O=["A":0]\nFOR O.A IN [5,6]:\n PASS\nPRINT O.A\n', ["6"]),
     ("L=[0]\nFOR L[0] IN [5,6]:\n PASS\nPRINT L\n", ["[6]"]),
     ('S=""\nFOR C IN "ABC":\n S=C+S\nPRINT S\n', ["CBA"]),
     ("N=0\nFOR I IN [1,2,3]:\n DEL I\n N+=1\nPRINT N\n", ["3"]),   # unbound again each time
@@ -202,9 +202,9 @@ def test_membership_of_ints_builds_no_frame_per_element(h, built):
     ("PRINT INT(TRUE),INT(FALSE),INT(7),INT(\"-12\")\n", ["1 0 7 -12"]),
     ("CURSOR(100,100)\nC=CURSOR()\nCURSOR(0,0)\nPRINT C\n", ["(39,24)"]),
     ("CURSOR(7,0)\nC=CURSOR()\nCURSOR(0,0)\nPRINT C\n", ["(7,0)"]),
-    ('D=<"B":2,"A":1>\nPRINT D.KEYS(),D.VALUES()\n', ["['A','B'] [1,2]"]),
-    ("D=<>\nPRINT D.KEYS(),D.VALUES()\n", ["[] []"]),
-    ('P=<"X":1>\nO=P.CREATE()\nPRINT O.X,LEN(O),O["^"]==P\n', ["1 1 TRUE"]),
+    ('D=["B":2,"A":1]\nPRINT D.KEYS(),D.VALUES()\n', ["['A','B'] [1,2]"]),
+    ("D=[:]\nPRINT D.KEYS(),D.VALUES()\n", ["[] []"]),
+    ('P=["X":1]\nO=P.CREATE()\nPRINT O.X,LEN(O),O["^"]==P\n', ["1 1 TRUE"]),
     ('C=CODE("ABC")\nPRINT LEN(C),TYPE(C)==TYPE(CODE(""))\n', ["6 TRUE"]),
     ('EXEC("Q=5")\nPRINT Q\n', ["5"]),
 ])
@@ -250,10 +250,10 @@ def test_rnd_int_stays_in_range(hfp):
 # --- the renderer: STR / REPR / PRINT / HEX ---------------------------------------
 
 @pytest.mark.parametrize("src, want", [
-    ("PRINT [],(),<>\n", ["[] () <>"]),
+    ("PRINT [],(),[:]\n", ["[] () [:]"]),
     ("PRINT (1,),(1,2),[(1,)],((),)\n", ["(1,) (1,2) [(1,)] ((),)"]),
     ('PRINT [1,"A",[2,"B"],("C",),NONE,TRUE,FALSE]\n', ["[1,'A',[2,'B'],('C',),NONE,TRUE,FALSE]"]),
-    ('D=<"A":[1,(2,)],"B":<>,3:"X">\nPRINT D\n', ["<3:'X','A':[1,(2,)],'B':<>>"]),
+    ('D=["A":[1,(2,)],"B":[:],3:"X"]\nPRINT D\n', ["[3:'X','A':[1,(2,)],'B':[:]]"]),
     ('PRINT STR("AB"),REPR("AB"),STR(""),REPR("")\n', ["AB 'AB'  ''"]),
     ('S="AB"\nPRINT ID(STR(S))==ID(S),ID(REPR(S))==ID(S)\n', ["TRUE FALSE"]),
     ("PRINT STR(0),STR(-1),STR(7),STR(10),STR(255),STR(256),STR(65535),STR(65536)\n",
@@ -276,13 +276,13 @@ def test_render(h, src, want):
 
 
 @pytest.mark.parametrize("src, want", [
-    ("PRINT [1.5,-2.25],(0.5,),<1.5:2.5>,STR(1.5)+\"!\",REPR(-0.5)\n",
-     ["[1.5,-2.25] (.5,) <1.5:2.5> 1.5! -.5"]),
+    ("PRINT [1.5,-2.25],(0.5,),[1.5:2.5],STR(1.5)+\"!\",REPR(-0.5)\n",
+     ["[1.5,-2.25] (.5,) [1.5:2.5] 1.5! -.5"]),
     # A FLOAT in a text too long for one run is formatted twice: the same both times.
     ("L=[1.25]*12\nS=STR(L)\nPRINT LEN(S),S[0:11],S[-5:99]\n", ["61 [1.25,1.25, 1.25]"]),
     # A whole-number FLOAT shows its type: "3.0", never "3" (an exponent says it already).
     ("PRINT 3.0,-3.0,0.0,6/2.0,2.0*4,FLOAT(7)\nPRINT 1E10,-1E10,2.5E-5\n", ["3.0 -3.0 0.0 3.0 8.0 7.0", "1E+10 -1E+10 2.5E-05"]),
-    ("PRINT STR(3.0),REPR(3.0),LEN(STR(3.0)),STR(3.0)==STR(3),[1,1.0],<2.0:3.0>\n", ["3.0 3.0 3 FALSE [1,1.0] <2.0:3.0>"]),
+    ("PRINT STR(3.0),REPR(3.0),LEN(STR(3.0)),STR(3.0)==STR(3),[1,1.0],[2.0:3.0]\n", ["3.0 3.0 3 FALSE [1,1.0] [2.0:3.0]"]),
     ("PRINT 123456789.0,1234567890.0,100.0,\"X\"+STR(10.0)\n", ["123456789.0 1.23456789E+09 100.0 X10.0"]),
     # The text reads back as the same FLOAT, and INT() still drops the fraction.
     ("X=FLOAT(STR(3.0))\nPRINT X,TYPE(X)==TYPE(1.5),X==3,INT(3.0),INT(-3.0)\n", ["3.0 TRUE TRUE 3 -3"]),
@@ -310,8 +310,8 @@ def test_str_of_a_long_list_is_exact(h):
 @pytest.mark.parametrize("src, want", [
     ("L=[1]\nL.APPEND(L)\nPRINT L\nPRINT L\nS=STR(L)\nPRINT S,LEN(L)\n",
      ["[1,[...]]", "[1,[...]]", "[1,[...]] 2"]),
-    ('D=<"A":1>\nD["D"]=D\nT=(D,D)\nPRINT T\nPRINT STR(D)\n',
-     ["(<'A':1,'D':<...>>,<'A':1,'D':<...>>)", "<'A':1,'D':<...>>"]),
+    ('D=["A":1]\nD["D"]=D\nT=(D,D)\nPRINT T\nPRINT STR(D)\n',
+     ["(['A':1,'D':[...]],['A':1,'D':[...]])", "['A':1,'D':[...]]"]),
     # A long cyclic text: both runs meet the cycle at the same place.
     (nums(20) + "L.APPEND(L)\nS=STR(L)\nPRINT LEN(S),S[-8:99]\n", ["57 9,[...]]"]),
     ("T=([],)\nT[0].APPEND(T)\nPRINT T\n", ["([(...)],)"]),
@@ -335,8 +335,8 @@ def test_render_nested_within_the_stack_is_whole(h):
 
 
 def test_print_of_a_container_allocates_nothing(h, built):
-    a = _count(_fresh(built), nums(40) + "D=<1:L>\nPASS\n", ["alloc"])
-    b = _count(_fresh(built), nums(40) + "D=<1:L>\nPRINT D\n", ["alloc"])
+    a = _count(_fresh(built), nums(40) + "D=[1:L]\nPASS\n", ["alloc"])
+    b = _count(_fresh(built), nums(40) + "D=[1:L]\nPRINT D\n", ["alloc"])
     assert b == a
 
 
@@ -474,14 +474,14 @@ def test_string_builders_survive_collections(h):
 # --- the frameless small builtins --------------------------------------------------
 
 @pytest.mark.parametrize("src, want", [
-    ('PRINT LEN("ABC"),LEN(""),LEN([1,2]),LEN(()),LEN(<1:2>),LEN("A"*300),LEN([0]*70)\n',
+    ('PRINT LEN("ABC"),LEN(""),LEN([1,2]),LEN(()),LEN([1:2]),LEN("A"*300),LEN([0]*70)\n',
      ["3 0 2 0 1 300 70"]),
     ('PRINT ORD("A"),ORD("\\xFF"),ORD("\\0"),CHR(65),CHR(255)=="\\xFF",LEN(CHR(0)),CHR(TRUE)=="\\x01"\n',
      ["65 255 0 A TRUE 1 TRUE"]),
     ("PRINT TYPE(1)==TYPE(2),TYPE(1)==TYPE(\"\"),TYPE([])==TYPE(()),TYPE(NONE)==TYPE(NONE)\n",
      ["TRUE FALSE FALSE TRUE"]),
     ("L=[1]\nM=L\nPRINT ID(L)==ID(M),ID(L)==ID([1]),ID(L)>0,ID(NONE)==ID(NONE)\n", ["TRUE FALSE TRUE TRUE"]),
-    ('PRINT BOOL(0),BOOL(5),BOOL(""),BOOL("A")\nPRINT BOOL([]),BOOL([0]),BOOL(NONE),BOOL(<>)\n',
+    ('PRINT BOOL(0),BOOL(5),BOOL(""),BOOL("A")\nPRINT BOOL([]),BOOL([0]),BOOL(NONE),BOOL([:])\n',
      ["FALSE TRUE FALSE TRUE", "FALSE TRUE FALSE FALSE"]),
     ("PRINT ABS(5),ABS(-5),ABS(0),ABS(TRUE),ABS(-70000),ABS(2147483647),ABS(-2147483647)\n",
      ["5 5 0 TRUE 70000 2147483647 2147483647"]),

@@ -66,7 +66,7 @@ def test_last_result_dict_is_not_a_scope(h):
     # `_` (the last result) is not the scope parent link ("^" is): a dict
     # result must not make its keys readable as variables.
     ERR_NAME = 0x0B                    # name not found (defs.asm)
-    payload = list('GLOBALS()["_"] = EXEC("<\\"QQ\\": 42>")\nQQ'.encode("ascii"))
+    payload = list('GLOBALS()["_"] = EXEC("[\\"QQ\\": 42]")\nQQ'.encode("ascii"))
     handle = place_str(h, h.scratch, payload)
     h.rs_push(handle)
     with pytest.raises(Exception):

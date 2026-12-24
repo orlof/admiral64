@@ -17,9 +17,12 @@
 lib_base:
         jsr SYS_LENTER          // +0 signature (W0 := entry = HIRES_PLOT)
 
-// ===== HIRES_PLOT(x=W1 16-bit, y=W2): set the pixel bit ======================
+// ===== HIRES_PLOT(x=W1 16-bit, y=W2, mode=W3): write the pixel bit ===========
+// mode (gfx.inc, "Draw mode"): 0 clears the pixel, 1 sets it, -1 flips it.
 HIRES_PLOT:
         ldy #0
+        lda (W3),y
+        sta B3                  // B3 = mode
         lda (W1),y              // x lo
         sta B6
         iny
@@ -52,9 +55,19 @@ HIRES_PLOT:
         lda #$80
 hp_msk:
         dex
-        bmi hp_set
+        bmi hp_put
         lsr
         bpl hp_msk              // N=0 after LSR -> always taken
+hp_put:
+        ldx B3                  // A = the pixel's bit
+        bmi hp_flip
+        bne hp_set
+        eor #$FF                // clear: old AND NOT bit
+        and (W0),y
+        .byte $2C               // (bit abs: skip the eor)
+hp_flip:
+        eor (W0),y
+        .byte $2C               // (bit abs: skip the ora)
 hp_set:
         ora (W0),y
         sta (W0),y

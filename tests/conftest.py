@@ -787,8 +787,9 @@ class Harness:
         return self.read_word(RV)
 
     def alloc_tuple(self, count: int) -> int:
-        """Call tuple_alloc with N=count (passed in A). Returns RV."""
-        self.call("tuple_alloc", a=count)
+        """A tuple of `count` null slots (the kernel builds its tuples with
+        tuple_from_rs; this is the shared allocator behind it). Returns RV."""
+        self.call("_array_alloc_init", a=count, x=TYPE_TUPLE)
         return self.read_word(RV)
 
     def alloc_list(self, count: int) -> int:

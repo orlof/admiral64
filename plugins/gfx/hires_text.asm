@@ -17,10 +17,15 @@
 lib_base:
         jsr SYS_LENTER          // +0 signature (W0 := entry = HIRES_TEXT)
 
-// ===== HIRES_TEXT(col=W1, row=W2, str=W3): paint a string into the bitmap ===
-// Opaque overlay using char ROM at $D000 (charset 0 — uppercase + graphics,
-// matches our REPL). Each glyph byte is written verbatim into the bitmap, so
-// the user's matrix-set foreground colour shows through. No double-size.
+// ===== HIRES_TEXT(col=W1, row=W2, str=W3, mode=B0:B1, bgmode=B2:B3) =========
+// Paint a string into the bitmap from char ROM at $D000 (charset 0 —
+// uppercase + graphics, matches our REPL). No double-size.
+//
+// Two modes, as xcb3 lib_gfx's `Text` has them (gfx.inc, "Draw mode"): mode
+// is for the glyph's own pixels (the pen), bgmode for the rest of the cell
+// (the paper). Each is 1 = set the pixels, 0 = clear them, -1 = transparent:
+// leave what is there. 1 and 0 is the glyph as it is in the ROM, opaque.
+// The colours are the matrix's (COLOR).
 //
 // Bracketed by sei/$01-flip/cli so char ROM is readable. While flipped, I/O
 // is gone — the timer IRQ would mis-ack CIA1 if it fired, hence the sei.
@@ -32,8 +37,18 @@ lib_base:
 //   B0       = char index (0..len-1).
 //   B1       = remaining length (decremented per char so loop exit is bne).
 //   B2       = scratch (saved low byte across petscii_to_screen_code split).
+//   B3       = the glyph row being written.
+//   B4, B5   = pen mode, paper mode: 0 clear, 1..$7F set, $80..$FF transparent.
+//   W3 (lo)  = the pen's part of the row (after the string is dereferenced).
 //   B6:B7    = PETSCII->screen offset table pointer (set once at entry).
 HIRES_TEXT:
+        // 0) The modes, before B0 and B2 (their handles) are reused.
+        ldy #0
+        lda (B0),y
+        sta B4
+        lda (B2),y
+        sta B5
+
         // 1) Compute the PETSCII table address inside this blob (PI: blob can
         // live anywhere on the heap, so build the pointer from W0 = base).
         clc
@@ -146,10 +161,33 @@ ht_have_code:
         adc #$D0
         sta W1+1
 
-        // Render 8 byte-rows opaque: bitmap[Y] = font[Y] for Y=7..0.
+        // Render 8 byte-rows, Y=7..0: the pen's share of the row (the
+        // glyph's bits) OR the paper's (the other bits), each by its mode.
+        // The bitmap reads as RAM under the char ROM's $01 ($E000 up).
         ldy #7
 ht_row_loop:
         lda (W1),y
+        sta B3                       // the glyph row
+        ldx B4                       // pen
+        beq ht_pen_clr
+        bpl ht_pen_ok                // set: the glyph's bits
+        and (W0),y                   // transparent: what is there
+        .byte $2C                    // (bit abs: skip the lda)
+ht_pen_clr:
+        lda #0
+ht_pen_ok:
+        sta W3
+        lda B3
+        eor #$FF                     // the paper's bits
+        ldx B5                       // paper
+        beq ht_pap_clr
+        bpl ht_pap_ok                // set
+        and (W0),y                   // transparent
+        .byte $2C
+ht_pap_clr:
+        lda #0
+ht_pap_ok:
+        ora W3
         sta (W0),y
         dey
         bpl ht_row_loop

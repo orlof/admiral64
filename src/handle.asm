@@ -117,14 +117,6 @@ deref_W1_to_W3:
     iny
     lda (W1),y
     sta W3+1
-    jmp _deref_finish_W3
-deref_W0_to_W3:
-    ldy #H_PTR
-    lda (W0),y
-    sta W3
-    iny
-    lda (W0),y
-    sta W3+1
 _deref_finish_W3:
     ldy #O_LEN+1
     lda (W3),y

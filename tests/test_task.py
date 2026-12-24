@@ -22,9 +22,9 @@ from conftest import (RV, ERROR_CODE_ZP, FSP_ZP, RSP_ZP, NEXT_HANDLE_ZP,
                       rest_image, hidden_cells, root_scope)
 from test_parser import _eval, _stub_getin_queue
 
-IMG_SIZE = 0x18F                 # defs.asm: HW stack 256 + context 143
+IMG_SIZE = 0x18E                 # defs.asm: HW stack 256 + context 142
 CON_BUF_SIZE = 1000
-TASK_AREA_SIZE = IMG_SIZE + CON_BUF_SIZE + 2 * TASK_BLOCK_SIZE     # 6519
+TASK_AREA_SIZE = IMG_SIZE + CON_BUF_SIZE + 2 * TASK_BLOCK_SIZE     # 6518
 RS_MARGIN = 0x40
 ERR_BREAK = 0x08
 ERR_STACK = 0x0A
@@ -112,7 +112,7 @@ def test_boot1_builds_task1_in_the_rest_image(h):
     assert mem(h, "ts_hwsp") == 0xFD
     # everything else in the context is zero: a clean lexer, an empty editor
     seeded = {0, 1, 2, 3, 4, 5, 12, 13, 47, 48, 49, 50}
-    assert all(h.mpu.memory[ctx + i] == 0 for i in range(143) if i not in seeded)
+    assert all(h.mpu.memory[ctx + i] == 0 for i in range(142) if i not in seeded)
 
 
 def test_task1_runs_its_shell_on_a_blank_console_of_its_own(h):
@@ -275,7 +275,7 @@ def test_line_editor_state_is_per_task(h):
     h.call("_ts_ctx_swap")                 # back to task 0's
     assert bytes(m[LBUF:LBUF + 4]) == b"MAIN"
     assert (m[LEN], m[ANCHOR], m[BASE]) == (4, 5, 1)
-    ledit = rest_image(h) + 0x148          # IMG_LEDIT
+    ledit = rest_image(h) + 0x147          # IMG_LEDIT
     assert bytes(m[ledit:ledit + 5]) == b"SHELL"
 
 

@@ -159,8 +159,32 @@ A review of the operator implementation, then its fixes; pinned by
 | a float result | could differ in its last bit with the operation before it (the ROM's rounding byte `$70` was never cleared) | the same bits every time |
 
 Not changed, and worth knowing: a float is truncated, not rounded to nearest,
-when it is stored (BASIC rounds), and `L[2:]` / `L[:2]` are still `?ERR 0D`
-(a slice needs both ends).
+when it is stored (BASIC rounds). (`L[2:]` / `L[:2]` were still `?ERR 0D`
+here; see the bracket round below.)
+
+## Done (2026-12-24): the bracket round
+
+One pair of brackets for lists and dicts, pinned by `tests/test_brackets.py`.
+The examples above this section are written in the syntax of their day:
+read `<k: v>` as `[k: v]` and `<>` as `[:]`.
+
+| What | Before | Now |
+|---|---|---|
+| a dict literal | `<"A": 1>`, empty `<>` | `["A": 1]`, empty `[:]` — the `:` after the first item makes a `[` a dict. `<...>` is `?ERR 0D`: no transition period (the user's decision), so a saved function body that builds a dict the old way has to be edited |
+| a dict shown by `PRINT` / `STR` / `REPR` | `<'A':1>`, `<>` | `['A':1]`, `[:]` — it reads back as what it is |
+| `<"OK": A > B>`, `<1: X >> 1>` | `?ERR 0D`: `>` closed the literal, a comparison or shift needed brackets of its own | `["OK": A > B]` just works: `<` `>` `<<` `>>` are operators wherever they stand |
+| `<1: 2>==D` | `?ERR 0D` (the lexer read `>=`) | `[1: 2]==D` |
+| `[1, 2: 3]`, `[1: 2, 3]` | — | `?ERR 0D`: a list or a dict, not both |
+| `L[2:]`, `L[:2]`, `L[:]` | `?ERR 0D` | the rest, the start, a copy; the missing end costs no object. `L[1:NONE]` stays `?ERR 05`, there is no step |
+| a skipped block (`IF 0:` …) with a statement over several lines | the continuation lines had to be at least as deep as the block, or the block ended there (`?ERR 0D`) | a block is skipped by its logical lines, brackets followed as when it runs; strings and comments are stepped over |
+| `IF 0:` … `X = [1,` and the source ends | the block was skipped | `?ERR 04`: an unclosed bracket would swallow the rest of the program |
+| `X = 1 OR (` and the source ends | accepted, the rest of the program taken for the bracket's inside | `?ERR 0D` |
+
+What it cost: the kernel is 14 bytes larger (22 523), the per-task context one
+byte smaller (`lex_dict_lvl` is gone), skipping a block 3–15 % slower per
+char. What went: `nud_dict_lt`, `_dict_split_rshift`, `LBP_DICT` and the
+depth test in `_lbp_cur`, the dict case of `skip_expr_a` and its own bracket
+count.
 
 ## Fixes that fit without giving up a heap page
 

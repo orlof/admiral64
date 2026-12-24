@@ -3,7 +3,8 @@
 //
 // Emitted at $0810, right after the BASIC stub, BEFORE all kernel code, so
 // its addresses never move when the kernel is reassembled. Append-only;
-// 51 slots ($0820-$08B8).
+// 51 slots ($0820-$08B8). A retired slot keeps its place and panics with
+// ERR_NAME: the routine behind it had no caller, in the kernel or in a plugin.
 // -----------------------------------------------------------------------------
 #importonce
 #import "defs.asm"
@@ -24,7 +25,7 @@ jmp preamble                        //  0 SYS_PREAMBLE
 jmp _preamble_call                  //  1 SYS_PREAMBLE_CALL
 jmp postamble                       //  2 SYS_POSTAMBLE
 jmp postamble_peek_rv               //  3 SYS_POSTAMBLE_PEEK_RV
-jmp postamble_arg0_rv               //  4 SYS_POSTAMBLE_ARG0_RV
+jmp panic_name                      //  4 retired (was SYS_POSTAMBLE_ARG0_RV)
 jmp postamble_return_none           //  5 SYS_POSTAMBLE_RET_NONE
 jmp arg_get_w0                      //  6 SYS_ARG_GET_W0
 jmp arg_get_w1                      //  7 SYS_ARG_GET_W1
@@ -57,14 +58,14 @@ jmp sys_ljmp                        // 33 SYS_LJMP
 jmp sys_ljmp_ax                     // 34 SYS_LJMP_AX
 jmp sys_gate                        // 35 SYS_GATE
 jmp heap_realloc                    // 36 SYS_HEAP_REALLOC
-jmp dict_get_none                   // 37 SYS_DICT_GET (NONE if absent)
+jmp panic_name                      // 37 retired (was SYS_DICT_GET)
 jmp dict_set                        // 38 SYS_DICT_SET
 jmp dict_alloc                      // 39 SYS_DICT_ALLOC
 jmp list_alloc                      // 40 SYS_LIST_ALLOC
 jmp list_append                     // 41 SYS_LIST_APPEND
-jmp list_get                        // 42 SYS_LIST_GET
+jmp panic_name                      // 42 retired (was SYS_LIST_GET)
 jmp list_del                        // 43 SYS_LIST_DEL
-jmp list_len                        // 44 SYS_LIST_LEN
+jmp panic_name                      // 44 retired (was SYS_LIST_LEN)
 jmp alloc                           // 45 SYS_ALLOC
 jmp alloc_inline_int                // 46 SYS_ALLOC_INLINE_INT
 jmp _fs_push_ax                     // 47 SYS_FS_PUSH_AX

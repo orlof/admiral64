@@ -83,7 +83,7 @@ _altgt_finish:
 // Dispatch:
 //   TYPE_NAME   → scope_find(name)
 //   TYPE_REF    → the attribute along the prototype chain (dict_proto)
-//   TYPE_SUB    → list_get / dict_get on (container, index)
+//   TYPE_SUB    → sub_read on (container, index)
 //   TYPE_TUPLE with FLAG_LAZY → its items are forced in place, the flag goes
 //   anything else → return as-is (no-op).
 //
@@ -304,7 +304,7 @@ _ev_tup_done:
 //
 //   TYPE_NAME / TYPE_STR → scope_set(name, value)
 //   TYPE_REF             → dict_set(receiver, name, value)
-//   TYPE_SUB             → list_set or dict_set
+//   TYPE_SUB             → sub_write (list slot or dict_set)
 //   TYPE_TUPLE           → arity-check & recurse pairwise
 //   else                 → ERR_TYPE.
 // Preserves W0..W3 / B0..B7 (the name path uses none of them, the rest is

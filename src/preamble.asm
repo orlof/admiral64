@@ -396,14 +396,6 @@ postamble_pop_rv:
     jsr rs_pop_rv
     jmp postamble
 
-// postamble_arg0_rv — write the call's first arg into RV, then fall through.
-// Saves 5 bytes per use vs `arg_get(0, RV) ; jmp postamble`.
-postamble_arg0_rv:
-    ldy #ARGV_Y0
-    jsr arg_get_rv          // A is left in arg-deref's terminal state, but
-                            // arg0_rv callers consume RV — the byte return
-                            // bag below pha's whatever lands here.
-
 // postamble_a_ff / _one / _zero — load a byte constant into A and fall through
 // to postamble. Used by val_eq / val_cmp / val_truthy to return $FF / $01 / $00
 // as a byte. The .byte $2C is `BIT abs` — it consumes the next 2 bytes (the

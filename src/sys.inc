@@ -87,7 +87,7 @@
                                                   //   in W1.. / B6, see EXTENSIONS.md)
 .const SYS_POSTAMBLE            = SYS_TAB + 3*2
 .const SYS_POSTAMBLE_PEEK_RV    = SYS_TAB + 3*3
-.const SYS_POSTAMBLE_ARG0_RV    = SYS_TAB + 3*4
+                                                  // slot 4 is retired (ERR_NAME)
 .const SYS_POSTAMBLE_RET_NONE   = SYS_TAB + 3*5
 .const SYS_ARG_GET_W0           = SYS_TAB + 3*6   // stacks.asm arg helpers: the word at
                                                   //   (W3),Y — of use after
@@ -128,14 +128,17 @@
                                                   // panic). A smaller size cuts it and cannot fail
 // Heap/collection services. Contracts are the target routines' own
 // (dict.asm, list.asm, alloc.asm, stacks.asm).
-.const SYS_DICT_GET             = SYS_TAB + 3*37  // RS [dict, key] → RV (NONE if absent; the kernel's own dict_get returns MISSING)
+                                                  // slot 37 is retired (ERR_NAME)
 .const SYS_DICT_SET             = SYS_TAB + 3*38  // GATE: RS [dict, key, value]
 .const SYS_DICT_ALLOC           = SYS_TAB + 3*39  // GATE: → RV = empty dict
 .const SYS_LIST_ALLOC           = SYS_TAB + 3*40  // GATE: A = N → RV = list of N nulls
 .const SYS_LIST_APPEND          = SYS_TAB + 3*41  // GATE: RS [list, child]
-.const SYS_LIST_GET             = SYS_TAB + 3*42  // RS [list], FS [index word] → RV
+                                                  // slot 42 is retired (ERR_NAME): an element is
+                                                  //   read through SYS_DEREF_W0_TO_W2 (W2 = the
+                                                  //   slots, A:X = the length)
 .const SYS_LIST_DEL             = SYS_TAB + 3*43  // RS [list], FS [index word]
-.const SYS_LIST_LEN             = SYS_TAB + 3*44  // RS [list] → A
+                                                  // slot 44 is retired (ERR_NAME): the length is
+                                                  //   SYS_DEREF_W0_TO_W2's A:X
 .const SYS_ALLOC                = SYS_TAB + 3*45  // GATE: ALLOC_SIZE/ALLOC_TYPE → RV
 .const SYS_ALLOC_INLINE_INT     = SYS_TAB + 3*46  // GATE: W2:W3 (32-bit) → RV
 .const SYS_FS_PUSH_AX           = SYS_TAB + 3*47  // push word A (lo) X (hi) on FS

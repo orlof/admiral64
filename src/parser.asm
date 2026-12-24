@@ -65,8 +65,6 @@
 .const LBP_INDEX   = 30      // a[i], f(x), a.b (binds even tighter than unary)
 .const LBP_FORCE   = 1       // rbp bit 0: the caller forces the result
 .errorif ((LBP_RHS | LBP_ASSIGN | LBP_COMMA | LBP_OR | LBP_AND | LBP_CMP | LBP_BITOR | LBP_BITXOR | LBP_BITAND | LBP_SHIFT | LBP_PLUS | LBP_TIMES | LBP_UNARY | LBP_POWER | LBP_INDEX) & LBP_FORCE) != 0, "LBP levels must be even"
-.const LBP_DICT    = $80     // lbp_table flag: `<` `>` `<<` `>>` — no binding
-                             // power directly inside a dict literal (_lbp_cur)
 
 // -----------------------------------------------------------------------------
 // parser_exec — lex + parse + run a TYPE_STR source in the scope the caller
@@ -967,24 +965,9 @@ _expr_rts:
 
 // _lbp_cur — left binding power of the current token.
 //   out: X = LEX_TOKEN_KIND, A = lbp (flags are NOT set from A).
-//   clobbers: Y.
-// `<` `>` `<<` `>>` are marked LBP_DICT in lbp_table: directly inside a dict
-// literal (bracket depth lex_pdepth == the literal's own, lex_dict_lvl - 1)
-// they bind nothing, so `>` ends a value instead of comparing. Anywhere
-// deeper — `(1<2)`, `F(A>B)`, `[X>>1]`, a function body — they are the usual
-// operators. Both bytes are lexer state: saved by lexer_save, reset by
-// lexer_init, so neither a call nor an error can leave them stale.
 _lbp_cur:
     ldx LEX_TOKEN_KIND
     lda lbp_table,x
-    bpl !+
-    and #$FF - LBP_DICT
-    ldy lex_dict_lvl
-    dey
-    cpy lex_pdepth
-    bne !+
-    lda #LBP_TERM
-!:
     rts
 
 // _want_lazy — after an operand that can be an assignment target (a name,
@@ -1034,22 +1017,24 @@ _wl_lazy:
 //   in:  A = rbp (the same convention as expr_a).
 //   out: the lexer is past the expression. RV is unchanged.
 //   clobbers: A, X, Y, B5, B6 — B7 and the rest of the W/B file are kept.
-// No frame; nothing allocates. A dict literal nests on the HW stack.
+// No frame; nothing allocates, nothing nests.
 //
-// A state machine with bracket depth:
+// A state machine:
 //   - NUD phase: consume any prefix unaries (+ - not ~), then the base value
-//     (an atom, an open bracket → balanced skip, or `<` → dict literal).
-//   - LED phase: while lbp[current] > rbp at depth 0, consume the operator
-//     and go back to the NUD phase. `(` and `[` as LEDs (call / subscript)
-//     are skipped balanced; `.` takes the following name.
+//     (an atom, or an open bracket → balanced skip: a parenthesis, a list
+//     or dict literal).
+//   - LED phase: while lbp[current] > rbp, consume the operator and go back
+//     to the NUD phase. `(` and `[` as LEDs (call / subscript) are skipped
+//     balanced; `.` takes the following name.
+// A balanced skip counts nothing itself: the lexer does (lex_pdepth, the
+// brackets open at the current token), so the matching closer is the first
+// token at which the count is back to what it was before the opener.
 //
 // Nothing is skipped below LBP_ASSIGN (a condition, an operand), so an
 // assignment never has to be: `=` ends the skip like any terminator.
 // -----------------------------------------------------------------------------
 skip_expr_a:
     sta B6                            // B6 = the rbp
-    lda #0
-    sta B5                            // B5 = bracket depth
 
     // ----- NUD phase: prefix unaries -----
 _skipe_prefix:
@@ -1068,8 +1053,6 @@ _skipe_eat_prefix:
 
     // ----- NUD phase: base value -----
 _skipe_atom:
-    cpx #TK_LT
-    beq _skipe_dict                   // `<` where a value starts: dict literal
     cpx #TK_LPAREN
     beq _skipe_open
     cpx #TK_LBRACK
@@ -1078,33 +1061,20 @@ _skipe_atom:
     jsr lexer_next
     jmp _skipe_after
 
+    // ----- balanced skip: the current token is `(` or `[` -----
 _skipe_open:
-    inc B5
-    jsr lexer_next
-    // fall into _skipe_inside
-
-    // ----- balanced skip while depth > 0 -----
-_skipe_inside:
-    .errorif TK_RPAREN != TK_LPAREN + 1 || TK_LBRACK != TK_LPAREN + 2 || TK_RBRACK != TK_LPAREN + 3, "skip_expr_a: ( ) [ ] are four consecutive kinds, open = even"
-    lda LEX_TOKEN_KIND
-    beq _skipe_done                   // EOF: malformed — bail
-    sec
-    sbc #TK_LPAREN
-    cmp #4
-    bcs _skipe_eat                    // no bracket
-    lsr                               // C = 1: a closing one
-    bcs !+
-    inc B5
-    bne _skipe_eat                    // always
+    ldy lex_pdepth                    // (the opener is counted)
+    dey
+    sty B5                            // B5 = the brackets open outside it
 !:
-    dec B5
     jsr lexer_next
-    lda B5
-    bne _skipe_inside
-    beq _skipe_after                  // depth back to 0: the LED phase
-_skipe_eat:
-    jsr lexer_next
-    jmp _skipe_inside
+    lda LEX_TOKEN_KIND
+    beq _expr_nonud                   // the source ends inside it: ERR_SYNTAX
+    lda lex_pdepth
+    cmp B5
+    bne !-
+    jsr lexer_next                    // the closer
+    // fall into _skipe_after
 
     // ----- LED phase: terminator check + dispatch -----
 _skipe_after:
@@ -1133,46 +1103,6 @@ _skipe_dot:
 
 _skipe_done:
     rts
-
-    // ----- dict literal: `<` [key `:` value {`,` key `:` value}] `>` -----
-    // Mirrors nud_dict_lt: keys and values are skipped as expressions (rbp
-    // LBP_COMMA) with the literal's level set, so its own `>` ends a value
-    // while a comparison inside brackets does not. The outer level and our
-    // rbp wait on the HW stack.
-_skipe_dict:
-    lda B6
-    pha
-    lda lex_dict_lvl
-    pha
-    ldx lex_pdepth
-    inx
-    stx lex_dict_lvl
-    jsr lexer_next                    // consume `<`
-_skipe_dict_loop:
-    jsr _dict_split_rshift
-    lda LEX_TOKEN_KIND
-    beq _skipe_dict_close             // EOF: malformed — bail
-    cmp #TK_GT
-    beq _skipe_dict_close
-    cmp #TK_COLON
-    beq _skipe_dict_sep
-    cmp #TK_COMMA
-    beq _skipe_dict_sep
-    lda #LBP_COMMA
-    jsr skip_expr_a                   // a key or a value (eats >= 1 token)
-    jmp _skipe_dict_loop
-_skipe_dict_sep:
-    jsr lexer_next
-    jmp _skipe_dict_loop
-_skipe_dict_close:
-    pla
-    sta lex_dict_lvl                  // (before the token after `>` is lexed)
-    jsr lexer_next                    // consume `>` (at EOF: stays there)
-    pla
-    sta B6
-    lda #0
-    sta B5
-    jmp _skipe_after
 
 // -----------------------------------------------------------------------------
 // num_pair — which routine do the two operands of an arithmetic operator
@@ -1540,112 +1470,6 @@ _item_push:
     jmp rs_check                    // ERR_STACK when RS is nearly full
 
 // -----------------------------------------------------------------------------
-// nud_dict_lt — dict literal `<key: value, ...>`.  `<>` is an empty dict.
-//
-// We use angle brackets, NOT curly braces, because the C64 character ROM has
-// no `{` `}` glyphs in either charset (PETSCII $7B and $7D map to graphic
-// blocks). Source-level `{...}` is no longer accepted; `<...>` is THE dict
-// syntax. Repr also emits `<...>`.
-//
-// Ambiguity with comparison `<` `>`: the parser dispatches based on
-// position. In nud position (no left operand) `<` opens a dict literal; in
-// led position `<` is the less-than comparison.
-//
-// To prevent `>` from being parsed as comparison while we're reading dict
-// keys/values, expr_a gives `<` `>` `<<` `>>` no binding power while
-// the bracket depth is the literal's own (_lbp_cur). A comparison or shift
-// inside a value therefore needs brackets of some kind: `<a: (1<2)>`,
-// `<a: f(1<2)>`, `<a: [x>>1]>`.
-//
-// Nested dicts: the lexer would otherwise greedily coalesce `>>` into
-// TK_RSHIFT and `<<` into TK_LSHIFT. At each point in nud_dict_lt where we
-// expect a `>`, we call _dict_split_rshift to split the paired token in
-// place: replace TK_RSHIFT with TK_GT and back LEX_PTR up by 1 so the
-// leftover char re-lexes on the next advance.
-// -----------------------------------------------------------------------------
-// _dict_split_rshift — if current token is TK_RSHIFT (`>>`), shrink it to a
-// single TK_GT. (`>=` is left alone: `<k: a>=b>` is a comparison, so a
-// literal directly followed by `==` needs a space: `<1:2> == d`.) LEX_PTR is reset to point at the second `>` so the next
-// lexer_next picks it up. Preserves all registers; never panics.
-_dict_split_rshift:
-    lda LEX_TOKEN_KIND
-    cmp #TK_RSHIFT
-    bne !done+
-    lda #TK_GT
-    sta LEX_TOKEN_KIND
-    clc
-    lda LEX_TOKEN_START
-    adc #1
-    sta LEX_TOKEN_END
-    sta LEX_PTR
-    lda LEX_TOKEN_START+1
-    adc #0
-    sta LEX_TOKEN_END+1
-    sta LEX_PTR+1
-!done:
-    rts
-
-nud_dict_lt:
-
-    // From here on `<` `>` `<<` `>>` at this bracket depth are ours (see
-    // _lbp_cur). The outer literal's level waits on the HW stack. The current
-    // token is the opening `<`, so lex_pdepth is exact (no bracket lookahead).
-    lda lex_dict_lvl
-    pha
-    ldx lex_pdepth
-    inx
-    stx lex_dict_lvl
-
-    jsr lexer_next                // consume '<'
-    jsr dict_alloc                // RV = empty dict
-    rs_push(RV)                   // RS: [dict]
-
-    jsr _dict_split_rshift        // `>>` → `>` if empty-dict close stuck
-    lda LEX_TOKEN_KIND
-    cmp #TK_GT
-    beq _ndc_close                // empty `<>`
-
-_ndc_loop:
-    // Push a dict copy so dict_set's 3-arg consume leaves the persistent
-    // reference (RS slot 1) intact for the next iteration.
-    jsr rs_dup  // RS: [dict, dict_copy]
-
-    // Parse key — rbp=LBP_COMMA so `,` doesn't bind here.
-    jsr expr_value_comma          // force key to value
-    rs_push(RV)                   // RS: [dict, dict_copy, key]
-
-    lda #TK_COLON
-    jsr lexer_advance
-
-    // Parse value.
-    jsr expr_value_comma          // force value
-    rs_push(RV)                   // RS: [dict, dict_copy, key, value]
-
-    jsr dict_set                  // consumes 3 → RS: [dict]
-
-    jsr _dict_split_rshift        // `>>` after value → `>` close + leftover `>`
-    lda LEX_TOKEN_KIND
-    cmp #TK_COMMA
-    bne _ndc_close
-    jsr lexer_next                // consume ','
-    jsr _dict_split_rshift        // `>>` after `,` → close
-    // Trailing comma `<a: 1,>` is allowed.
-    lda LEX_TOKEN_KIND
-    cmp #TK_GT
-    bne _ndc_loop
-
-_ndc_close:
-    // The outer literal's level again — BEFORE the token after `>` is lexed:
-    // a line end there is white space only if something is still open
-    // (lexer: _lh_newline).
-    pla
-    sta lex_dict_lvl
-    lda #TK_GT
-    jsr lexer_advance
-    rs_pop(RV)
-    rts
-
-// -----------------------------------------------------------------------------
 // Comparison LEDs — <, <=, >, >=, ==, !=. One body: the entry loads the mask
 // of the val_cmp results that mean TRUE (lt = 1, eq = 2, gt = 4), which waits
 // on the HW stack while the RHS is parsed. Expression context, no frame; two
@@ -1910,42 +1734,105 @@ _lin_dict:
     jmp rv_bool_a
 
 // -----------------------------------------------------------------------------
-// nud_lbrack — list literal `[a, b, c]`. Handles empty `[]` too.
-// Expression context, no frame: the list being built is on RS.
+// nud_lbrack — `[` where a value starts: a list or a dict literal.
+//
+//   []              the empty list        [a, b, c]         a list
+//   [:]             the empty dict        [k: v, k2: v2]    a dict
+//
+// What follows the first item decides: a `:` makes it the first key. A
+// trailing comma is allowed in both; mixing the two (`[1, 2: 3]`) is
+// ERR_SYNTAX. Square brackets for both because the C64 has no `{` `}`, and
+// because a bracket the lexer counts (lex_pdepth) needs no help from here:
+// a line end inside it is white space, and `<` `>` are only ever operators.
+// In LED position `[` is a subscript or a slice (led_lbrack) — `c[:]` is
+// the whole of c, not a dict.
+//
+// Expression context, no frame: the container being built is on RS. Nothing
+// is allocated before the first item has shown which one it is.
 // -----------------------------------------------------------------------------
 nud_lbrack:
     jsr lexer_next                    // consume '['
-    lda #0
-    jsr list_alloc                    // RV = empty list
-    rs_push(RV)                       // root + accumulator: RS top = list
-
     lda LEX_TOKEN_KIND
     cmp #TK_RBRACK
-    beq _nlb_done                     // empty list
+    beq _nlb_empty_list
+    cmp #TK_COLON
+    beq _nlb_empty_dict
+
+    jsr expr_value_comma              // the first item — or the first key
+    jsr rs_push_rv                    // RS: [first]
+    lda LEX_TOKEN_KIND
+    cmp #TK_COLON
+    php                               // Z = 1: a dict
+    beq !+
+    lda #0
+    jsr list_alloc                    // RV = an empty list (the item is rooted)
+    jmp !under+
+!:
+    jsr dict_alloc                    // RV = an empty dict (the key is rooted)
+!under:
+    // RS: [first] → [container, container, first]: list_append and dict_set
+    // consume the container with the item, so a second reference to it goes
+    // under every one. (first is off RS for three calls: nothing allocates.)
+    jsr rs_pop_w0
+    jsr rs_push_rv
+    jsr rs_push_rv
+    jsr rs_push_w0
+    plp
+    bne _nlb_append
+
+    // A dict: dict_set takes [dict, key, value] and consumes all three. The
+    // current token is the `:` after the key.
+_nlb_value:
+    lda #TK_COLON
+    jsr lexer_advance
+    jsr expr_value_comma              // the value
+    jsr rs_push_rv                    // RS: [dict, dict, key, value]
+    jsr dict_set                      // consumes 3 → RS: [dict]
+    jsr _nlb_more
+    beq _nlb_done
+    jsr rs_dup                        // RS: [dict, dict]
+    jsr expr_value_comma              // the next key
+    jsr rs_push_rv                    // RS: [dict, dict, key] (leaves Z clear)
+    bne _nlb_value                    // always
 
 _nlb_loop:
-    // Parse element expression at LBP_COMMA so `,` doesn't bind to led_comma.
+    // The element at LBP_COMMA, so `,` doesn't bind to led_comma.
     jsr expr_value_comma              // RV = element value
-
-    // Append: list_append wants RS [list, child]. We have [list]; push a
-    // duplicate, then the child.
     jsr rs_dup
-    rs_push(RV)
-    jsr list_append                   // consumes 2 args; original list (RS slot) untouched
-
-    lda LEX_TOKEN_KIND
-    cmp #TK_COMMA
-    bne _nlb_done
-    jsr lexer_next                    // consume ','
-    // Accept trailing comma: `[1, 2,]` → list of [1, 2].
-    lda LEX_TOKEN_KIND
-    cmp #TK_RBRACK
+    jsr rs_push_rv                    // RS: [list, list, item]
+_nlb_append:
+    jsr list_append                   // consumes 2 → RS: [list]
+    jsr _nlb_more
     bne _nlb_loop
-
 _nlb_done:
     lda #TK_RBRACK
     jsr lexer_advance                 // consume ']' (anything else: ERR_SYNTAX)
-    jmp rs_pop_rv                     // RV = the assembled list
+    jmp rs_pop_rv                     // RV = the assembled container
+
+_nlb_empty_list:
+    lda #0
+    jsr list_alloc
+    jmp lexer_next                    // consume ']' (RV is kept)
+
+_nlb_empty_dict:
+    jsr lexer_next                    // consume ':'
+    jsr dict_alloc
+    lda #TK_RBRACK
+    jmp lexer_advance                 // consume ']' (RV is kept)
+
+// After an item: Z = 0 if another one follows — its comma is consumed; a
+// comma before the `]` is a trailing one.
+_nlb_more:
+    lda LEX_TOKEN_KIND
+    cmp #TK_COMMA
+    bne !+
+    jsr lexer_next                    // consume ','
+    lda LEX_TOKEN_KIND
+    cmp #TK_RBRACK
+    rts
+!:
+    lda #0
+    rts
 
 // -----------------------------------------------------------------------------
 // led_lparen — `(` as an LED: the LHS is being called.
@@ -2424,6 +2311,9 @@ led_lbrack:
     rs_push(RV)                       // RS: [..., container]
 
     jsr lexer_next                    // consume '['
+    lda LEX_TOKEN_KIND
+    cmp #TK_COLON
+    beq _llb_from0                    // `a[:stop]`
     jsr expr_sub_value_comma          // RV = forced index
 
     // Slice form: `a[start:stop]`?
@@ -2473,11 +2363,28 @@ _llb_sub:
 
 // Slice form. Entry: RS top = container, RV = start handle, `:` is the
 // current token. RS entering array_slice: [container, start, stop (top)].
+// Either end may be left out: `a[:n]` starts at INT_0, `a[n:]` stops at
+// INT_MAX, which array_slice clips to the length like any bound past the end.
+_llb_from0:
+    lda #<INT_0
+    ldx #>INT_0
+    jsr rs_push_const_ax              // RS: [container, 0] (leaves Z clear)
+    bne !stop+                        // always
 _llb_slice:
-    rs_push(RV)                       // RS: [container, start]
+    jsr rs_push_rv                    // RS: [container, start]
+!stop:
     jsr lexer_next                    // consume ':'
+    lda LEX_TOKEN_KIND
+    cmp #TK_RBRACK
+    bne !+
+    lda #<INT_MAX                     // `a[start:]`: to the end
+    ldx #>INT_MAX
+    jsr rs_push_const_ax              // (leaves Z clear)
+    bne !close+                       // always
+!:
     jsr expr_value_0                  // force stop (e.g. a variable/expression)
-    rs_push(RV)                       // RS: [container, start, stop]
+    jsr rs_push_rv                    // RS: [container, start, stop]
+!close:
     lda #TK_RBRACK
     jsr lexer_advance                 // consume ']'
     jmp array_slice                   // consumes 3; RV = the new STR/LIST/TUPLE
@@ -3022,14 +2929,13 @@ nud_lo:
     .byte <nud_name                             // TK_NAME
     .byte <nud_lparen                           // TK_LPAREN
     .byte <nud_recover                          // TK_RPAREN
-    .byte <nud_lbrack                           // TK_LBRACK (list literal)
+    .byte <nud_lbrack                           // TK_LBRACK (list / dict literal)
     .fill TK_PLUS - TK_LBRACK - 1, <nud_recover
     .byte <nud_plus                             // TK_PLUS
     .byte <nud_minus                            // TK_MINUS
     .fill TK_TILDE - TK_MINUS - 1, <nud_recover
     .byte <nud_tilde                            // TK_TILDE
-    .byte <nud_dict_lt                          // TK_LT (dict literal `<...>`)
-    .fill TK_NOT - TK_LT - 1, <nud_recover
+    .fill TK_NOT - TK_TILDE - 1, <nud_recover
     .byte <nud_not                              // TK_NOT
     .byte <nud_true                             // TK_TRUE
     .byte <nud_false                            // TK_FALSE
@@ -3051,8 +2957,7 @@ nud_hi:
     .byte >nud_minus
     .fill TK_TILDE - TK_MINUS - 1, >nud_recover
     .byte >nud_tilde
-    .byte >nud_dict_lt
-    .fill TK_NOT - TK_LT - 1, >nud_recover
+    .fill TK_NOT - TK_TILDE - 1, >nud_recover
     .byte >nud_not
     .byte >nud_true
     .byte >nud_false
@@ -3155,15 +3060,15 @@ lbp_table:
     .byte LBP_TIMES                                // TK_DSLASH
     .byte LBP_TIMES                                // TK_PERCENT
     .byte LBP_POWER                                // TK_POWER
-    .byte LBP_SHIFT | LBP_DICT                     // TK_LSHIFT
-    .byte LBP_SHIFT | LBP_DICT                     // TK_RSHIFT
+    .byte LBP_SHIFT                                // TK_LSHIFT
+    .byte LBP_SHIFT                                // TK_RSHIFT
     .byte LBP_BITAND                               // TK_AMP
     .byte LBP_BITOR                                // TK_PIPE
     .byte LBP_BITXOR                               // TK_CARET
     .byte LBP_TERM                                 // TK_TILDE
-    .byte LBP_CMP | LBP_DICT                       // TK_LT
+    .byte LBP_CMP                                  // TK_LT
     .byte LBP_CMP                                  // TK_LE
-    .byte LBP_CMP | LBP_DICT                       // TK_GT
+    .byte LBP_CMP                                  // TK_GT
     .byte LBP_CMP                                  // TK_GE
     .byte LBP_CMP                                  // TK_EQ
     .byte LBP_CMP                                  // TK_NEQ

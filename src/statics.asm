@@ -31,6 +31,15 @@ INT_0:
     .byte TYPE_INT           // H_TYPE
     .byte 0                  // H_FLAGS
 
+// INT_MAX — the largest INT: the stop of an open slice `a[n:]` (led_lbrack),
+// which array_slice clips to the container's length.
+INT_MAX:
+    .word $FFFF
+    .word $7FFF
+    .word 0
+    .byte TYPE_INT
+    .byte 0
+
 // INT_1 — unit value, loop counters, sign markers.
 INT_1:
     .word 1
@@ -195,9 +204,9 @@ BUILTIN_FN:
     .byte 0
 
 // (A container's brackets, separators and quotes are bytes of the renderer:
-// `[1,2]`, `(1,)`, `<'A':1>` — no space after a separator, on a 40-column
-// screen every column counts; angle brackets for a dict, the C64 character
-// ROM has no `{` `}`. See render, print.asm.)
+// `[1,2]`, `(1,)`, `['A':1]` — no space after a separator, on a 40-column
+// screen every column counts; square brackets for a dict too, the C64
+// character ROM has no `{` `}`. See render, print.asm.)
 
 // The link key "^" (PETSCII up-arrow): a function call's scope maps it to
 // ROOT_SCOPE and scope_find walks it; an object maps it to its prototype
