@@ -161,7 +161,7 @@ def test_for_target(h, src, want):
 
 def test_for_binds_a_bound_name_without_a_frame(h, built):
     """From the second iteration on the loop variable is bound: its value goes
-    into the entry's pair (assign_x), with no dict_set and no frame."""
+    into the entry's pair (assign), with no dict_set and no frame."""
     src = 'N=0\nFOR C IN "%s":\n N+=1\n'
     short = _count(_fresh(built), src % "AB", ["dict_set", "preamble"])
     long = _count(_fresh(built), src % "ABCDEFGHIJKLMNOP", ["dict_set", "preamble"])

@@ -551,19 +551,10 @@ _sfor_loop:
     lda (W0),y
     cmp #TYPE_STR
     bne _sfor_elem
-    // A string: the byte at the index as a fresh 1-char string (read before
-    // the allocation, so no pointer has to survive it).
-    clc
-    lda W2
-    adc B5
-    sta W2
-    lda W2+1
-    adc B7
-    sta W2+1
-    ldy #0
-    lda (W2),y
-    sta B0
-    jsr str_alloc_1_b0              // RV = the 1-char STR
+    // A string: the byte at the index as a fresh 1-char string.
+    lda B5
+    ldx B7
+    jsr str_char                    // RV = the 1-char STR
     jmp _sfor_bind
 _sfor_elem:
     cmp #TYPE_DICT
@@ -579,7 +570,7 @@ _sfor_bind:
     pha                             // the index: off the W/B file from here
     jsr rs_over                     // RS: [target, container, target]
     jsr rs_push_rv
-    jsr assign_x                    // consumes 2; a bound name costs no frame
+    jsr assign                      // consumes 2
 _sfor_body:
     jsr lexer_reload                // back to the body
     jsr parser_suite
@@ -638,8 +629,8 @@ _sfor_dict:
     pha
     lda B7
     pha
-    jsr assign_x
-    jsr assign_x
+    jsr assign
+    jsr assign
     jmp _sfor_body
 _sfor_dtuple:
     ldy #1
@@ -687,7 +678,7 @@ _sft:
     jsr _sft_int                    // RV = START
     jsr rs_dup                      // RS: [target, target]
     jsr rs_push_rv
-    jsr assign_x                    // RS: [target]
+    jsr assign                      // RS: [target]
     lda #TK_TO
     jsr lexer_advance
     jsr _sft_int                    // RV = END
@@ -764,7 +755,7 @@ _sft_body:
     jmp _sft_test_rs
 
     // Any other target (`o.a`, `c[i]`, a name of an outer scope): eval reads
-    // it, assign_x writes it.
+    // it, assign writes it.
 _sft_any:
     jsr _sft_cur                    // RV = the target's value
     jsr rs_push_rv
@@ -775,7 +766,7 @@ _sft_any:
     jsr rs_peek_at_w0
     jsr rs_push_w0
     jsr rs_over                     // RS: [target, end, step, next, target, next]
-    jsr assign_x                    // RS: [target, end, step, next]
+    jsr assign                      // RS: [target, end, step, next]
     jmp _sft_test_rs
 
 // The loop is over; the flags are _loop_flow's. The IN loop's exits do the
@@ -1224,11 +1215,10 @@ _infix_rhs:
     jsr expr_value                    // RV = RHS value
     jmp rs_push_rv                    // RS: [..., LHS_v, RHS_v]
 
-// Force LHS (lazy NAME/REF/SUB → value; eval is idempotent on values) and
-// return A = the operator's lbp.
+// Force the LHS where it lies (a lazy tuple, a parenthesised target → its
+// value; a value costs the type test) and return A = the operator's lbp.
 _infix_lhs:
-    jsr eval                          // consumes RS top (lazy LHS), RV = value
-    rs_push(RV)                       // RS: [..., LHS_v]
+    jsr eval_top                      // RS: [..., LHS_v]; RV = it
     jmp _lbp_cur                      // X = token kind, A = its lbp
 
 // -----------------------------------------------------------------------------
@@ -1702,8 +1692,7 @@ led_is:
     jsr lexer_next                    // consume `is`
 
     // Force LHS to a real handle (lazy NAME(a) handle != value handle).
-    jsr eval
-    jsr rs_push_rv                    // RS: [LHS]
+    jsr eval_top                      // RS: [LHS]
 
     lda LEX_TOKEN_KIND
     cmp #TK_NOT
@@ -1920,8 +1909,7 @@ led_lparen:
 
 _llp_framed:
     preamble_args(1)             // the callee on RS
-    jsr eval                        // consumes it; RV = its value
-    jsr rs_push_rv                  // RS: [callee] — the frame's argument again
+    jsr eval_top                    // RS: [callee], forced; RV = it
     ldy #H_TYPE
     lda (RV),y
     cmp #TYPE_CODE
@@ -2183,7 +2171,7 @@ _cd_arity:
 // Algorithm:
 //   1. Save current CURRENT_SCOPE on RS (root).
 //   2. Allocate new scope dict, set CURRENT_SCOPE.
-//   3. Parse `(name=value, ...)`, scope_set each name→value (now into new scope).
+//   3. Parse `(name=value, ...)`, scope_set_x each name→value (now into new scope).
 //   4. Save outer lexer state on FS.
 //   5. Push body string handle on RS, lexer_init on it.
 //   6. Run the statements (run_stmts) until EOF or a RETURN.
@@ -2248,7 +2236,7 @@ _llp_s_args_done:
 
     // Bind: call scope_set_x B7 times. Each call consumes the (name, value)
     // pair on top — pushes were name-then-value, so RS top = value, slot 1
-    // = name, exactly what scope_set expects. No frame per argument.
+    // = name, exactly what scope_set_x expects. No frame per argument.
 _llp_s_bind_loop:
     lda B7
     beq _llp_s_bind_done
@@ -2365,8 +2353,7 @@ _llp_s_unspilled:
 // -----------------------------------------------------------------------------
 led_lbrack:
     // Force LHS — `a[i]` requires a's container value.
-    jsr eval                          // consumes 1; RV = forced container
-    rs_push(RV)                       // RS: [..., container]
+    jsr eval_top                      // RS: [..., container]
 
     jsr lexer_next                    // consume '['
     lda LEX_TOKEN_KIND
@@ -2404,15 +2391,7 @@ _llb_lazy:
     lda #LBP_RHS
     jsr expr_sub_value                // RV = the value; B7 is kept
     jsr rs_push_rv                    // RS: [container, index, value]
-    lda RV
-    pha
-    lda RV+1
-    pha
-    jsr sub_write                     // consumes 3
-    pla
-    sta W0+1
-    pla
-    sta W0                            // W0 = the value, for _assign_rv
+    jsr sub_write                     // consumes 3; W0 = the value
     jmp _assign_rv
 _llb_sub:
     // Any other target (`c[i] += 1`, a tuple item, a `for` target):
@@ -2468,8 +2447,7 @@ _llb_slice:
 // -----------------------------------------------------------------------------
 led_dot:
     // Force LHS — `a.b` requires a's value, not the lazy NAME(a).
-    jsr eval                        // consumes 1; RV = forced LHS value
-    rs_push(RV)                     // RS: [..., obj]
+    jsr eval_top                    // RS: [..., obj]
 
     jsr lexer_next                  // consume `.`
     // The attribute's name: a name token, or a keyword — after a `.` it is
@@ -2773,8 +2751,8 @@ _nn_as_attr_new:
     jmp _nn_as_set
 
 _nn_lazy:
-    // A TYPE_NAME object with the span's bytes: `eval` routes it to
-    // scope_find, `assign` to scope_set.
+    // A TYPE_NAME object with the span's bytes: `eval` reads the name
+    // through it, `assign` binds it.
     jsr _span_str
     ldy #H_TYPE
     lda #TYPE_NAME
@@ -2854,8 +2832,7 @@ led_assign:
 // RV = the value, RS top = the target, B7 = the assignment's rbp.
 _assign_store:
     jsr rs_push_rv                  // RS: [target, value]
-    jsr rv_to_w0
-    jsr assign                      // consumes 2; keeps the W/B file
+    jsr assign                      // consumes 2; W0 = the value, B7 is kept
 // _assign_rv — the value of an assignment as an expression.
 //   in:  W0 = the value just assigned, B7 = the rbp the assignment was parsed
 //        at.

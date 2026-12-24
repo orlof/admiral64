@@ -356,9 +356,11 @@ The routines below exist so that a sequence is written once. Reach for them befo
 | `list_new`, `array_new_cap` (array) | An empty list / an empty container of a type, with room; no frame, no W/B register |
 | `_is_seq_type` (array) | Z = 1 for a STR / LIST / TUPLE type tag |
 | `div10_b0` (int_util) | B0..B3 /= 10, A = the remainder; byte-wise, leading zero bytes are free |
-| `assign_x`, `dict_put_rs` (assign, dict) | Store into a name already bound in the current scope without `dict_set`; the value on RS top into the entry `dict_find` found |
+| `dict_put_rs` (dict) | The value on RS top into the entry `dict_find` found: what a store into a bound name or an existing key comes to (`assign`, `nud_name`, `dict_set_x`) |
 | `dict_set_x`, `dict_ins_x`, `scope_set_x` (dict, scope) | A dict store with no frame (keeps `B7`, `W0` = the value); the insert alone at the place the caller's own search left in `RV`; a name bound in the current scope the same way |
 | `name_find` (assign) | The entry of a name (a `TYPE_NAME` handle) in the current scope, as `dict_find` returns it |
+| `eval`, `eval_rv`, `eval_top` (assign) | Force a possibly lazy handle: RS top taken off / `RV` / RS top in place (a LED's left operand). A value costs the type test; nothing builds a frame |
+| `assign` (assign) | Store through any target: RS `[target, value]`, `W0` = the value afterwards, `B7` kept, no frame |
 | `_arg_cell` (builtins) | Arguments 0 and 1 as a screen cell, clipped |
 | `_disk_name`, `_disk_cmd`, `_disk_end` (builtins) | A checked file name; a DOS command with its status; close + status |
 | `kbd_getin` (keyboard) | One non-blocking KERNAL `GETIN` with the bank flip; leaf |
@@ -375,11 +377,14 @@ The routines below exist so that a sequence is written once. Reach for them befo
 | `array_slice` (array) | Slices for lists, tuples and strings |
 | `mem_zero_w2`, `mem_copy_down`, `mem_copy_up` (mem) | Page-wise fill / forward copy / backward copy (a destination above its source) |
 | `alloc_str` (alloc), `_fp_alloc` (float), `str_alloc_1_b0` (str) | Allocation with the type preset |
+| `str_char` (str) | One byte of a string (W2 = its bytes, A:X = the offset) as a fresh 1-char string: `S[i]`, `FOR C IN S` |
+| `tuple_from_rs`, `seq_from_rs` (tuple) | The top N words of RS as a tuple / as an object of type X (`TYPE_REF`, `TYPE_SUB`); no frame |
 | `expr_value`, `expr_value_0`, `expr_value_comma` (parser) | Parse one expression and force it to a value; W/B are clobbered |
 | `expr_sub`, `expr_sub_value`, `expr_sub_value_comma` (parser) | The same for a caller that keeps a counter or a flag in B7 |
 | `_want_lazy` (parser) | After a name, `o.a` or `c[i]`: must it stay a lazy target, or is it only read? |
 | `_name_span`, `_span_str` (parser) | The current name token as bytes + length; a span of the source as a `TYPE_STR` |
 | `sub_read` (assign) | `container[key]` without a lazy object: W0, W1 → RV (a dict's own entries; no prototype chain) |
+| `sub_write` (assign) | `container[key] = value` from RS `[container, key, value]`; `W0` = the value afterwards |
 | `dict_attr`, `dict_proto` (dict) | A name / a key along the `"^"` prototype chain, no frame |
 | `rv_none`, `rv_true`, `rv_false`, `rv_bool_a`, `_rv_set_ax` (parser) | Set `RV` to a static / to A:X and return |
 | `fs_carve` (preamble) | `FSP` -= A, `ERR_STACK` below `fs_floor` and nothing written: every block FS gives out — a frame, a lexer snapshot, the HW-stack spill |
@@ -513,7 +518,11 @@ A plain `=` needs no lazy object at all: `NAME = expr` is done by `nud_name`, `o
 
 A tuple built from an expression list may hold lazy items (`A, B = ...`), so `led_comma` / `nud_lparen` mark it `FLAG_LAZY` (`H_FLAGS`); `eval` walks only a marked tuple, replaces its items by their values and clears the mark. A tuple that is a value — from a variable, a call, a container — passes through `eval`'s frameless front untouched.
 
-Both have a frameless front: `eval` (and `eval_rv`, the same for a handle already in `RV`) hands anything that is not lazy straight back, and `assign` to a plain name goes directly to `scope_set`, which re-stacks RS in place for `dict_set`. Only the lazy types and the subscript / tuple targets take the V4' paths; `_ev_sub` reads through `sub_read`, the same routine `led_lbrack` uses directly.
+**Nothing here builds a frame.** `eval` has three entries — RS top taken off, `eval_rv` for a handle already in `RV`, and `eval_top`, which forces RS top where it lies (every LED that goes on with its left operand on RS: the operators, `[`, `.`, a call) — and hands anything that is not lazy straight back after a type test. A lazy name is `scope_find` on its bytes, a `TYPE_REF` is `dict_proto`, a `TYPE_SUB` falls into `sub_read`, the routine `led_lbrack` uses directly; a lazy tuple is walked with its index on the HW stack and itself on RS (an item's read may allocate), and a tuple inside it is one more turn on the HW stack. `assign` is the mirror image: a name is searched for once in the current scope (`name_find`) and its entry gets the value (`dict_put_rs`), or a new entry is inserted where the search missed (`dict_ins_x`); a `TYPE_REF` / `TYPE_SUB` is unpacked onto RS for `sub_write`; a tuple is a pattern — the value must be a list or a tuple of the same length (`ERR_ARITY`, compared as words) — assigned item by item by `assign` itself. Both run in their caller's register file (W0..W3 / B0..B6 are scratch there), keep `B7`, and `assign` / `sub_write` leave `W0` = the value for `_assign_rv`.
+
+**A lazy object never becomes a value.** Nothing stores one in a container or binds a name to one: `eval` would take it for a target and read through it. So a name that `assign` binds for the first time (an item of `A, B = ...`, a `FOR` target) gets a `TYPE_STR` copy of the name as its key (`str_part`), never the `TYPE_NAME` itself — which, for a `FOR` target, is used again on every turn. Every key of a scope is a string, whatever bound it; `dict_find`, the renderer and `val_cmp` know no stored `TYPE_NAME`. And a string is no target: `"X" = 1` is `ERR_TYPE`.
+
+One consequence of the lazy items is visible: the names and elements of a comma list are read when the list is forced, after every call in it has run — `T = X, F()` sees the `X` that `F` left behind (a list literal `[X, F()]` reads `X` first: its items are forced one by one).
 
 ### Scopes (`scope.asm`)
 

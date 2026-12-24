@@ -52,6 +52,10 @@ PROGS = {
     # STR / PRINT of containers.
     "render": 'L=[]\nFOR I=0 TO 39: L.APPEND(I)\nD=["A":1,"B":[1,2],"C":(3,"X")]\nI=0\nWHILE I<4:\n    S=STR(L)\n    T=STR(D)\n    I+=1\n'
               'PRINT L\nPRINT D,LEN(S),LEN(T)\n',
+    # The lazy targets (assign.asm): `op=` on an element and an attribute,
+    # a pattern, a comma tuple as a value.
+    "target": 'L=[1,2,3,4]\nO=["V":1]\nA=1\nB=2\nI=0\nWHILE I<60:\n    L[2]+=I\n    O.V+=1\n'
+              '    A,B=B,A+B\n    T=A,L[0]\n    I+=1\nPRINT L[2],O.V,T\n',
     # Membership: a list of numbers, a list of strings, a dict, a string.
     "member": 'L=[]\nFOR I=0 TO 39: L.APPEND(I)\nW=["AB","CD","EF","GH"]\nD=["A":1,"B":2]\nN=0\nI=0\nWHILE I<40:\n'
               '    IF I IN L:\n        N+=1\n    IF "GH" IN W:\n        N+=1\n    IF "B" IN D:\n        N+=1\n'
@@ -70,7 +74,7 @@ ROUTINES = [
     "expression", "expr_inner", "nud_int", "nud_name", "int_parse_dec", "alloc", "alloc_inline_int",
     "int_enter2", "int_add", "int_mul", "val_cmp", "led_plus", "led_star", "led_lt", "led_eq",
     "led_assign", "led_augass", "led_dot", "led_lbrack", "led_lparen", "alloc_ref", "alloc_sub",
-    "_ev_lazy", "_nn_lazy", "assign", "scope_set", "dict_set", "scope_find", "scope_push_child",
+    "eval_top", "_nn_lazy", "assign", "sub_write", "dict_set", "scope_find", "scope_push_child",
     "heap_realloc", "lexer_get_token_as_string", "lexer_save", "lexer_restore", "lexer_init",
     "stmt_expression", "stmt_if", "stmt_while", "stmt_for", "stmt_return", "parser_suite",
     "gc_mark", "gc_sweep",

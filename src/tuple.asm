@@ -14,6 +14,8 @@
 
 // -----------------------------------------------------------------------------
 // tuple_from_rs — the top N items of RS as a TYPE_TUPLE, the deepest first.
+// seq_from_rs   — the same as an object of type X (the two-slot lazy targets
+//                 TYPE_REF / TYPE_SUB: alloc_ref, alloc_sub).
 //   in:  A = N (0..255). RS: [.., item 0, .., item N-1].
 //   out: RV = the tuple; the N items are off RS.
 //   clobbers: A, X, Y, W0..W3, B1. No frame.
@@ -23,8 +25,9 @@
 // they are).
 // -----------------------------------------------------------------------------
 tuple_from_rs:
-    sta B1                       // B1 = items left: RS top is item B1 - 1
     ldx #TYPE_TUPLE
+seq_from_rs:
+    sta B1                       // B1 = items left: RS top is item B1 - 1
     jsr _array_alloc_init        // RV = the tuple (keeps the W/B file)
     jsr rv_to_w0
 _tfr_loop:

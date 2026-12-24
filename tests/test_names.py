@@ -213,7 +213,7 @@ def _count(h, src, labels, max_steps=4_000_000):
 
 def test_reading_a_name_allocates_nothing(h, built):
     """Statements that only read names add no allocation at all — not a name
-    string, not a pair — and never take eval's framed path."""
+    string, not a pair — and never read through a lazy TYPE_NAME."""
     base = "A=1\nB=2\nL=[A,B]\n"
     reads = "A\nB\nL\nA\nB\nL\n"
     n0 = _count(h, base, ["alloc"])
@@ -222,9 +222,9 @@ def test_reading_a_name_allocates_nothing(h, built):
     mpu = MPU(); mpu.sp = 0xFF
     _load_prg(mpu, built[0])
     h2 = Harness(mpu=mpu, sym=_load_symbols(built[1])); _boot(h2)
-    n1 = _count(h2, base + reads, ["alloc", "_ev_lazy"])
+    n1 = _count(h2, base + reads, ["alloc", "_ev_name"])
     assert n1["alloc"] == n0["alloc"]
-    assert n1["_ev_lazy"] == 0
+    assert n1["_ev_name"] == 0
 
 
 def _fresh(built):
@@ -369,22 +369,27 @@ def test_eval_of_a_value_builds_no_frame(h):
     assert h.read_bytes(fsp - 22, 22) == [0x5A] * 22
 
 
-def test_assign_to_a_name_keeps_the_register_file(h):
+def test_assign_to_a_name_builds_no_frame(h):
+    """assign runs in its caller's register file: no FS frame, B7 kept (an
+    rbp, a counter), W0 = the value — for a new name and for a bound one."""
     scope = h.alloc_dict()
     h.write_word(0x42, scope)                  # CURRENT_SCOPE
     h.rs_push(scope)
     name = place_str(h, h.scratch, list(b"NAME"))
-    value = h.make_int(77)
-    for i in range(0x10, 0x20):
-        h.mpu.memory[i] = 0xA0 + i
-    want = list(h.mpu.memory[0x10:0x20])
-    rsp = h.read_word(RSP_ZP)
-    h.rs_push(name); h.rs_push(value)
-    h.call("assign")
-    assert list(h.mpu.memory[0x10:0x20]) == want
-    assert h.read_word(RSP_ZP) == rsp
+    h.mpu.memory[name + 6] = 0x2C              # H_TYPE = TYPE_NAME
     from test_dict import call_dict_get
-    assert call_dict_get(h, scope, name) == value
+    for n in (77, 78):
+        value = h.make_int(n)
+        h.mpu.memory[0x1F] = 0xB7              # B7
+        fsp, rsp = h.read_word(FSP_ZP), h.read_word(RSP_ZP)
+        h.write_bytes(fsp - 22, [0x5A] * 22)   # where a frame would go
+        h.rs_push(name); h.rs_push(value)
+        h.call("assign")
+        assert h.mpu.memory[0x1F] == 0xB7
+        assert h.read_word(0x10) == value      # W0
+        assert h.read_word(RSP_ZP) == rsp and h.read_word(FSP_ZP) == fsp
+        assert h.read_bytes(fsp - 22, 22) == [0x5A] * 22
+        assert call_dict_get(h, scope, name) == value
 
 
 # --- the lazy name and a compaction ---------------------------------------------

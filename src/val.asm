@@ -82,17 +82,13 @@ _vt_true:
 // =============================================================================
 // is_num_type — Z = 1 if the type tag in A is a number's: INT, BOOL or FLOAT.
 //   Keeps A, X, Y.
-// type_class — the type tag in A as val_cmp / val_eq order it: TYPE_NAME is
-//   TYPE_STR (a lazy name compares like the string), and the three numeric
-//   types are one class, TYPE_INT — numbers compare by value whatever their
-//   type, and sort together (so `D[1.0]` finds the key 1, and a dict's key
-//   order stays a total order). Keeps X, Y.
+// type_class — the type tag in A as val_cmp / val_eq order it: the three
+//   numeric types are one class, TYPE_INT — numbers compare by value whatever
+//   their type, and sort together (so `D[1.0]` finds the key 1, and a dict's
+//   key order stays a total order). Keeps X, Y. (A lazy type is no value and
+//   never gets here.)
 // =============================================================================
 type_class:
-    cmp #TYPE_NAME
-    bne !+
-    lda #TYPE_STR
-!:
     jsr is_num_type
     bne !+
     lda #TYPE_INT
@@ -295,7 +291,7 @@ _vc_float:
     jsr float_cmp
     jmp postamble
 
-// --- TYPE_STR / TYPE_NAME / TYPE_CODE — byte-wise, unsigned ------------------
+// --- TYPE_STR / TYPE_CODE — byte-wise, unsigned -------------------------------
 _vc_str:
     jsr deref_W0_len_b0          // W2 = a's bytes, B0:B1 = its length
     jsr deref_W1_to_W3           // W3 = b's bytes, A:X = its length

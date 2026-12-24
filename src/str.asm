@@ -29,11 +29,28 @@ str_alloc:
     jmp alloc
 
 // -----------------------------------------------------------------------------
+// str_char — one byte of a string as a fresh 1-char string: `S[i]`, and the
+// item of `FOR C IN S`.
+//   in:  W2 = the string's bytes, A:X = the offset (checked by the caller).
+//   out: RV = new TYPE_STR handle. clobbers: A, X, Y, W2, B0.
+// The byte is read before the allocation, so no pointer has to survive it.
+//
 // str_alloc_1_b0 — allocate a 1-byte TYPE_STR with payload[0] = B0.
 //   in:  B0 = byte value to write into the string
 //   out: RV = new TYPE_STR handle.
 //   clobbers: A, X, Y, W2. (B0 preserved.)
 // -----------------------------------------------------------------------------
+str_char:
+    clc
+    adc W2
+    sta W2
+    txa
+    adc W2+1
+    sta W2+1
+    ldy #0
+    lda (W2),y
+    sta B0
+    // fall through
 str_alloc_1_b0:
     lda #1
     sta ALLOC_SIZE

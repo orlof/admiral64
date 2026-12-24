@@ -338,11 +338,11 @@ def test_storing_to_a_list_element_builds_no_frame(h, built):
 
 def test_a_value_tuple_is_not_walked_again(h, built):
     """A tuple built from an expression list is forced once (FLAG_LAZY); as a
-    value it then passes through eval without the framed path."""
+    value it then passes through eval without the walk over its items."""
     base = "A=1\nB=2\nT=A,B\n"
-    n0 = _count(_fresh(built), base, ["_ev_lazy"])
-    n1 = _count(_fresh(built), base + "U=T\nU=T\nX=T[0]\nX=LEN(T)\n", ["_ev_lazy"])
-    assert n1["_ev_lazy"] == n0["_ev_lazy"]
+    n0 = _count(_fresh(built), base, ["_ev_tl"])
+    n1 = _count(_fresh(built), base + "U=T\nU=T\nX=T[0]\nX=LEN(T)\n", ["_ev_tl"])
+    assert n1["_ev_tl"] == n0["_ev_tl"] == 3        # two items, and the end
 
 
 @pytest.mark.parametrize("src, want", [

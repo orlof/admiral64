@@ -1,12 +1,13 @@
-"""Tests for assign.asm — Phase A runtime support for tuple-unpacking lvalues.
+"""Tests for assign.asm — the lazy targets and `assign` through them.
 
 Covers:
   - alloc_ref / alloc_sub allocate 2-handle TYPE_REF / TYPE_SUB targets.
   - assign() dispatches on target H_TYPE:
-      TYPE_STR    → scope_set
-      TYPE_REF    → dict_set on receiver
-      TYPE_SUB    → sub_write: a list slot or dict_set, by container type
-      TYPE_TUPLE  → arity-check then recursively assign each pair
+      TYPE_NAME   → the name's entry in the current scope (a TYPE_STR key)
+      TYPE_REF    → sub_write on the receiver dict
+      TYPE_SUB    → sub_write: a list slot or dict_set_x, by container type
+      TYPE_TUPLE  → arity-check then assign each pair
+    Anything else — a string too — is ERR_TYPE.
 """
 
 from __future__ import annotations
@@ -31,6 +32,14 @@ from test_tuple import place_tuple, read_tuple_slot
 
 
 CURRENT_SCOPE_ZP = 0x42  # must match src/defs.asm
+TYPE_NAME = 0x2C         # must match src/defs.asm
+
+
+def place_name(h, addr: int, chars: list[int]) -> int:
+    """A lazy TYPE_NAME target: a string's layout, the name's bytes."""
+    handle = place_str(h, addr, chars)
+    h.mpu.memory[handle + H_TYPE] = TYPE_NAME
+    return handle
 
 
 # --- helpers ----------------------------------------------------------------
@@ -123,13 +132,13 @@ def test_alloc_sub_payload_holds_container_and_index(h):
     assert read_tuple_slot(h, sub, 1) == index
 
 
-# --- assign: TYPE_STR target → scope_set -----------------------------------
+# --- assign: TYPE_NAME target → the current scope --------------------------
 
 
 def test_assign_name_binds_in_scope(h):
-    """assign(name_str, value) should call scope_set, binding name → value."""
+    """assign(NAME, value) binds name → value in the current scope."""
     scope = setup_global_scope(h)
-    name = place_str(h, h.scratch + 0x300, [0x78])  # "x"
+    name = place_name(h, h.scratch + 0x300, [0x78])  # "x"
     value = place_int(h, h.scratch, [0x42])
 
     call_assign(h, name, value)
@@ -140,7 +149,7 @@ def test_assign_name_binds_in_scope(h):
 
 def test_assign_name_overwrites_existing(h):
     scope = setup_global_scope(h)
-    name = place_str(h, h.scratch + 0x300, [0x79])  # "y"
+    name = place_name(h, h.scratch + 0x300, [0x79])  # "y"
     v1 = place_int(h, h.scratch, [0x01])
     v2 = place_int(h, h.scratch + 0x40, [0x02])
 
@@ -221,6 +230,15 @@ def test_assign_panics_on_unsupported_target_type(h):
     call_assign_panics(h, target, value, ERR_TYPE)
 
 
+def test_assign_panics_on_a_string_target(h):
+    """A string is a value, not a name: `"X" = 1` binds nothing."""
+    scope = setup_global_scope(h)
+    target = place_str(h, h.scratch + 0x300, [0x58])
+    value = place_int(h, h.scratch, [0x01])
+    call_assign_panics(h, target, value, ERR_TYPE)
+    assert dict_keys_in_order(h, scope) == []
+
+
 def test_assign_sub_panics_on_unsupported_container(h):
     """SUB(int, ...) is nonsensical — assign should ERR_TYPE."""
     container = place_int(h, h.scratch + 0x300, [0x00])
@@ -239,8 +257,8 @@ def test_assign_sub_panics_on_unsupported_container(h):
 def test_assign_tuple_unpacks_flat(h):
     """assign((x, y), (1, 2)) — both names bound."""
     scope = setup_global_scope(h)
-    nx = place_str(h, h.scratch + 0x300, [0x78])  # "x"
-    ny = place_str(h, h.scratch, [0x79])  # "y"
+    nx = place_name(h, h.scratch + 0x300, [0x78])  # "x"
+    ny = place_name(h, h.scratch, [0x79])  # "y"
     target = place_tuple(h, h.scratch + 0x40, [nx, ny])
 
     v1 = place_int(h, h.scratch + 0x80, [0x01])
@@ -255,8 +273,8 @@ def test_assign_tuple_unpacks_flat(h):
 def test_assign_tuple_value_can_be_list(h):
     """assign((x, y), [1, 2]) — RHS is a list, also accepted."""
     scope = setup_global_scope(h)
-    nx = place_str(h, h.scratch + 0x300, [0x78])
-    ny = place_str(h, h.scratch, [0x79])
+    nx = place_name(h, h.scratch + 0x300, [0x78])
+    ny = place_name(h, h.scratch, [0x79])
     target = place_tuple(h, h.scratch + 0x40, [nx, ny])
 
     v1 = place_int(h, h.scratch + 0x80, [0x07])
@@ -274,9 +292,9 @@ def test_assign_tuple_value_can_be_list(h):
 def test_assign_tuple_nested(h):
     """assign((a, (b, c)), (1, (2, 3))) — nested unpack reaches all leaves."""
     scope = setup_global_scope(h)
-    na = place_str(h, h.scratch + 0x300, [0x61])  # "a"
-    nb = place_str(h, h.scratch, [0x62])  # "b"
-    nc = place_str(h, h.scratch + 0x40, [0x63])  # "c"
+    na = place_name(h, h.scratch + 0x300, [0x61])  # "a"
+    nb = place_name(h, h.scratch, [0x62])  # "b"
+    nc = place_name(h, h.scratch + 0x40, [0x63])  # "c"
     inner_tgt = place_tuple(h, h.scratch + 0x80, [nb, nc])
     target = place_tuple(h, h.scratch + 0xC0, [na, inner_tgt])
 
@@ -295,8 +313,8 @@ def test_assign_tuple_nested(h):
 def test_assign_tuple_arity_mismatch_panics(h):
     """LHS and RHS must have the same length, else ERR_ARITY."""
     setup_global_scope(h)
-    nx = place_str(h, h.scratch + 0x300, [0x78])
-    ny = place_str(h, h.scratch, [0x79])
+    nx = place_name(h, h.scratch + 0x300, [0x78])
+    ny = place_name(h, h.scratch, [0x79])
     target = place_tuple(h, h.scratch + 0x40, [nx, ny])
 
     v1 = place_int(h, h.scratch + 0x80, [0x01])
@@ -310,8 +328,8 @@ def test_assign_tuple_arity_mismatch_panics(h):
 def test_assign_tuple_rhs_must_be_sequence(h):
     """RHS that isn't TYPE_TUPLE/LIST → ERR_TYPE."""
     setup_global_scope(h)
-    nx = place_str(h, h.scratch + 0x300, [0x78])
-    ny = place_str(h, h.scratch, [0x79])
+    nx = place_name(h, h.scratch + 0x300, [0x78])
+    ny = place_name(h, h.scratch, [0x79])
     target = place_tuple(h, h.scratch + 0x40, [nx, ny])
 
     value = place_int(h, h.scratch + 0x80, [0x42])  # int, not a sequence
@@ -321,7 +339,7 @@ def test_assign_tuple_rhs_must_be_sequence(h):
 def test_assign_mixed_lvalue_kinds(h):
     """assign((name, dict[key]), (v1, v2)) — name lvalue + sub lvalue."""
     scope = setup_global_scope(h)
-    name = place_str(h, h.scratch + 0x300, [0x78])  # "x"
+    name = place_name(h, h.scratch + 0x300, [0x78])  # "x"
 
     d = h.alloc_dict()
     h.rs_push(d)

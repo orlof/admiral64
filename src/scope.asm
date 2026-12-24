@@ -5,7 +5,7 @@
 // dict's keys are TYPE_STR (variable names); values are arbitrary handles.
 // shell_main (scope_new_root) allocates the root scope, pushes it on
 // RS for GC rooting, and caches the handle in CURRENT_SCOPE for fast access
-// from scope_find / scope_set. Function calls swap CURRENT_SCOPE for a fresh
+// from scope_find / scope_set_x / assign. Function calls swap CURRENT_SCOPE for a fresh
 // dict and restore on return; ROOT_SCOPE keeps a reference to the REPL
 // dict so error_handler can reset CURRENT_SCOPE on panic.
 //
@@ -128,26 +128,18 @@ _sf_miss:
     jmp panic_name
 
 // -----------------------------------------------------------------------------
-// scope_set — bind a name to a value in the current scope.
-//   in:   2 handles on RS — name (deeper), value (top). Both consumed.
-//   clobbers: A, X, Y. No frame and no W/B register of its own: RS is turned
-//   from [name, value] into [CURRENT_SCOPE, name, value] in place, and
-//   dict_set — the one frame of an assignment through `assign` — does the
-//   rest.
-//
-// scope_set_x — the same with no frame at all (dict_set_x): for a caller
-//   that keeps nothing in W0..W3 / B0..B6 — a call binding its keyword
-//   arguments. B7 is kept; W0 = the value.
+// scope_set_x — bind a name to a value in the current scope.
+//   in:   2 handles on RS — the name, a TYPE_STR (deeper), value (top). Both
+//         consumed.
+//   out:  W0 = the value.
+//   clobbers: dict_set_x's — W0..W3, B0..B6; B7 is kept. No frame: RS is
+//   turned from [name, value] into [CURRENT_SCOPE, name, value] in place and
+//   dict_set_x does the rest. A call binds its keyword arguments and `me`
+//   with it; an assignment to a name goes through nud_name or `assign`
+//   (assign.asm), which search the scope themselves.
 // -----------------------------------------------------------------------------
 scope_set_x:
-    jsr _ss_restack
-    jmp dict_set_x                   // consumes 3
-scope_set:
-    jsr _ss_restack
-    jmp dict_set                     // consumes 3
-
-// RS: [name, value] → [CURRENT_SCOPE, name, value]. Clobbers A, Y.
-_ss_restack:
+    // RS: [name, value] → [CURRENT_SCOPE, name, value].
     sec
     lda RSP
     sbc #2
@@ -172,4 +164,4 @@ _ss_restack:
     dey
     lda CURRENT_SCOPE
     sta (RSP),y
-    rts
+    jmp dict_set_x                   // consumes 3

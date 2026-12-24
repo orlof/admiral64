@@ -83,7 +83,7 @@ dict_alloc_a:
 // is B7), and RS and FS are left alone. Nothing allocates, so every pointer
 // stays valid.
 //
-// The order is val_cmp's. A string key against a stored string or name is
+// The order is val_cmp's. A string key against a stored string is
 // str_cmp — ~300 cycles per probe instead of a val_cmp frame — and against
 // any other stored type the type classes decide, as they do in val_cmp:
 // every number (INT, BOOL, FLOAT — one class, whatever the tag) sorts before
@@ -102,8 +102,9 @@ dict_search:
 
 // dict_key — a key object as dict_find's key.
 //   in:  W1 = key handle
-//   out: W2 / B0:B1 / B6 set (a string or name by its bytes, B6 = 0; any
-//        other type as its handle, B6 != 0). clobbers: A, X, Y, W3.
+//   out: W2 / B0:B1 / B6 set (a string — or a TYPE_NAME, DEL's target — by
+//        its bytes, B6 = 0; any other type as its handle, B6 != 0).
+//        clobbers: A, X, Y, W3.
 dict_key:
     ldy #H_TYPE
     lda (W1),y
@@ -193,9 +194,7 @@ _df_loop:
     bne _df_generic
     ldy #H_TYPE
     lda (W3),y
-    cmp #TYPE_NAME
-    beq _df_str
-    cmp #TYPE_STR
+    cmp #TYPE_STR                // (a stored key is never a TYPE_NAME: assign)
     beq _df_str
     // Not a string: the classes decide (type_class). A number is below
     // every string — by its class, not its tag: TYPE_BOOL and TYPE_FLOAT
@@ -416,7 +415,7 @@ _dc_find:
 //   out: dict[key] = value. All three args consumed.
 //   V4': the caller's W0..W3 / B0..B7 come back. The entry of a plugin
 //   (SYS_DICT_SET) and of the callers that keep registers across it
-//   (`assign` through scope_set, the cold ones).
+//   (the cold ones).
 //
 // dict_set_x — the same with no frame, in the caller's register file.
 //   out: the three are off RS; W0 = the value.

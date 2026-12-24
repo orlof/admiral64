@@ -550,8 +550,10 @@ def test_for_k_v_builds_no_tuple_and_no_frame(h, built):
     for lit in ('D=["A":1,"B":2]\n', 'D=["A":1,"B":2,"C":3,"E":4,"G":5,"H":6]\n'):
         a = _count(_fresh(built), lit, ["alloc"])
         b = _count(_fresh(built), lit + 'FOR K,V IN D: PASS\n', ["alloc"])
-        assert b["alloc"] - a["alloc"] == 3                # the target tuple, the names
-                                                           # K and V: once a loop
+        assert b["alloc"] - a["alloc"] == 5                # the target tuple, the lazy
+                                                           # names K and V and their
+                                                           # keys in the scope: once a
+                                                           # loop
 
 
 def test_for_p_gets_a_fresh_tuple_each_time(h, built):

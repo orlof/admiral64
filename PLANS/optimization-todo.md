@@ -375,7 +375,7 @@ Ennen kuin jonon siirtää aliohjelmaan, jokaisesta esiintymästä pitää tarki
 | H11 | Sana `(W2)` → `W0` (`ldy #0 / lda (W2),y / sta W0 / iny / lda (W2),y / sta W0+1`, 11 t) | `_vc_array_loop`, `_pair_unpack`, `_rpl_hist_load` | 12 |
 | H12 | `RV` talteen `(W0)`:aan (`ldy #0 / lda RV / sta (W0),y / iny / lda RV+1 / sta (W0),y`, 11 t) | `hr_slow`, `task_boot1`, `_dds_boxed` | 12 |
 | H13 | `jsr array_at_w / sta W0 / stx W0+1` (7 t) → `array_at_w_w0` | `_r_item`, `_dser_outer`, `_ddc_outer`, `_bsj_item`, `_bdb_loop` | 12 |
-| H14 | `jsr rs_peek2_w0_w1 / ldy #H_TYPE / lda (W0),y` (7 t) | `_vc_framed`, `array_merge`, `assign_x`, `num_pair`, `led_star` | 12 |
+| H14 | `jsr rs_peek2_w0_w1 / ldy #H_TYPE / lda (W0),y` (7 t) | `_vc_framed`, `array_merge`, `num_pair`, `led_star` | 9 |
 | H15 | `jsr lexer_next / lda LEX_TOKEN` (5 t) → `lexer_next_a` | 9 paikkaa parserissa (`led_not`, `nud_lbrack`, `led_lbrack`, `led_dot`, …) | 12 |
 | H16 | `W0` → `RV` (`lda W0 / sta RV / lda W0+1 / sta RV+1`, 8 t), vaikka `rv_w0` on olemassa | `_df_miss`, `_ddir_done`, `_llcc_jsr` | 11 |
 | H17 | ~~Rivieditorin sarakelasku~~ — **tehty 2026-12-24**: rivieditori kirjoitettu uudelleen (`lineedit.asm`), sarake lasketaan yhdessä paikassa (`_le_draw`) | — | — |
@@ -403,7 +403,7 @@ Alla olevat on käyty läpi vain ensimmäisessä yleiskatselmoinnissa (2026-12-2
 | `lineedit.asm` | 416 | rivieditori `ledit_read` (`INPUT`) | Uusi 2026-12-24: ei kiinteitä soluja, rivi FS:llä, tila kutsujan rekistereissä |
 | `alloc.asm` | 576 | `alloc`, `alloc_str`, INT-allokaattorit, `heap_realloc`, `_relink_to_tail` | **Katselmoitu ja korjattu 2026-12-24** (osio J): 745 → 576 t |
 | `preamble.asm` | 577 | V4'-kehys: `preamble`, `postamble`, `_preamble_call`, `rs_check`, paluuapurit | A5a–c jäivät tekemättä nopeussyistä; kokoa ei ole katsottu |
-| `assign.asm` | 524 | `eval`, `assign`, `assign_x`, `sub_read`, `sub_write`, `name_find` | `sub_read` (noin 160 t) ja `sub_write` (noin 154 t) ovat isoimmat rungot; niiden yhteistä osaa ei ole katsottu |
+| `assign.asm` | 489 | `eval` / `eval_rv` / `eval_top`, `assign`, `sub_read`, `sub_write`, `name_find` | **Katselmoitu ja korjattu 2026-12-24** (osio K): 596 → 489 t, ei yhtään kehystä |
 | `dict.asm` | 507 | `dict_find`, `dict_chain`, `dict_set` / `dict_set_x` / `dict_ins_x`, `dict_slot` / `dict_val` | Katselmoitu 2026-12-24 (dict-kierros ja litteä rakenne, alla) |
 | `gc.asm` + `mem.asm` | 611 + 107 | merkintä, `gc_sweep`, `gc_compact`; `mem_copy_down` / `_up`, `mem_zero_w2` | **Katselmoitu ja korjattu 2026-12-24** (osio J): 739 → 718 t; G3 ja G4 tehty, G1 ja G2 avoimia |
 | `screen.asm` | 379 | tekstiruutu, vieritys, kursori, `view_apply` | `view_apply` (94 t) on uusi (2026-12-24) |
@@ -479,3 +479,52 @@ Laskettu ja jätetty tekemättä:
 ### Avoimet vanhat: G1 ja G2
 
 Säiliöön laskeutuminen maksaa yhä noin 540 sykliä (G1, G2 yllä). Merkitystä vasta, kun elossa on satoja pieniä dictejä tai listoja.
+
+## K — Laiskojen kohteiden kierros (`assign.asm`; 2026-12-24)
+
+Katselmointi ja korjaukset samana päivänä. Ydin 21 006 → 20 842 tavua (**−164**; `assign.asm` 596 → 489, loput parserista, `scope.asm`ista ja `TYPE_NAME`-paikkauksista), `make profile`n 13 vanhaa ohjelmaa −0,6 … −2,9 %, uusi `target`-ohjelma −19,6 % (kehykset 906 → 6), 4 009 testiä (102 uutta, joista 101 tiedostossa `tests/test_assign_round.py`).
+
+### Virheet (kaikki varmistettu py65:ssä ennen korjausta)
+
+| Syöte | Ennen | Nyt | Syy |
+|---|---|---|---|
+| `A,B=[0]*258`, `()=[0]*256` | meni läpi | `ERR_ARITY` | pituuksista verrattiin vain alatavu; nyt sanoina |
+| `B,C=2,3` → `GLOBALS().KEYS()[0]`, `FOR K,V IN GLOBALS()` | avaimen paikalla muuttujan arvo; `PRINT GLOBALS()` → `['A':1,B:2,C:3]`; `SAVE(GLOBALS())` ei onnistunut | avain on merkkijono | `assign` vei `TYPE_NAME`-kohteen sellaisenaan dictin avaimeksi, ja `eval` luki sen läpi uudelleen. Nyt uusi nimi saa oman `TYPE_STR`-kopion (`_as_new`: `str_part` + `dict_ins_x` haun jättämään paikkaan) |
+| `"X"=5`, `FOR "X" IN L` | sitoi X:n | `ERR_TYPE` | `TYPE_STR` kelpasi kohteeksi |
+| yli 127 kohteen kuvio | indeksi kiersi ympäri (`asl / tay`) | toimii 255:een asti | alkiot `array_at_w`:llä |
+
+Alavirran paikkaukset tallennetulle `TYPE_NAME`-avaimelle poistuivat: `dict_find` (−4 t), `val_str` (−4), `render` (−4), `type_class` (−6).
+
+### Tehty
+
+| Kohta | Muutos | Tavut |
+|---|---|---|
+| `alloc_ref` / `alloc_sub` | `tuple_from_rs` toisella tyypillä (`seq_from_rs`); kehys ja turha `rs_push(RV)` pois | 52 → 10 |
+| `eval` kehyksetön | nimi = `scope_find` suoraan tavuista, REF = `dict_proto`, SUB putoaa `sub_read`iin; laiska tuple: indeksi (tavu) HW-pinossa, tuple RS:llä, alkiot `array_at_w` / `tuple_set_leaf` / `eval_rv` | 175 → 124 |
+| `eval_top` | pakottaa RS:n päällimmäisen paikallaan: viisi kutsujaa (`_infix_lhs`, `led_is`, `led_lbrack`, `led_dot`, `_llp_framed`) teki `jsr eval` + `rs_push(RV)`. Arvopolku laskettuna noin 60 sykliä (ennen pop + testi + push noin 155) | +34, kutsujista −15 |
+| `assign` kehyksetön, `assign_x` pois | nimi: `name_find` → `dict_put_rs` tai `_as_new`; REF / SUB: purku RS:lle ja `sub_write`; kuvio: indeksi HW-pinossa, sisäkkäinen kuvio on `assign` itse. Kehyksellinen `scope_set` (ainoa kutsuja) pois | 203 → 196, `scope.asm` −6 |
+| `sub_write` | säiliö `rs_peek_at_w0`:lla, arvo luetaan suoraan W1:een; palauttaa W0 = arvo kuten `dict_set_x` → `led_lbrack`in pha/pla-pari (12 t) ja `_assign_store`n `rv_to_w0` pois | 56 → 44 |
+| `_pair_unpack` | neljän tavun kopiosilmukka | 25 → 14 |
+| `str_char` (`str.asm`) | merkkijonon indeksointi oli kahdesti (`sub_read`, `FOR C IN S`) | 44 → 26 |
+
+Sopimus: `eval` (laiskalle kahvalle), `assign`, `sub_read`, `sub_write` sotkevat W0..W3 / B0..B6 ja pitävät B7:n. Mikään kutsuja ei pitänyt rekistereitä niiden yli; `_assign_rv` saa arvon W0:sta.
+
+### Mittaus (py65; lauseen hinta sykleinä, silmukan runko vähennettynä)
+
+| Lause | Ennen | Nyt | Muutos | Kehyksiä |
+|---|---|---|---|---|
+| `L[2]+=1` | 9 851 | 7 439 | −24 % | 3 → 0 |
+| `D["A"]+=1` | 10 587 | 8 180 | −23 % | 3 → 0 |
+| `O.V+=1` | 10 808 | 8 408 | −22 % | 3 → 0 |
+| `A,B=B,A` | 17 732 | 12 505 | −29 % | 6 → 0 |
+| `A,B=T` | 10 471 | 7 840 | −25 % | 3 → 0 |
+| `T=A,B` | 9 963 | 7 377 | −26 % | 3 → 0 |
+| `FOR L[0] IN M` (kierros, yli `FOR X IN M`:n) | 1 223 | 425 | −65 % | 1 → 0 |
+
+`make profile`: `attr` −2,9 %, `vars` −2,7 %, `sub` −2,7 %, `call0` −1,8 %, `loop` / `func` / `call2` / `names` −1,7 %, `member` −1,6 %, `bcall` −1,5 %, `strm` −1,3 %, `render` −0,9 %, `count` −0,6 % — näissä vaikuttaa lähinnä `eval_top`. Profiloijassa on nyt 14. ohjelma `target` (`L[2]+=I`, `O.V+=1`, `A,B=B,A+B`, `T=A,L[0]`), koska vanhat 13 eivät käyneet näillä poluilla lainkaan.
+
+### Jätetty
+
+- **Laiskan tuplen myöhäinen luku**: `T = X, F()` lukee X:n vasta, kun koko lista on jäsennetty (F:n jälkeen); `[X, F()]` lukee heti. Seuraa siitä, että pilkkulistan alkio voi olla kohde. Dokumentoitu (README, ARCHITECTURE.md), ei korjattu: yksipäästöinen parseri ei tiedä pilkun kohdalla, seuraako `=`.
+- **`c[i] op= e` ilman `TYPE_SUB`-oliota** (parserissa kuten `NAME op= e`): säästäisi yhden 14 tavun roskaolion ja noin 300 sykliä lausetta kohden, maksaisi noin 30 tavua `led_lbrack`issa. Ei tehty.
+- **`_as_new`n ja `nud_name`n `_nn_as_new`n yhteinen häntä** (noin 12 t): `_nn_as_set` päättyy `_assign_rv`:hen, joten jakaminen vaatisi paikan välittämisen muuten kuin HW-pinossa.

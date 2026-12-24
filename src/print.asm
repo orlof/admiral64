@@ -138,10 +138,7 @@ _os_long:
 val_str:
     jsr rs_peek_w0_type
     cmp #TYPE_STR
-    beq _vs_same
-    cmp #TYPE_NAME
     bne val_repr
-_vs_same:
     jmp rv_w0
 val_repr:
     jsr out_begin
@@ -287,8 +284,6 @@ render:
     beq _r_int
     cmp #TYPE_STR
     beq _r_quoted
-    cmp #TYPE_NAME                   // a scope's keys: GLOBALS()
-    beq out_bytes
     cmp #TYPE_BOOL
     beq _r_bool
     cmp #TYPE_NONE

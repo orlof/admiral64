@@ -120,7 +120,7 @@
 // --- Runtime scope (Stage 9) ------------------------------------------------
 // Two scope pointers:
 //   CURRENT_SCOPE  — the *current* scope (changes on function entry/exit).
-//                   Reads/writes by scope_find/scope_set go through here.
+//                   Reads/writes by scope_find/scope_set_x/assign go through here.
 //   ROOT_SCOPE    — the task's top-level scope (set by scope_new_root, never
 //                   changes while the program runs). Used as the parent-link target
 //                   when a function call allocates a new local scope, so
@@ -336,14 +336,16 @@
 // and TYPE_SUB; GC traces them like tuples. eval() resolves these into a
 // concrete value; assign() consumes them as targets.
 .const TYPE_REF   = $2A    // `obj.attr` lazy: payload = (receiver, name_str).
-                           // eval → sub_read(receiver, name).
-                           // assign → dict_set(receiver, name, value).
+                           // eval → the attribute along the prototype chain.
+                           // assign → sub_write(receiver, name, value).
 .const TYPE_SUB   = $2B    // `obj[i]` lazy: payload = (container, index).
-                           // eval → list/dict get; assign → list/dict set.
+                           // eval → sub_read; assign → sub_write.
 .const TYPE_NAME  = $2C    // bare name reference. Same heap layout as TYPE_STR
                            // (raw byte payload). nud_name makes one only for
                            // a name that may be an assignment target; eval()
-                           // routes it to scope_find, assign to scope_set.
+                           // reads the name through it, assign binds it —
+                           // under a TYPE_STR key of its own: a lazy object
+                           // is never stored anywhere (assign.asm).
 .const TYPE_CODE  = $2D    // position-independent 6510 machine code, callable.
                            // Same heap layout as TYPE_STR (raw byte payload =
                            // opcodes); type tag distinguishes so `f(args)`

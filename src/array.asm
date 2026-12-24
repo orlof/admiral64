@@ -727,9 +727,7 @@ _adel_done:
 // -----------------------------------------------------------------------------
 array_merge:
     // The two types must be one, and a sequence's: B6 = it, the result's
-    // type. (type_class: TYPE_NAME and TYPE_STR share their payload layout
-    // and count as STR — the result is a TYPE_STR either way; a number's
-    // class is no sequence.)
+    // type. (type_class: a number's class is no sequence.)
     jsr rs_peek2_w0_w1           // W0 = a, W1 = b
     ldy #H_TYPE
     lda (W0),y
