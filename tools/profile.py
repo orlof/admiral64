@@ -175,8 +175,9 @@ def main() -> None:
     top = (prg[0] | prg[1] << 8) + len(prg) - 2
     base = json.loads(Path(a.compare).read_text()) if a.compare else None
     res = {"_prg": len(prg)}
-    print("kernel %d bytes, top $%04X, heap from $%04X (%d bytes to the page end)" % (
-        len(prg), top, (top + 0xFF) & 0xFF00, ((top + 0xFF) & 0xFF00) - top))
+    # The heap's floor is the first byte above the kernel (HEAP_BASE_DEFAULT =
+    # kernel_end, admiral.asm): no page rounding, a byte saved is a byte of heap.
+    print("kernel %d bytes, heap from $%04X" % (len(prg), top))
     if base:
         print("against %s: kernel %+d bytes" % (a.compare, len(prg) - base["_prg"]))
     print("%-6s %11s %7s %7s %3s %5s%s" % ("prog", "cycles", "frames", "frame%", "gc", "hndl",

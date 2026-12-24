@@ -147,9 +147,14 @@
 // up to run_stmts, which clears it. It is 0 wherever a task can be switched out
 // (a statement boundary; a blocking call inside an expression — RETURN sets
 // it after its expression), so one byte serves all tasks. In the
-// datasette buffer (see the memory map in repl.asm); cleared by task_init
-// and error_handler.
+// datasette buffer; cleared by task_init and task_ground (shell.asm).
 .const FLOW          = $03DB
+
+// The line editor (lineedit.asm): a line is LEDIT_CAP bytes at most, and the
+// editor works in LEDIT_ROOM bytes of its caller's FS — the line, and the
+// line that was being typed while the history is shown.
+.const LEDIT_CAP  = 64
+.const LEDIT_ROOM = 2 * LEDIT_CAP
 
 // OUT_BUF — 32 bytes of unused KERNAL workspace ($02A8-$02C7), scratch with
 // no owner across a statement: the first OUT_SMALL bytes of the string a
@@ -181,7 +186,7 @@
 // disk_close_* clears it (disk.asm — every disk operation goes through the
 // two). The NMI handler then dismisses RESTORE silently: a pause in
 // mid-transfer would time the bus out, and $01 may be MEM_KERNAL.
-// error_handler clears it after a panic.
+// task_init clears it; after a panic error_handler closes both channels.
 .const PAUSE_BLOCKED = $49      // byte: NMI pause inhibit (0 = pause allowed)
 
 // NMI re-entry flag. RESTORE on the C64 is wired directly to /NMI through a
@@ -189,8 +194,8 @@
 // "RESTORE was pressed". Detection of the second press is therefore purely
 // software: first NMI entry sets NMI_PAUSED=1 and busy-waits for it to flip;
 // second NMI entry sees NMI_PAUSED!=0, clears it, RTIs, and the first
-// instance's wait loop exits and restores the screen.
-.const NMI_PAUSED = $4A         // byte: 0 = idle, !0 = banner showing
+// instance's wait loop exits and restores the border.
+.const NMI_PAUSED = $4A         // byte: 0 = idle, !0 = paused (red border)
 
 // --- Consoles (console.asm) -------------------------------------------------
 // Console N is task N's. CON_VIS = the console the user wants shown; its
@@ -242,7 +247,8 @@
 .const ERR_ARITY    = $06  // Wrong number of arguments to a builtin or user function
 .const ERR_DISK     = $07  // 1541/IEC error — DOS error channel reported a non-zero code
 .const ERR_BREAK    = $08  // User pressed Run/Stop — interpreter aborted at a parser_stmt boundary
-                           // ($09 is free: it was ERR_TASK, "no free task slot")
+.const ERR_BRK      = $09  // The CPU executed a BRK: it ran into data — a plugin or a CODE() blob
+                           // gone wrong, a return address lost (irq_handler, keyboard.asm)
 .const ERR_STACK    = $0A  // Frame stack overflow — FP ran below the task block's FS floor (preamble guard)
 .const ERR_INDEX    = $0C  // Subscript out of range — L[i] / S[i] / DEL L[i] with i outside -len..len-1;
                            // POP from an empty list; DEL D[k] with no such key
@@ -253,7 +259,7 @@
 // --- Multitasking ------------------------------------------------------------
 // Preemption time slice in jiffy-IRQ ticks (~60 Hz): the IRQ requests a
 // task switch every TASK_SLICE_TICKS ticks. A switch copies the ZP file, the
-// line-editor state and the HW-stack image (several thousand cycles, plus
+// lexer's indent state and the HW-stack image (a few thousand cycles, plus
 // 1 KB of screen swap on a console switch), so switching on every tick would spend a large
 // share of the CPU switching when both tasks are busy.
 .const TASK_SLICE_TICKS = 6      // ~10 switches/s
@@ -459,8 +465,9 @@
 // segment lands and are checked against that table.
 .const IMG_ZPSAVE  = $100   // 53: ZP register file $02-$1F, $31-$47
 .const IMG_INDENT  = $135   // 18: lexer indent_stack, indent_depth, lex_pdepth
-.const IMG_LEDIT   = $147   // 71: repl_line_buf (64) + 7 editor scalars
-.const IMG_SIZE    = $18E   // 398
+.const IMG_SIZE    = $147   // 327
+// (A line being edited is not in the context: INPUT keeps the line on its
+// task's FS and the editor's state in its own register file — lineedit.asm.)
 .const CON_BUF_SIZE = 1000  // the hidden console's cells (25*40)
 // Stack sizes, from measured use (2026-12-23, ADMIRAL_FS_PROFILE): the
 // in-language assembler (examples/asm.admiral) peaks at 740 B of FS and 96 B
@@ -480,15 +487,15 @@
 .const TA_CON      = TA_IMG + IMG_SIZE
 .const TA_BLK1     = TA_CON + CON_BUF_SIZE
 .const TA_BLK0     = TA_BLK1 + TASK_BLOCK_SIZE
-.const TASK_AREA_SIZE = TA_BLK0 + TASK_BLOCK_SIZE                   // $1976 = 6518
+.const TASK_AREA_SIZE = TA_BLK0 + TASK_BLOCK_SIZE                   // $192F = 6447
 
 // --- Heap region layout (bump allocator) -------------------------------------
 // With MEM_NORMAL ($34) the entire upper RAM is ours: $A000-$BFFF (under
 // BASIC ROM), $C000-$CFFF (always-RAM gap), $D000-$DFFF (under I/O), and
 // $E000-$FFF8 (under KERNAL ROM, minus the IRQ/NMI/RESET vectors at the top).
-// Data grows UP from HEAP_BASE — the first page boundary above the kernel
-// (`kernel_end`, admiral.asm; _heap_apply computes it, so every byte saved
-// in the kernel is heap in the next build). Handles grow DOWN from $FFF8 —
+// Data grows UP from HEAP_BASE — the first byte above the kernel
+// (`kernel_end`, admiral.asm; _heap_apply sets it, so every byte saved
+// in the kernel is a byte of heap in the next build). Handles grow DOWN from $FFF8 —
 // one byte below the NMI vector at $FFFA — less the task area (above)
 // carved from the same end. What is left for handles + data must be at least
 // 32 KB in the text config (the .errorif in admiral.asm).

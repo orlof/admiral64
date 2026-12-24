@@ -7,8 +7,10 @@
 // time. A task is an interpreter execution context. Per task (swapped on a
 // switch): the software stacks FS/RS, the zero-page register file ($02-$1F,
 // $31-$47 — FSP/RSP/FP, RV/RV2, W0-W3/B0-B7, LEX_*, SCREEN_ROW/COL,
-// CURRENT_SCOPE/ROOT_SCOPE, METHOD_RECEIVER), the lexer's and the line
-// editor's cells, and the 6510 hardware stack (page $01). SHARED (never
+// CURRENT_SCOPE/ROOT_SCOPE, METHOD_RECEIVER), the lexer's indent cells and
+// the 6510 hardware stack (page $01). A line being edited needs nothing of
+// its own: it lies on the task's FS, the editor's state in the register
+// file (lineedit.asm). SHARED (never
 // swapped): the heap allocator + GC ($20-$30, $48), CON_VIS/CON_ON, the
 // view and the bitmap (GFX_VIS, VIC_ON, GFX_*: sys.inc).
 //
@@ -56,8 +58,8 @@
 ts_cur:      .byte 0                 // the running task: 0 or 1
 ts_next:     .byte 0                 // task_switch: the task being switched to
 ts_sp_tmp:   .byte 0
-// The task tables live in the datasette buffer (from $037C, right after
-// repl_line_buf — tape is never used), not in the PRG image. The first rows
+// The task tables live in the datasette buffer (from $037C; $033C-$037B
+// before them is free — tape is never used), not in the PRG image. The first rows
 // are set by task_boot0; task_init clears the rest (from T_CLEAR), so nothing
 // relies on an assembler zero fill.
 .const T_TABLES = $037C
@@ -102,11 +104,6 @@ ts_sp_tmp:   .byte 0
 .const T_TABLES_END = T_CLEAR + 14   // $0396; then GFX_CONFIG.., free from $039A
 .errorif GFX_VIS != T_CLEAR + 12 || VIC_ON != T_CLEAR + 13 || GFX_CONFIG != T_TABLES_END, "sys.inc's view cells follow the task tables: task_init clears GFX_VIS and VIC_ON, not GFX_CONFIG"
 .errorif indent_stack < T_TABLES_END || indent_stack + LEX_AUX_N > $03FC, "the lexer's indent state (lexer.asm) must follow the task tables inside the datasette buffer"
-
-// Line-editor image: repl_line_buf (64 B, at $033C) followed by the 7-byte
-// scalar block (repl_ledit_scalars). 71 B at IMG_LEDIT.
-.const T_LEDIT_BUF_N = 64
-.const T_LEDIT_SCAL_N = 7        // = REPL_LEDIT_N (repl.asm); kept in sync
 
 // -----------------------------------------------------------------------------
 // _tb_end — W0 = end of task X's RS (A = 0) or FS (A = 1): the block base
@@ -168,6 +165,14 @@ task_boot0:
     bpl !-
     inx                              // X = 0
     jsr _tb_set_floor
+    // fall through: task 0's stacks, empty
+
+// -----------------------------------------------------------------------------
+// _tb_stacks — FSP = FP = the end of task X's FS, RSP = the end of its RS:
+// both stacks empty. The boot (above) and task_ground (shell.asm: the way
+// back from a panic). Clobbers A, Y, W0; keeps X.
+// -----------------------------------------------------------------------------
+_tb_stacks:
     lda #1
     jsr _tb_end                      // W0 = FS end
     lda W0
@@ -209,6 +214,8 @@ task_init:
     sta STOP_LAST
     sta CON_VIS                      // console 0 is the shown one
     sta CON_ON
+    sta PAUSE_BLOCKED                // RESTORE pauses (zero page: not ours
+    sta NMI_PAUSED                   // before the boot), and nothing is paused
     ldx #2*KROOT_COUNT-1
 !:
     sta KROOTS,x                     // root slots empty (fixed RAM: not in the PRG image)
@@ -227,7 +234,7 @@ task_init:
 // task_boot1 — create task 1, the second shell (shell_main, once the heap
 // and SYS are up; runs in task 0). Its state is built where a resting task's
 // is — in the rest image — so the first switch to it is like any other:
-//   context   all zero (a clean lexer, an empty line editor, cursor at 0,0)
+//   context   all zero (a clean lexer, cursor at 0,0)
 //             but FSP/FP (empty FS), RSP, RV = NONE and the two scope cells;
 //   RS        [root scope] — a fresh dict, as task 0's is (shell_main);
 //   HW stack  one return address: task1_entry.
@@ -383,15 +390,10 @@ _ts_ctx_tab:
     .byte ZPS_R2_HI - ZPS_R2_LO      // ZP $31-$47: RV2, lexer, scopes, …
     .word indent_stack
     .byte LEX_AUX_N                  // the lexer's non-ZP state      (IMG_INDENT)
-    .word repl_line_buf
-    .byte T_LEDIT_BUF_N              // line editor: the line …       (IMG_LEDIT)
-    .word repl_ledit_scalars
-    .byte T_LEDIT_SCAL_N             // … and its 7 scalars
 _ts_ctx_tab_end:
-.label IMG_CTX_N = IMG_LEDIT + T_LEDIT_BUF_N + T_LEDIT_SCAL_N - IMG_ZPSAVE   // 142
+.label IMG_CTX_N = IMG_SIZE - IMG_ZPSAVE                             // 71
 .errorif IMG_INDENT != IMG_ZPSAVE + ZPS_N, "IMG_INDENT must follow the ZP image"
-.errorif IMG_LEDIT != IMG_INDENT + LEX_AUX_N, "IMG_LEDIT must follow the lexer image"
-.errorif IMG_LEDIT + T_LEDIT_BUF_N + T_LEDIT_SCAL_N != IMG_SIZE, "IMG_SIZE is the HW image plus the context image"
+.errorif IMG_INDENT + LEX_AUX_N != IMG_SIZE, "IMG_SIZE is the HW image plus the context image"
 .errorif IMG_CTX_N > 255, "context image: Y indexes it"
 
 // _ts_ctx_swap — swap the live context with the one in the rest image. Run

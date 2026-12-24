@@ -153,20 +153,40 @@ _vr_render:
     jmp render
 
 // -----------------------------------------------------------------------------
-// print_str / print_int — print_value for kernel code that keeps registers:
-// the same thing in a V4' frame.
-//   in:  1 handle on RS (consumed).
-// println_str — print_str and a newline.
+// Numbers that are no objects, through out_char: what the kernel itself has
+// to say (the boot banner's free bytes, the line of an error, HEX's digits).
+// Nothing is allocated — the error handler runs after ERR_OOM too.
+//
+// out_hex_a   — A as two hex digits, upper case. clobbers: A, and what the
+//               sink does (out_char).
+// out_dec_ax  — A:X (0..65535) in decimal.
+// out_dec_b0  — B0..B3, unsigned, in decimal.
+//               Both clobber A, X, Y, B0..B3 and what the sink does.
 // -----------------------------------------------------------------------------
-println_str:
-    jsr print_str
-    lda #$0D
-    jmp screen_put_char
-print_str:
-print_int:
-    preamble_args(1)
-    jsr print_value
-    jmp postamble
+out_hex_a:
+    pha
+    lsr
+    lsr
+    lsr
+    lsr
+    jsr _oh_digit
+    pla
+    and #$0F
+_oh_digit:
+    cmp #10
+    bcc !+
+    adc #($41 - $30 - 10 - 1)        // C = 1: 10..15 → 'A'..'F' below
+!:
+    adc #$30                         // 0..9 → '0'..'9'
+    jmp out_char
+
+out_dec_ax:
+    sta B0
+    stx B1
+    lda #0
+    sta B2
+    sta B3
+    beq out_dec_b0                   // always
 
 // render's INT and FLOAT (here, within a branch of its type test).
 //
@@ -175,11 +195,11 @@ print_int:
 _r_int:
     jsr int_load_a                   // B0..B3 = the value
     lda B3
-    bpl _ri_abs
+    bpl out_dec_b0
     lda #'-'
     jsr out_char
     jsr neg_b0                       // (INT_MIN stays $80000000: unsigned below)
-_ri_abs:
+out_dec_b0:
     lda #0
     pha
 _ri_digit:
@@ -475,4 +495,33 @@ _r_flag:
     eor #FLAG_RENDERING
     sta (B6),y
     and #FLAG_RENDERING
+    rts
+
+// -----------------------------------------------------------------------------
+// render_unflag_all — clear FLAG_RENDERING on every live handle.
+// A panic inside STR / PRINT of a container (out of memory, typically)
+// leaves the flag — the cycle guard — set on every container the render was
+// inside, and each would print as "..." from then on. error_handler calls
+// this: no render is in progress anywhere at that point (rendering never
+// yields). clobbers: A, X, Y, W0.
+// -----------------------------------------------------------------------------
+render_unflag_all:
+    lda RESERVED_HEAD
+    ldx RESERVED_HEAD+1
+_rua_loop:
+    sta W0
+    stx W0+1
+    txa
+    beq _rua_done                    // end of the list (no handle in page 0)
+    ldy #H_FLAGS
+    lda (W0),y
+    and #$FF - FLAG_RENDERING
+    sta (W0),y
+    ldy #H_NEXT + 1
+    lda (W0),y
+    tax
+    dey
+    lda (W0),y
+    jmp _rua_loop
+_rua_done:
     rts

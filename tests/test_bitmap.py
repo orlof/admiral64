@@ -170,6 +170,22 @@ def test_f8_is_eaten_in_the_text_config(h):
     assert _gfx(h, "GFX_VIS") == 0 and h.mpu.memory[0xC6] == 0
 
 
+def test_f8_leaves_what_was_typed_before_it(h):
+    """SCNKEY appends one key per scan and the IRQ looks after every scan,
+    so a new F8 is the buffer's last byte: it alone is taken out — the keys
+    typed ahead of it stay for the program."""
+    m = h.mpu.memory
+    m[h.sym["GFX_CONFIG"]] = 1
+    for i, k in enumerate((0x41, 0x42, 0x8C)):
+        m[0x0277 + i] = k
+    m[0xC6] = 3
+    irq(h)
+    assert _gfx(h, "GFX_VIS") == 1
+    assert m[0xC6] == 2 and (m[0x0277], m[0x0278]) == (0x41, 0x42)
+    irq(h)                                                  # nothing new: no toggle
+    assert _gfx(h, "GFX_VIS") == 1 and m[0xC6] == 2
+
+
 def test_other_keys_stay_in_the_buffer(h):
     m = h.mpu.memory
     m[h.sym["GFX_CONFIG"]] = 1

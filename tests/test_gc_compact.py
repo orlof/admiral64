@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from conftest import (
     FREE_HEAD_ZP,
     NEXT_DATA_ZP,
@@ -200,3 +202,45 @@ def test_compact_enables_large_alloc_after_freeing_live_data(h):
     result = h.alloc_str(10_000)
     assert result != 0
     assert h.read_word(FREE_HEAD_ZP) == 0
+
+
+# --- the data floor is a plain address -------------------------------------------
+
+@pytest.mark.parametrize("odd", [0x01, 0x37, 0xCB, 0xFF])
+def test_heap_base_need_not_be_on_a_page_boundary(h, odd):
+    """HEAP_BASE is the first byte above the kernel (admiral.asm), wherever
+    that falls in its page: allocation, growth in place, the sweep and the
+    compactor take it as a plain word. A program that fills and empties the
+    heap gives the same result on every floor, and the heap ends up packed
+    from exactly that address."""
+    from conftest import _boot, run_src, TEST_SCRATCH_SIZE
+    base = h.scratch + TEST_SCRATCH_SIZE + odd
+    _boot(h, heap_base=base)
+    assert h.heap_base == base and h.read_word(NEXT_DATA_ZP) == base
+    src = ('L = []\n'
+           'FOR I = 0 TO 199:\n'
+           '  L.APPEND(STR(I) * 3)\n'
+           '  IF I % 3 == 0:\n'
+           '    DEL L[0]\n'
+           'S = 0\n'
+           'FOR X IN L:\n'
+           '  S += LEN(X)\n'
+           'D = [:]\n'
+           'FOR I = 0 TO 40:\n'
+           '  D[STR(I)] = [I, I * 2]\n'
+           'M = MEM()\n'
+           'S * 1000 + LEN(D) + D["40"][1]\n')
+    rv = run_src(h, src, max_steps=60_000_000)
+    want = sum(len(str(i) * 3) for i in range(200)[67:]) * 1000 + 41 + 80
+    assert (h.read_word(rv) | (h.read_word(rv + 2) << 16)) == want
+    h.call("gc_collect", max_steps=5_000_000)
+    # Packed from the floor: whatever is still live starts at it, and with
+    # nothing live the heap is empty down to it.
+    node, lowest = h.read_word(RESERVED_HEAD_ZP), None
+    while node:
+        if h.mpu.memory[node + 6] != TYPE_INT:          # (an INT has no block: H_TYPE)
+            lowest = min(lowest or 0xFFFF, h.read_word(node))
+        node = h.read_word(node + 4)
+    assert (lowest or h.read_word(NEXT_DATA_ZP)) == base
+    s = h.alloc_str(5)
+    assert h.read_word(s) == (base if lowest is None else h.read_word(NEXT_DATA_ZP) - 7)

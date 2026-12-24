@@ -17,14 +17,14 @@ import pytest
 
 from conftest import (RV, ERROR_CODE_ZP, FSP_ZP, RSP_ZP, NEXT_HANDLE_ZP,
                       HEAP_HANDLE_START, TASK_BLOCK_SIZE, TB_FS_SIZE, IMG_ZPSAVE,
-                      Keys, boot1, turn, irq, keys_row7, run_preempted, run_src,
+                      Keys, CON, boot1, turn, irq, keys_row7, run_preempted, run_src,
                       run_through_panics, mem, poke, scr, con_rows, task_blk,
                       rest_image, hidden_cells, root_scope)
 from test_parser import _eval, _stub_getin_queue
 
-IMG_SIZE = 0x18E                 # defs.asm: HW stack 256 + context 142
+IMG_SIZE = 0x147                 # defs.asm: HW stack 256 + context 71
 CON_BUF_SIZE = 1000
-TASK_AREA_SIZE = IMG_SIZE + CON_BUF_SIZE + 2 * TASK_BLOCK_SIZE     # 6518
+TASK_AREA_SIZE = IMG_SIZE + CON_BUF_SIZE + 2 * TASK_BLOCK_SIZE     # 6447
 RS_MARGIN = 0x40
 FS_MARGIN = 0x40
 ERR_BREAK = 0x08
@@ -62,8 +62,10 @@ def test_task0_runs_on_its_own_block(h):
 
 def test_text_config_heap_is_32k(h):
     """The rule: handle table and data together have 32 KB on the machine
-    (HEAP_BASE = the first page above the kernel; the harness moves it)."""
-    hardware_base = (h.sym["kernel_end"] + 0xFF) & 0xFF00
+    (HEAP_BASE = kernel_end, the first byte above the kernel; the harness
+    moves it)."""
+    hardware_base = h.sym["HEAP_BASE_DEFAULT"]
+    assert hardware_base == h.sym["kernel_end"]
     assert HEAP_HANDLE_START - TASK_AREA_SIZE - hardware_base >= 0x8000
 
 
@@ -113,7 +115,7 @@ def test_boot1_builds_task1_in_the_rest_image(h):
     assert mem(h, "ts_hwsp") == 0xFD
     # everything else in the context is zero: a clean lexer, an empty editor
     seeded = {0, 1, 2, 3, 4, 5, 12, 13, 47, 48, 49, 50}
-    assert all(h.mpu.memory[ctx + i] == 0 for i in range(142) if i not in seeded)
+    assert all(h.mpu.memory[ctx + i] == 0 for i in range(71) if i not in seeded)
 
 
 def test_task1_runs_its_shell_on_a_blank_console_of_its_own(h):
@@ -253,31 +255,36 @@ def test_interleaving_keeps_each_tasks_state(hd):
 
 # --- the context swap --------------------------------------------------------------
 
-def test_line_editor_state_is_per_task(h):
-    """The in-progress line edit (repl_line_buf + anchor/base_col/len) is
-    part of the context: two shells are each parked mid-edit inside
-    _rpl_read_line, and a shared buffer let one clobber the other's."""
-    LBUF = h.sym["repl_line_buf"]
-    LEN = h.sym["repl_line_len"]
-    ANCHOR = h.sym["repl_line_anchor_row"]
-    BASE = h.sym["repl_base_col"]
+def test_line_editor_is_not_in_the_context(h):
+    """A line being edited used to be 71 bytes of every context swap (the
+    buffer and the editor's cells). It lies on its task's FS now, the state
+    in the register file — which the swap carries anyway: the context is the
+    zero-page file and the lexer's indent cells, nothing else."""
+    sym = h.sym
+    tab, end = sym["_ts_ctx_tab"], sym["_ts_ctx_tab_end"]
     m = h.mpu.memory
-    boot1(h)
+    segs = [(h.read_word(a), m[a + 2]) for a in range(tab, end, 3)]
+    assert segs == [(0x02, 0x1E), (0x31, 0x17), (sym["indent_stack"], 18)]
+    assert sum(n for _, n in segs) == IMG_SIZE - 0x100 == 71
 
-    def edit(txt, anchor, base):
-        for i, c in enumerate(txt):
-            m[LBUF + i] = c
-        m[LEN], m[ANCHOR], m[BASE] = len(txt), anchor, base
 
-    edit(b"MAIN", 5, 1)                    # task 0 mid-edit
-    h.call("_ts_ctx_swap")                 # task 1's context is live now
-    assert m[LEN] == 0 and m[ANCHOR] == 0  # ...fresh
-    edit(b"SHELL", 20, 2)
-    h.call("_ts_ctx_swap")                 # back to task 0's
-    assert bytes(m[LBUF:LBUF + 4]) == b"MAIN"
-    assert (m[LEN], m[ANCHOR], m[BASE]) == (4, 5, 1)
-    ledit = rest_image(h) + 0x147          # IMG_LEDIT
-    assert bytes(m[ledit:ledit + 5]) == b"SHELL"
+def test_two_inputs_at_once_keep_their_own_lines(hd):
+    """Both shells in INPUT, each with half a line typed, the console
+    switched back and forth: a line is its task's own (FS + register file),
+    and nothing of it travels in the context swap."""
+    h = hd
+    RET = 0x0D
+    Keys(h, [0x41, 0x42,                   # task 0: AB
+             CON, 0x58, 0x59, 0x5A,        # task 1: XYZ
+             CON, 0x9D, 0x43,              # task 0: LEFT, C -> ACB
+             CON, 0x13, 0x57, RET,         # task 1: HOME, W -> WXYZ, done
+             CON, RET])                    # task 0: done
+    boot1(h, 'B = INPUT("2>")\nCURSOR(0, 9)\nPRINT B\nGETC()\n')   # (a key wait: the chord's place)
+    run_src(h, 'A = INPUT("1>")\nCURSOR(0, 7)\nPRINT A\n', max_steps=40_000_000)
+    assert text(con_rows(h, 0)[0]) == "1>ACB"
+    assert text(con_rows(h, 0)[7]) == "ACB"
+    assert text(con_rows(h, 1)[0]) == "2>WXYZ"
+    assert text(con_rows(h, 1)[9]) == "WXYZ"
 
 
 def test_context_swap_is_its_own_inverse(h):
@@ -571,3 +578,177 @@ def test_task1_has_its_own_stack_guards(hd):
     assert any(t.startswith("?ERR 0A") for t in lines(hd, 1))
     assert text(con_rows(hd, 0)[18]) == "5"
     assert bytes(hd.mpu.memory[task_blk(hd, 0):task_blk(hd, 0) + 64]) == blk0
+
+
+# --- the ground state -----------------------------------------------------------
+
+def test_task_ground(h):
+    """What a panic or a shell that ended leaves behind is gone: both stacks
+    empty but for RS = [root scope], the root scope current, no FLOW, no
+    method receiver. One routine for the boot's stacks (_tb_stacks) and the
+    way back to the shell."""
+    m = h.mpu.memory
+    sym = h.sym
+    root = 0x9ABC                                           # a stand-in handle
+    h.write_word(0x44, root)                                # ROOT_SCOPE
+    h.write_word(0x42, 0x1234)                              # CURRENT_SCOPE: a call's
+    h.write_word(0x46, 0x5678)                              # METHOD_RECEIVER
+    FLOW = 0x03DB                                           # defs.asm
+    m[FLOW] = 0x80
+    h.write_word(FSP_ZP, h.fs_end - 300)
+    h.write_word(0x06, h.fs_end - 280)                      # FP
+    h.write_word(RSP_ZP, h.rs_end - 40)
+    h.write_word(h.rs_end - 2, 0xDEAD)                      # the slot itself, too
+    h.call("task_ground")
+    assert h.mpu.x == m[sym["ts_cur"]] == 0
+    assert h.read_word(FSP_ZP) == h.read_word(0x06) == h.fs_end
+    assert h.read_word(RSP_ZP) == h.rs_end - 2
+    assert h.read_word(h.rs_end - 2) == root
+    assert h.read_word(0x42) == root and h.read_word(0x46) == 0
+    assert m[FLOW] == 0
+
+
+def test_error_handler_leaves_the_unwinding_to_shell_run(hd):
+    """error_handler touches neither FS nor RS (after ERR_STACK they may be
+    anywhere): the message is printed first, then shell_run puts the task in
+    its ground state."""
+    h = hd
+    m = h.mpu.memory
+    seen = {}
+    fsp = h.fs_end - 123
+    h.write_word(FSP_ZP, fsp)
+    m[0x27] = 0x0A                                          # ERROR_CODE: ERR_STACK
+    m[0x33], m[0x34] = 5, 7                                 # SCREEN_ROW / SCREEN_COL
+    h.mpu.pc = h.sym["error_handler"]
+    for _ in range(200_000):
+        if h.mpu.pc == h.sym["shell_run"]:
+            seen["fsp"] = h.read_word(FSP_ZP)
+            break
+        if h.kernal_mock.step_hook():
+            continue
+        h.mpu.step()
+    assert seen["fsp"] == fsp and h.mpu.sp == 0xFF
+    assert text(con_rows(h, 0)[6]) == "?ERR 0A"             # on a fresh row
+    for _ in range(200_000):
+        if h.mpu.pc == h.sym["kbd_getchar"]:                # no SH here: "?SH", a key
+            break
+        h.mpu.step()
+    assert h.read_word(FSP_ZP) == h.fs_end and h.read_word(RSP_ZP) == h.rs_end - 2
+    assert text(con_rows(h, 0)[7]) == "?SH"
+
+
+# --- the IRQ's entries ------------------------------------------------------------
+
+def _enter_irq(h, entry, p=0x00, kernal_pushed=False, stop=None, max_steps=5_000):
+    """An interrupt frame (PC = a sentinel, P) and a jump to `entry`; with
+    kernal_pushed, A / X / Y on the stack as the KERNAL's $FF48 leaves them
+    before its JMP ($0314). Runs to the RTI — or to `stop`."""
+    m = h.mpu
+    m.memory[0xEA87] = 0x60                                 # KERNAL_SCNKEY -> rts
+    sentinel = 0xFFF0
+    frame = [(sentinel >> 8) & 0xFF, sentinel & 0xFF, p]
+    if kernal_pushed:
+        frame += [m.a, m.x, m.y]
+        m.a, m.x, m.y = 0xEE, 0xEE, 0xEE                    # $FF48 clobbers A and X
+    for b in frame:
+        m.memory[0x0100 + m.sp] = b
+        m.sp = (m.sp - 1) & 0xFF
+    m.pc = h.sym[entry]
+    for _ in range(max_steps):
+        if m.pc == sentinel or (stop is not None and m.pc == stop):
+            return
+        m.step()
+    raise TimeoutError
+
+
+@pytest.mark.parametrize("bank", [0x34, 0x35, 0x36, 0x37])
+def test_irq_entries_are_one_handler(h, bank):
+    """irq_handler ($FFFE, KERNAL banked out) saves A / X / Y itself;
+    irq_kernal ($0314) is the same handler entered after the pushes the
+    KERNAL's own entry made. Either way the registers, the bank and the
+    stack come back as they were, and the tick is counted once."""
+    m = h.mpu
+    for entry, pushed in (("irq_handler", False), ("irq_kernal", True)):
+        m.memory[0x01] = bank
+        m.a, m.x, m.y = 0x11, 0x22, 0x33
+        sp = m.sp
+        ticks = mem(h, "TASK_TICKS")
+        poke(h, "t_wake_lo", 5, 0)
+        _enter_irq(h, entry, kernal_pushed=pushed)
+        assert (m.a, m.x, m.y) == (0x11, 0x22, 0x33), entry
+        assert m.sp == sp and m.memory[0x01] == bank, entry
+        assert mem(h, "TASK_TICKS") == ticks - 1 and mem(h, "t_wake_lo", 0) == 4, entry
+
+
+def test_chord_is_edge_triggered(h):
+    """CTRL+C= held over many ticks switches the console once; released and
+    pressed again, once more. One key of the two does nothing."""
+    boot1(h, 'SLEEP(30000)\n')
+    for bits in (0x04, 0x20):
+        keys_row7(h, bits)
+        irq(h)
+        assert mem(h, "CON_VIS") == 0
+    keys_row7(h, 0x24)
+    for _ in range(5):
+        irq(h)
+        assert mem(h, "CON_VIS") == 1
+    keys_row7(h, 0x20)                                      # CTRL up: the chord is over
+    irq(h)
+    keys_row7(h, 0x24)
+    irq(h)
+    irq(h)
+    assert mem(h, "CON_VIS") == 0
+
+
+# --- BRK ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("bank", [0x34, 0x35])
+def test_brk_is_a_panic_not_an_interrupt(h, bank):
+    """The CPU ran into a $00: with the KERNAL out that comes through $FFFE
+    like an IRQ, but with B set in the pushed P. It must not be served as a
+    timer tick and returned from — ERR_BRK, in the normal bank, interrupts on."""
+    m = h.mpu
+    m.memory[0x01] = bank
+    ticks = mem(h, "TASK_TICKS")
+    _enter_irq(h, "irq_handler", p=0x30, stop=h.sym["error_handler"])
+    assert m.pc == h.sym["error_handler"]
+    assert m.memory[ERROR_CODE_ZP] == 0x09                  # ERR_BRK
+    assert m.memory[0x01] == 0x34 and not m.p & 0x04
+    assert mem(h, "TASK_TICKS") == ticks                    # no tick was counted
+
+
+def test_brk_under_the_kernal_takes_its_own_vector(h):
+    """With the KERNAL mapped its $FF48 sorts a BRK out itself and leaves
+    through $0316, which the boot points at irq_brk."""
+    m = h.mpu
+    m.memory[0x01] = 0x36
+    m.p |= 0x04
+    _enter_irq(h, "irq_brk", p=0x30, kernal_pushed=True, stop=h.sym["error_handler"])
+    assert m.memory[ERROR_CODE_ZP] == 0x09
+    assert m.memory[0x01] == 0x34 and not m.p & 0x04
+
+
+def test_runaway_code_ends_in_err_brk_and_the_shell_goes_on(hd):
+    """End to end: the CPU really executes a BRK (a jump into zeroes) in the
+    middle of a program. The task gets ?ERR 09 and its shell runs again."""
+    h = hd
+    m = h.mpu
+    h.write_word(0xFFFE, h.sym["irq_handler"])              # as the boot leaves it
+    zeroes = h.scratch + 0xE00
+    for i in range(8):
+        m.memory[zeroes + i] = 0x00
+    m.memory[0x27] = 0
+    fsp = h.fs_end - 200
+    h.write_word(FSP_ZP, fsp)                               # somewhere inside a program
+    m.pc = zeroes
+    for _ in range(200_000):
+        if m.pc == h.sym["kbd_getchar"]:                    # the harness has no SH: "?SH"
+            break
+        if h.kernal_mock.step_hook():
+            continue
+        m.step()
+    else:
+        raise TimeoutError(f"pc=${m.pc:04X}")
+    rows = [text(r) for r in con_rows(h, 0)]
+    assert "?ERR 09" in rows and rows[rows.index("?ERR 09") + 1] == "?SH"
+    assert h.read_word(FSP_ZP) == h.fs_end and m.sp >= 0xFD

@@ -518,6 +518,12 @@ builtin_locals:
 builtin_mem:
     jsr args0
     jsr gc_collect               // (clobbers W0..W3 / B0..B7: scratch here)
+    jsr heap_free_ax
+    jmp alloc_int_ax
+
+// heap_free_ax — A:X = the bytes between the data and the handles: what is
+// free right now, without a collection (MEM, the boot banner). Clobbers Y.
+heap_free_ax:
     sec
     lda NEXT_HANDLE
     sbc NEXT_DATA
@@ -526,7 +532,7 @@ builtin_mem:
     sbc NEXT_DATA+1
     tax
     tya
-    jmp alloc_int_ax
+    rts
 
 // =============================================================================
 // builtin_cmp(a, b) — three-way compare via val_cmp.
@@ -574,27 +580,11 @@ _bhex_top:
 _bhex_byte:
     stx B4                               // (out_char keeps B4)
     lda B0,x
-    lsr
-    lsr
-    lsr
-    lsr
-    jsr _bhex_digit
-    ldx B4
-    lda B0,x
-    and #$0F
-    jsr _bhex_digit
+    jsr out_hex_a                        // two digits (print.asm)
     ldx B4
     dex
     bpl _bhex_byte
     rts
-
-_bhex_digit:
-    cmp #10
-    bcc _bhex_num
-    adc #($41 - $30 - 10 - 1)            // C=1: 10..15 → 'A'..'F' below
-_bhex_num:
-    adc #$30                             // 0..9 → '0'..'9'
-    jmp out_char
 
 // =============================================================================
 // builtin_wset(col, row, ch) — direct screen poke at (col, row).
@@ -975,15 +965,20 @@ _bky_empty:
 
 // =============================================================================
 // builtin_input([prompt [, hist]]) — print the optional prompt, then read one
-// edited line through the shared assembly line editor (_rpl_read_line):
-// cursor keys, history recall, live cursor, redraw + horizontal scroll.
+// edited line through the line editor (ledit_read, lineedit.asm): cursor
+// keys, history recall, live cursor, redraw + horizontal scroll.
 // Returns the line as a TYPE_STR (without the trailing newline).
 //
 // `hist` is a TYPE_LIST of TYPE_STR the user keeps (a shell appends each
-// line itself): UP/DOWN recall its entries newest-first. Its handle sits on
-// FS while the editor runs (0 = no history); the editor re-derefs it on
-// every recall, so a GC during the key wait is harmless. Line length caps
-// at REPL_LINE_CAP (64).
+// line itself): UP/DOWN recall its entries newest-first. The editor holds
+// its handle (W1; the list is rooted as the argument on RS) and re-derefs it
+// on every recall, so a GC during the key wait is harmless. Line length caps
+// at LEDIT_CAP (64).
+//
+// The line lies on this task's FS — LEDIT_ROOM bytes carved here, given back
+// by postamble — and the editor's state in this frame's register file: two
+// tasks that are both in INPUT share nothing, and a task switch carries
+// nothing for them.
 builtin_input:
     preamble_call(0, 2)
 
@@ -993,56 +988,49 @@ builtin_input:
     arg_get(0, W0)
     jsr need_str_w0
     jsr rs_push_w0
-    jsr print_str
+    jsr print_value                  // (clobbers W0..W3; keeps B7)
 _bin_no_prompt:
 
-    // History list (arg 1, optional) → word on FS for the editor's UP/DOWN
-    // (_rpl_hist_len reads it there); 0 = none.
+    // History list (argument 1, optional — RS top when it is there) → W1;
+    // 0 = none.
     lda #0
-    sta W0
-    sta W0+1
+    sta W1
+    sta W1+1
     lda B7
     cmp #2
-    bcc _bin_no_hist
-    arg_get(1, W0)
+    bcc _bin_edit
+    jsr rs_peek_w1
     ldy #H_TYPE
-    lda (W0),y
+    lda (W1),y
     cmp #TYPE_LIST
-    beq _bin_no_hist
+    beq _bin_edit
     jmp panic_type
-_bin_no_hist:
-    fs_push(W0)
+_bin_edit:
+    lda #LEDIT_ROOM
+    jsr fs_carve                     // (FSP) = the line; ERR_STACK without room
+    jsr ledit_read                   // A = its length
 
-    // Anchor the editor on the prompt's row; base_col/prompt_last are
-    // captured by _rpl_read_line from the live cursor + screen.
-    lda SCREEN_ROW
-    sta repl_line_anchor_row
-    jsr _rpl_read_line               // fills repl_line_buf / repl_line_len
-    fs_pop(W0)                       // drop the history word
-
-    // Copy repl_line_buf[0..len) into a fresh TYPE_STR.
-    lda repl_line_len
+    // The line as a fresh TYPE_STR (the allocation may collect: FS stays).
     sta ALLOC_SIZE
     lda #0
     sta ALLOC_SIZE+1
-    jsr str_alloc                    // RV = new STR (may GC; buf is static)
-    rs_push(RV)                      // RS: [args, result]
-    jsr deref_RV_to_W2               // W2 = payload
-    ldy #0
-_bin_copy:
-    cpy repl_line_len
+    jsr str_alloc                    // RV = new STR
+    jsr deref_RV_to_W2               // W2 = its bytes, A = their count
+    tay
     beq _bin_copy_done
-    lda repl_line_buf,y
+_bin_copy:
+    dey
+    lda (FSP),y
     sta (W2),y
-    iny
-    bne _bin_copy                    // always: a line is REPL_LINE_CAP at most
+    tya
+    bne _bin_copy
 _bin_copy_done:
 
     // Echo the closing newline so subsequent output starts on a fresh row.
     lda #$0D
     jsr screen_put_char
 
-    jmp postamble_pop_rv             // RV = result
+    jmp postamble                    // RV = the line (nothing allocates after it)
 
 // =============================================================================
 // Method-style builtins. The receiver is argument 0 — `led_dot` stages

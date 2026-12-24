@@ -288,7 +288,7 @@ Graphics memory (graphics config only):
 | Screen RAM | `$DC00–$DFE7` | per-8×8-cell fg/bg colors (1000 B) |
 | Bitmap | `$E000–$FF3F` | 320×200 pixels (8000 B) |
 | Row table + scratch | `$FF40–$FFF9` | 25-word bitmap-row table + draw scratch |
-| Vectors | `$FFFA–$FFFF` | IRQ/NMI/RESET (untouched) |
+| Vectors | `$FFFA–$FFFF` | NMI / IRQ, set by the boot (untouched by the graphics configuration) |
 
 Three disk libraries provide the modes — each a dict of methods over native
 `TYPE_CODE` primitives. The primitives are ordinary plugins (`plugins/gfx/*.asm`,

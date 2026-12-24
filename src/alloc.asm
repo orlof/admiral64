@@ -2,7 +2,7 @@
 // Bump-and-free allocator with live + free handle lists.
 //
 // Handle table grows DOWN from HEAP_HANDLE_START.
-// Data heap   grows UP   from HEAP_BASE (first page above the kernel).
+// Data heap   grows UP   from HEAP_BASE (kernel_end: the first byte above the kernel).
 //
 // Each allocated handle is on exactly one list:
 //   - RESERVED list (live) — chained via H_NEXT, head RESERVED_HEAD, tail

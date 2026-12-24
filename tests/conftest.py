@@ -112,8 +112,9 @@ ERR_ARITY = 0x06
 ERR_NAME = 0x0B
 
 # Handle-table ceiling in the text config (src/defs.asm HEAP_HANDLE_START).
-# There is no fixed data floor: on hardware HEAP_BASE is the first page above
-# the kernel. The harness reserves a TEST_SCRATCH_SIZE window there for the
+# There is no fixed data floor: on hardware HEAP_BASE is kernel_end, the first
+# byte above the kernel. The harness reserves a TEST_SCRATCH_SIZE window from
+# the next page boundary for the
 # scratch objects tests hand-place (place_str & co. at `h.scratch + off`) and
 # pins HEAP_BASE just above it; place_* assert both bounds. Read the live
 # values from the harness (h.heap_base, h.handle_top, h.fs_end, h.rs_end)
@@ -740,8 +741,9 @@ class Harness:
 
     @property
     def scratch(self) -> int:
-        """First page above the kernel: base of the test scratch window
-        (= the hardware HEAP_BASE; the harness pins HEAP_BASE above it)."""
+        """First page above the kernel: base of the test scratch window (on
+        hardware the heap starts at kernel_end itself; the harness pins
+        HEAP_BASE above the window)."""
         return (self.sym["kernel_end"] + 0xFF) & 0xFF00
 
     # --- memory helpers ---

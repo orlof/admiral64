@@ -1,8 +1,10 @@
 // -----------------------------------------------------------------------------
-// Minimal keyboard facade on top of KERNAL GETIN ($FFE4).
+// The keyboard: a facade on top of KERNAL GETIN ($FFE4), and the two
+// interrupt handlers — the timer IRQ, which scans the keys (irq_handler), and
+// RESTORE's NMI (nmi_handler) — at the end of the file.
 //
-// KERNAL's IRQ (~60 Hz, fed by our irq_handler stub via SCNKEY) scans the
-// keyboard matrix and drops decoded PETSCII into the 10-byte buffer at $0277.
+// The IRQ (~60 Hz) runs the KERNAL's SCNKEY, which scans the keyboard
+// matrix and drops decoded PETSCII into the 10-byte buffer at $0277.
 // GETIN pops the next byte (0 if empty). KERNAL is normally banked OUT
 // ($01=$34), so we briefly flip it in around each GETIN call.
 //
@@ -72,3 +74,202 @@ kbd_getin:
     dec $01
     pla
     rts
+
+// -----------------------------------------------------------------------------
+// irq_handler — the 60 Hz timer interrupt, and what it carries: RUN/STOP, the
+// console chord, the time slice, the SLEEP timers, the KERNAL's key scan, F8.
+// Two ways in (boot points both vectors here, admiral.asm):
+//
+//   irq_handler — $FFFE in RAM ($01 = MEM_NORMAL / MEM_IO: no KERNAL). The
+//                 CPU pushed PC and P; A, X, Y are saved here.
+//   irq_kernal  — $0314, when the KERNAL ROM was mapped ($01 = MEM_KERNAL /
+//                 MEM_FP): its $FF48 has pushed A, X, Y in the same order
+//                 and sent a BRK to $0316, so it enters after ours.
+//
+// A BRK is no interrupt: the CPU ran into a $00 — data. Both ways lead to
+// irq_brk, which panics with ERR_BRK instead of returning into the garbage.
+//
+// The body flips $01 to MEM_KERNAL ($36) so KERNAL ROM is mapped for the
+// SCNKEY call (and I/O is on for the direct CIA1 STOP poll + $DC0D ack). We
+// deliberately don't tail into KERNAL's full IRQ ($EA31): it ends with JMP
+// $EA81 → A/X/Y pull + RTI, which would skip our $01 restore.
+// -----------------------------------------------------------------------------
+// irq_brk — a BRK instruction ($FFFE with B set, or the KERNAL's $0316).
+// There is nothing to return to: restore the bank, let interrupts back in
+// and panic — error_handler resets the stacks and restarts the task's shell.
+irq_brk:
+    lda #MEM_NORMAL
+    sta $01
+    cli
+    jmp panic_brk
+
+irq_handler:
+    pha
+    txa
+    pha
+    tya
+    pha
+    tsx
+    lda $0104,x                       // P as the CPU pushed it
+    and #$10
+    bne irq_brk                       // B: a BRK instruction
+irq_kernal:
+    lda $01
+    pha
+    lda #MEM_KERNAL                   // KERNAL+I/O for SCNKEY + CIA1 + $DC0D ack
+    sta $01
+
+    // Direct STOP-key poll BEFORE SCNKEY (SCNKEY mutates PRA during its scan
+    // and KERNAL's $91 pipeline doesn't reliably reflect bare STOP holds in
+    // our context). Row 7 / col 7 of the keyboard matrix is RUN/STOP: with
+    // PRA = $7F (only row 7 driven low), PRB bit 7 is the STOP key — 0 if
+    // pressed. Edge-latched through STOP_LAST: a press requests a break
+    // (t_brk, task.asm) from the task of the shown console only; a held
+    // key does nothing more, and a release withdraws nothing. The task sees
+    // the request at its next statement boundary / wait loop (task_brk_check).
+    lda #$7F
+    sta $DC00                         // PRA = select row 7
+    lda $DC01                         // PRB pin state
+    eor #$FF                          // invert: pressed-bit becomes 1
+    tax                               // X = pressed bits (bit7=STOP, bit5=C=, bit2=CTRL)
+    and #$80                          // keep only bit 7 → $80 if pressed
+    cmp STOP_LAST
+    beq _irq_stop_same                // same level as last tick: no change
+    sta STOP_LAST
+    bcc _irq_stop_same                // A < old level: a release — nothing
+    ldy CON_VIS
+    sta t_brk,y                       // press: break the shown console's task
+_irq_stop_same:
+
+    // The CTRL+C= chord shows the other console (con_next flips CON_VIS and
+    // leaves the bitmap view; the screen follows at the next task_switch).
+    // CTRL and C= sit in matrix row 7 (bit 2 = CTRL, bit 5 = C=), so the read
+    // above covers them. Modifiers alone produce no PETSCII — nothing lands
+    // in the key buffer. The same edge latch as RUN/STOP, through CBM_LAST:
+    // the level is $24 (both down) or 0.
+    txa
+    and #$24
+    cmp #$24
+    beq !+
+    lda #0
+!:
+    cmp CBM_LAST
+    beq _irq_cbm_same
+    sta CBM_LAST
+    bcc _irq_cbm_same                 // a release
+    jsr con_next
+_irq_cbm_same:
+
+    // Preemptive multitasking time-slice: every TASK_SLICE_TICKS ticks,
+    // request a task switch at the next statement boundary. task_switch
+    // returns at once when the other task cannot run (it waits for a key on
+    // the hidden console, or sleeps), so an idle shell costs next to nothing.
+    dec TASK_TICKS
+    bne _irq_no_slice
+    lda #TASK_SLICE_TICKS
+    sta TASK_TICKS
+    lda #1
+    sta TASK_SWITCH_PENDING
+_irq_no_slice:
+
+    // SLEEP timers: 16-bit countdown per task; ts_pick_next treats a task
+    // with a non-zero t_wake as not runnable until this reaches 0.
+    ldx #MAX_TASKS-1
+_irq_wake:
+    lda t_wake_lo,x
+    bne _irq_wake_dec
+    lda t_wake_hi,x
+    beq _irq_wake_next
+    dec t_wake_hi,x
+_irq_wake_dec:
+    dec t_wake_lo,x
+_irq_wake_next:
+    dex
+    bpl _irq_wake
+
+    jsr KERNAL_SCNKEY                 // populate $0277 buffer for kbd_getchar
+
+    // F8 = the bitmap view on / off (console.asm). SCNKEY appends at most
+    // one PETSCII byte to the buffer at $0277 (count at $C6) and this runs
+    // after every scan, so a new F8 ($8C) is the buffer's last byte. It is
+    // taken out — what was typed before it stays — and flips GFX_VIS, in the
+    // graphics configuration only: without it there is no bitmap to show
+    // (F8 is the system's key in either configuration: no program gets it).
+    // One byte; the VIC follows at the next task_switch (con_service).
+    ldx $C6
+    beq _irq_no_f8
+    lda $0277 - 1,x
+    cmp #$8C
+    bne _irq_no_f8
+    dec $C6
+    lda GFX_CONFIG
+    beq _irq_no_f8
+    lda GFX_VIS
+    eor #1
+    sta GFX_VIS
+_irq_no_f8:
+
+    lda $DC0D                         // ack CIA1 timer-A IRQ source
+    pla
+    sta $01                           // restore prev bank
+    pla
+    tay
+    pla
+    tax
+    pla
+    rti
+
+// -----------------------------------------------------------------------------
+// nmi_handler — RESTORE key = pause. Press RESTORE once to freeze execution
+// (the border turns red); press it again to resume. (MEM() covers the heap
+// figures the old status banner showed.)
+//
+// Both entry paths ($FFFA direct via RAM, $0318 via KERNAL ROM's JMP) arrive
+// with identical stack state: only [PC_lo, PC_hi, P] from the NMI hardware
+// push. KERNAL's $FE43 entry is just SEI / JMP ($0318) — it does NOT push
+// A/X/Y, so we save what we use ourselves.
+//
+// Second-press detection is a software flag, not CIA2: RESTORE on the C64
+// is wired directly to /NMI through a 555 monostable, bypassing CIA2 ICR
+// entirely — there is no flag bit that latches "RESTORE was pressed". So
+// the first invocation sets NMI_PAUSED=1 and busy-waits for it to flip;
+// the second invocation re-enters via NMI, sees NMI_PAUSED!=0, clears it
+// and RTIs, freeing the first instance's wait loop. (The main program never
+// sees NMI_PAUSED set: while it is, the CPU is in the loop below.)
+//
+// PAUSE_BLOCKED guard: while a disk channel is open (disk_open … disk_close_*)
+// $01 may be MEM_KERNAL and the drive is mid-transfer; a pause there would
+// time the bus out, so the press is silently ignored.
+// -----------------------------------------------------------------------------
+nmi_handler:
+    pha
+    lda NMI_PAUSED
+    beq _nmi_first                   // 0 → first press: pause
+    // Second press while paused: clear the flag and RTI; the first
+    // instance's wait loop then exits.
+    lda #0
+    sta NMI_PAUSED
+    beq _nmi_exit
+_nmi_first:
+    lda PAUSE_BLOCKED
+    bne _nmi_exit                    // disk I/O in flight — ignore
+    lda $01
+    pha
+    lda #MEM_IO                      // I/O at $D000 — steady-state $34 has no I/O
+    sta $01
+    lda $D020
+    pha
+    lda #2                           // red border = paused
+    sta $D020
+    lda #1
+    sta NMI_PAUSED
+_nmi_wait:
+    lda NMI_PAUSED
+    bne _nmi_wait
+    pla
+    sta $D020
+    pla
+    sta $01
+_nmi_exit:
+    pla
+    rti

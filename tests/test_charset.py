@@ -21,7 +21,7 @@ import pytest
 import test_parser as tp
 from conftest import ERROR_CODE_ZP, mem, run_src, scr
 from test_console import describe
-from test_repl import SCREEN_BASE, _drive_read_line, _line
+from test_lineedit import SCREEN_BASE, _drive_read_line, _line
 from test_str import place_str
 
 D018 = 0xD018

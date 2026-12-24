@@ -4570,7 +4570,7 @@ def test_input_prompt_wrong_type_panics(h):
 
 
 def test_input_caps_at_64(h):
-    """INPUT now uses the shared line editor: cap = REPL_LINE_CAP (64)."""
+    """INPUT uses the line editor: cap = LEDIT_CAP (64)."""
     _stub_getin_queue(h, b'A' * 90 + b'\r')
     payload = list('LEN(INPUT())'.encode("ascii"))
     handle = place_str(h, h.scratch, payload)

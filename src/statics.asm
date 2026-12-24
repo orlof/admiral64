@@ -48,45 +48,6 @@ INT_1:
     .byte TYPE_INT
     .byte 0
 
-// STR_BANNER — boot banner line 1, printed by admiral.asm's boot sequence.
-// Mimics the C64's BASIC startup screen (`**** COMMODORE 64 BASIC V2 ****`)
-// with our flavor. 5 leading spaces center the 30-char `**** … ****` block in
-// the 40-column screen.
-STR_BANNER:
-    .word STR_BANNER_OBJ
-    .word 2 + 35             // H_SIZE = O_HEADER + payload length
-    .word 0
-    .byte TYPE_STR
-    .byte 0
-STR_BANNER_OBJ:
-    .word 35                 // O_LEN = payload length
-    .text "     **** COMMODORE 64 ADMIRAL ****"
-
-// STR_BANNER_2A / STR_BANNER_2B — banner line 2 split around the heap-free
-// integer that boot computes at runtime: prints A, then the int, then B.
-//   " 64K RAM SYSTEM  " <int> " HEAP BYTES FREE"
-// One leading space centers the full 39-char line (with a 5-digit heap-free,
-// e.g. 18432) symmetrically inside 40 columns.
-STR_BANNER_2A:
-    .word STR_BANNER_2A_OBJ
-    .word 2 + 17
-    .word 0
-    .byte TYPE_STR
-    .byte 0
-STR_BANNER_2A_OBJ:
-    .word 17
-    .text " 64K RAM SYSTEM  "
-
-STR_BANNER_2B:
-    .word STR_BANNER_2B_OBJ
-    .word 2 + 16
-    .word 0
-    .byte TYPE_STR
-    .byte 0
-STR_BANNER_2B_OBJ:
-    .word 16
-    .text " HEAP BYTES FREE"
-
 // TRUE / FALSE — bool singletons. Payload byte distinguishes them (so a
 // hypothetical freshly-allocated bool would still byte-compare correctly),
 // but in practice val_eq's handle-identity short-circuit catches both.

@@ -35,10 +35,10 @@ Five decisions shape everything else:
 1. **Handle indirection.** Code holds *handles* (fixed 8-byte records), never data addresses. Data moves under compaction; handles do not.
 2. **One GC-visible stack.** Every live handle is on the root stack RS (or in a handful of fixed root slots). Nothing else is scanned, so "is this handle rooted?" has a local answer.
 3. **No AST.** The parser evaluates while it parses. A loop re-lexes its body each iteration; a function is a string that is lexed again on every call. Speed is traded for memory throughout.
-4. **Panic, don't return errors.** A failing routine stores a code and jumps to `error_handler`, which unwinds the task's stacks. No call site checks for failure.
+4. **Panic, don't return errors.** A failing routine stores a code and jumps to `error_handler`, which reports it and restarts the task's shell from its ground state (`shell_run` → `task_ground`). No call site checks for failure.
 5. **Everything banked out.** Steady state is `$01 = $34`: BASIC, KERNAL and I/O are all RAM. ROMs and I/O are mapped in only inside short brackets.
 
-The whole kernel is one `admiral.prg` assembled from `src/admiral.asm`, which `#import`s every other module. Labels are global across modules. Every byte of kernel is a byte less heap: the data heap starts at the first page above `kernel_end`.
+The whole kernel is one `admiral.prg` assembled from `src/admiral.asm`, which `#import`s every other module. Labels are global across modules. Every byte of kernel is a byte less heap: the data heap starts at `kernel_end` itself (no page rounding — the allocator and the collector take the floor as a plain word).
 
 ## Memory map
 
@@ -58,10 +58,10 @@ The whole kernel is one `admiral.prg` assembled from `src/admiral.asm`, which `#
 | `$0820-$08B8` | Plugin ABI **jump table**: 51 three-byte `jmp` slots (`sys.inc`, `systab.asm`). Append-only |
 | `$08B9 … kernel_end` | Kernel code and its variables. Currently ends at `$5FFA` (22 523 bytes) |
 | `HEAP_BASE … NEXT_DATA` | Heap **data**, growing up. `HEAP_BASE` = `kernel_end` rounded up to a page (currently `$5F00`) |
-| `NEXT_HANDLE … ceiling − $1976` | **Handle table**, growing down |
-| `ceiling − $1976 … ceiling` | The **task area** (6 518 bytes): the stacks of the two tasks, the rest image, the hidden console's cells |
+| `NEXT_HANDLE … ceiling − $192F` | **Handle table**, growing down |
+| `ceiling − $192F … ceiling` | The **task area** (6 447 bytes): the stacks of the two tasks, the rest image, the hidden console's cells |
 | `$FFF8` | Handle ceiling in the text configuration |
-| `$FFFA-$FFFF` | NMI / RESET / IRQ vectors, in RAM (the ROM's copies are used when KERNAL is banked in) |
+| `$FFFA-$FFFF` | The CPU's vectors, in RAM: boot sets NMI (`$FFFA`) and IRQ / BRK (`$FFFE`). The ROM's copies are used when KERNAL is banked in — they lead back to us through `$0314` / `$0316` / `$0318` — and always for RESET: a reset maps the ROM in, so `$FFFC` in RAM is never read and never set |
 
 The heap spans the RAM under BASIC ROM (`$A000`), the `$C000` gap, the RAM under I/O (`$D000`) and under KERNAL (`$E000`) — all plain RAM in the steady state. Handles and data share what is left between `HEAP_BASE` and the task area: 34 434 bytes now. **The rule: at least 32 KB in the text configuration** — an `.errorif` in `admiral.asm` fails the build when the kernel or the task area grows past it.
 
@@ -73,7 +73,7 @@ Tape is never used, so its buffer holds state that must not depend on the PRG's 
 
 | Range | Content |
 |---|---|
-| `$033C-$037B` | `repl_line_buf` — the 64-byte line the line editor is working on (per task: part of the context) |
+| `$033C-$037B` | Free (the line editor's buffer was here; a line being edited lies on its task's FS now) |
 | `$037C-$0387` | Set by `task_boot0`: `t_blk` (the two stack blocks, the rest image `ts_img`, the hidden console's cells `con_base`), `fs_floor` / `rs_floor` (the stack guards of the running task) |
 | `$0388-$0393` | Cleared by `task_init`: `t_shell_retry`, `t_wake`, `t_brk`, `t_kwait` (one entry per task), `ts_hwsp`, `ts_two` |
 | `$0394-$0399` | The view (`sys.inc`, an address the graphics plugins use): `GFX_VIS`, `VIC_ON` — cleared by `task_init` with the tables —, `GFX_CONFIG` (set by `cold` / `BITMAP`, survives the warm boot), `GFX_MODE`, `GFX_BG`, `GFX_INK3` (set by `_heap_apply` on a graphics boot) |
@@ -149,10 +149,10 @@ Both software stacks grow down; a push pre-decrements. There is no fixed stack r
 
 | Offset (`TA_*`) | Size | Content |
 |---|---|---|
-| `TA_IMG` `$000` | 398 | The **rest image**: the hardware stack (256, indexed by the stack address's low byte) and the context (142) of the task that is *not* running |
-| `TA_CON` `$18E` | 1000 | The cells of the hidden console |
-| `TA_BLK1` `$576` | `$A00` | Task 1: FS 2 KB, then RS 512 B (256 handles) |
-| `TA_BLK0` `$F76` | `$A00` | Task 0: the same |
+| `TA_IMG` `$000` | 327 | The **rest image**: the hardware stack (256, indexed by the stack address's low byte) and the context (71) of the task that is *not* running |
+| `TA_CON` `$147` | 1000 | The cells of the hidden console |
+| `TA_BLK1` `$52F` | `$A00` | Task 1: FS 2 KB, then RS 512 B (256 handles) |
+| `TA_BLK0` `$F2F` | `$A00` | Task 0: the same |
 
 The context is one contiguous run inside the image, defined once by `_ts_ctx_tab` in `task.asm` (`.errorif`s tie the `IMG_*` offsets to it):
 
@@ -160,7 +160,8 @@ The context is one contiguous run inside the image, defined once by `_ts_ctx_tab
 |---|---|---|
 | `IMG_ZPSAVE` `$100` | 53 | Zero page `$02-$1F`, `$31-$47` |
 | `IMG_INDENT` `$135` | 18 | Lexer state outside ZP: `indent_stack`, `indent_depth`, `lex_pdepth` |
-| `IMG_LEDIT` `$147` | 71 | Line editor: `repl_line_buf` and 7 scalars |
+
+That is all of it — 71 bytes, about 2 800 cycles a swap. What lives only while one routine runs stays out: the line editor keeps the line on its task's FS and its state in `INPUT`'s register file (`lineedit.asm`), both of which are per task by nature.
 
 There is one image, not one per task: of two tasks exactly one rests, so a switch *swaps* the live state with the image in place.
 
@@ -343,6 +344,10 @@ The routines below exist so that a sequence is written once. Reach for them befo
 | `args0`, `args1`, `args2`, `argc_is`, `rv_w0` (builtins) | Openers of a frameless builtin: arity check, arguments off RS; RV = W0 |
 | `alloc_int_a`, `alloc_int_ax`, `alloc_int_sa` (alloc) | A new INT from A (0..255), A:X (0..65535), a signed byte in A |
 | `out_char`, `out_begin`, `out_str`, `out_screen`, `out_bytes`, `out_mem` (print) | The output sink: one byte; collect a string / finish it; to the screen; the bytes of a string / of a memory range |
+| `out_hex_a`, `out_dec_ax`, `out_dec_b0` (print) | A byte as two hex digits; A:X / B0..B3 in decimal — through the sink, no object, nothing allocated (the error report, the banner, `HEX`) |
+| `kmsg` (shell) | One of the kernel's own texts (`MSG_*`) to the screen: the banner, `?ERR `, ` IN `, `?SH` |
+| `task_ground` (shell), `_tb_stacks` (task) | The running task back to where its shell starts; both stacks of task X empty |
+| `heap_free_ax` (builtins) | A:X = the free bytes between data and handles, no collection |
 | `render`, `val_str`, `val_repr`, `print_value` (print) | The text of a value through `out_char`; as a string (RS top); on the screen |
 | `str_build` (str) | The rest of a builtin as the producer of a string |
 | `str_pair`, `str_scan`, `str_at` (str) | Haystack + needle loaded; the next match; a match at this place |
@@ -434,10 +439,10 @@ Statics (`statics.asm`) are handles inside the kernel image; they are on neither
 
 A failing routine jumps to a `panic_<name>` entry — a `$2C`-skip chain that loads the code and falls into `error_handler`. The handler:
 
-1. unwinds to the bases of the running task's own stacks — the same path for every task: hardware stack to `$FF`, FS to its end, RS to its end less what the task keeps rooted for good (`[root scope]`);
-2. closes any disk channel, resets `CURRENT_SCOPE` to the root, clears `METHOD_RECEIVER`, the render flags and the pause state;
-3. prints `?ERR XX`, and ` IN n` after it when the error is not on the first line of the source the lexer was reading — the line within the function's body, the `EXEC` string or the program (`_err_line`: it checks that the lexer's cells still describe a live string, counts the line ends up to the current token and prints the number without allocating, since this runs after `ERR_OOM` too);
-4. runs the task's shell again (`shell_run`).
+1. restarts the hardware stack at `$FF` — and touches neither FS nor RS: after `ERR_STACK` they may be anywhere;
+2. closes what the aborted operation left open: the disk channels (which clears the pause inhibit), the renderer's cycle flags, a string collector's hold on the output sink;
+3. prints `?ERR XX` (`kmsg` + `out_hex_a`), and ` IN n` after it when the error is not on the first line of the source the lexer was reading — the line within the function's body, the `EXEC` string or the program (`_err_line`: it checks that the lexer's cells still describe a live string, counts the line ends up to the current token and prints the number with `out_dec_ax`, without allocating, since this runs after `ERR_OOM` too);
+4. jumps to `shell_run`, whose first act is `task_ground`: both stacks of the running task empty (`_tb_stacks`, the routine the boot uses) but for RS = `[root scope]`, the root scope current, `FLOW` and `METHOD_RECEIVER` cleared. The same entry serves a shell whose body simply ended, so there is one place that defines the state a shell starts from.
 
 The other task is not involved: its stacks, its console and its shell stay as they are.
 
@@ -451,6 +456,7 @@ The other task is not involved: its stacks, its console and its shell stay as th
 | `$06` | `ERR_ARITY` | Wrong number of arguments |
 | `$07` | `ERR_DISK` | The drive's status is an error, no drive answers, a file is missing, a stream on `LOAD` or the directory is cut short or malformed. `DOS()` returns the drive's own code |
 | `$08` | `ERR_BREAK` | RUN/STOP, taken at `task_brk_check` |
+| `$09` | `ERR_BRK` | The CPU executed a BRK — it ran into data: machine code (a plugin, a `CODE()` blob) gone astray, a lost return address. `irq_handler` sees the B flag in the pushed status (KERNAL banked out), the KERNAL's own entry leaves through `$0316` (banked in); both reach `irq_brk`, which restores the bank and panics instead of returning into the garbage |
 | `$0A` | `ERR_STACK` | Frame stack under `fs_floor`, root stack under `rs_floor`; expression nesting past the hardware stack |
 | `$0B` | `ERR_NAME` | Unbound name |
 | `$0C` | `ERR_INDEX` | Subscript out of range, `POP` from an empty list, `DEL` of a missing key |
@@ -545,7 +551,7 @@ The first letter chose the bucket, so it is not stored: the length byte stands i
 
 ### The shell is a program
 
-There is no REPL in the kernel. `shell_main` creates the root scope and `SYS`, imports `SH` from disk and falls into `shell_run`, which runs it as a body. `examples/sh.admiral` is that shell: a loop around `INPUT` and `EXEC` with history and the last-result variable `_`. The kernel supplies only the line editor behind `INPUT` (`_rpl_read_line`, `repl.asm`). Both tasks run it: `shell_run` looks `SH` up in the task's own root scope first, then in `SYS`. After a panic, or when the body ends, the shell is run again; a shell that fails before it ever waits for a key is not retried (`t_shell_retry`): the task prints `?SH`, waits for a key, unbinds an `SH` of its own, loads the system one from the disk afresh (`import_force_rs`) and tries again. Nothing reboots — the other shell's session must survive this one's trouble.
+There is no REPL in the kernel. `shell_main` creates the root scope and `SYS`, imports `SH` from disk and falls into `shell_run`, which runs it as a body. `examples/sh.admiral` is that shell: a loop around `INPUT` and `EXEC` with history and the last-result variable `_`. The kernel supplies only the line editor behind `INPUT` (`ledit_read`, `lineedit.asm`). Both tasks run it: `shell_run` looks `SH` up in the task's own root scope first, then in `SYS`. After a panic, or when the body ends, the shell is run again from the ground state (`task_ground`); a shell that fails before it ever waits for a key is not retried (`t_shell_retry`): the task prints `?SH`, waits for a key, unbinds an `SH` of its own, loads the system one from the disk afresh (`import_force_rs`) and tries again. Nothing reboots — the other shell's session must survive this one's trouble.
 
 ## Tasks (`task.asm`)
 
@@ -634,7 +640,7 @@ A plugin is a `TYPE_CODE` object: machine code loaded from disk (`EDIT`, `SORT`,
 
 | Path | What |
 |---|---|
-| `src/admiral.asm` | Entry: BASIC stub, `cold` / `boot`, vector setup, `panic_*`, `error_handler`, IRQ and NMI handlers, heap configuration, the import list, `kernel_end` |
+| `src/admiral.asm` | Entry: BASIC stub, `cold` / `boot` (vectors, banner), heap configuration, the import list, `kernel_end` |
 | `src/defs.asm` | Constants only: zero page, handle and object layout, type tags, token kinds, error codes, task-block layout, banking modes, ROM entry points |
 | `src/systab.asm`, `src/sys.inc` | The plugin jump table and its public addresses |
 | `src/pic.inc` | Macros for plugin code (`lcall`, `ljmp`, `scall`, locals) |
@@ -656,11 +662,12 @@ A plugin is a `TYPE_CODE` object: machine code loaded from disk (`EDIT`, `SORT`,
 | `src/scope.asm` | Scope chain and `SYS` |
 | `src/builtins.asm` | Builtin functions and methods; the static name lookup (`name_scan`, `builtin_lookup`) |
 | `src/tst_builtins.asm` | Generated name tables: keywords, builtins, methods |
-| `src/repl.asm` | The line editor behind `INPUT`; `shell_main`, `shell_run` |
+| `src/shell.asm` | What runs a task: `shell_main`, `shell_run`, `task_ground`; `panic_*` and `error_handler`; `kmsg`, the kernel's own texts |
+| `src/lineedit.asm` | The line editor behind `INPUT` (`ledit_read`): no cells of its own — the line on FS, the state in the caller's register file |
 | `src/task.asm` | The two tasks: the task area, the context swap, the switch, `SLEEP`, break requests, GC roots of both tasks |
 | `src/console.asm`, `src/screen.asm` | Consoles; text output and scrolling |
-| `src/keyboard.asm` | `GETIN` behind the console ownership rule |
-| `src/print.asm`, `src/rnd.asm` | The renderer and the output sink (`render`, `out_char`, `val_str`, `print_value`); the 8-bit PRNG behind `RND` |
+| `src/keyboard.asm` | `GETIN` behind the console ownership rule; the IRQ handler (two entries, BRK) and the NMI handler |
+| `src/print.asm`, `src/rnd.asm` | The renderer and the output sink (`render`, `out_char`, `val_str`, `print_value`), raw numbers through it (`out_hex_a`, `out_dec_ax`); the 8-bit PRNG behind `RND` |
 | `src/disk.asm` | Drive access and object-graph serialization |
 | `plugins/*.asm`, `plugins/gfx/*.asm` | Disk-loaded plugins: `EDIT`, `SORT`, graphics primitives |
 | `examples/*.admiral` | Admiral programs put on the disk image — `sh` (the shell), `help`, `asm`, `hires`, `mc`, `text`, … |

@@ -1,10 +1,13 @@
-"""Tests for the REPL line editor — `_rpl_read_line` (repl.asm).
+"""Tests for the line editor — `ledit_read` (lineedit.asm), what INPUT runs.
 
 Drives the routine by intercepting `kbd_getchar` from Python. Each test
 defines a sequence of PETSCII bytes the "user typed"; the driver injects them
-one per `kbd_getchar` call and runs the MPU until `_rpl_read_line` returns.
-After return, the test inspects `repl_line_buf` / `repl_line_len` /
-`repl_line_pos` and (for redraw checks) screen RAM at the anchor row.
+one per `kbd_getchar` call and runs the MPU until `ledit_read` returns.
+
+The editor has no cells of its own: the line lies in the LEDIT_ROOM bytes its
+caller carved from FS, the state in the register file (B0 = the length, B1 =
+the cursor, ...; W1 = the history list). The driver sets that up the way
+builtin_input does and the tests read the line back from where it was.
 
 Driving via the kbd_getchar entry address (rather than calling the line
 editor and stepping the keyboard helper for real) lets each test run in a
@@ -19,7 +22,7 @@ from conftest import ERROR_CODE_ZP, FSP_ZP
 from test_str import place_str
 from test_list import place_list
 
-# PETSCII control bytes used by the REPL editor.
+# PETSCII control bytes used by the editor.
 PET_RETURN = 0x0D
 PET_DOWN = 0x11
 PET_HOME = 0x13
@@ -35,6 +38,12 @@ SCREEN_BASE = 0x0400
 SCREEN_ROW_ZP = 0x33
 SCREEN_COL_ZP = 0x34
 
+# lineedit.asm / defs.asm
+LEDIT_CAP = 64
+LEDIT_ROOM = 2 * LEDIT_CAP
+W1_ZP = 0x12                      # the history list's handle
+LE_LEN, LE_POS, LE_SHIFT = 0x18, 0x19, 0x1A      # B0, B1, B2
+
 
 def _place_history(h, entries: list[bytes], base_off: int = 0x200) -> int:
     """Hand-place `entries` as TYPE_STRs plus a TYPE_LIST of them in the
@@ -49,42 +58,48 @@ def _place_history(h, entries: list[bytes], base_off: int = 0x200) -> int:
 
 def _drive_read_line(h, keys: list[int], anchor_row: int = 0,
                      max_steps: int = 2_000_000, hist: list[bytes] | None = None,
-                     hist_handle: int | None = None, on_key=None) -> None:
-    """Call `_rpl_read_line`, intercepting `kbd_getchar` to feed `keys`.
+                     hist_handle: int | None = None, on_key=None,
+                     col: int = 1) -> None:
+    """Call `ledit_read`, intercepting `kbd_getchar` to feed `keys`.
 
     `kbd_getchar` is replaced with a Python hook: the next byte from `keys`
     is loaded into A, the JSR return address is popped off the HW stack,
     and execution resumes at the instruction after the JSR. When `keys` is
     exhausted the driver injects $0D so the routine terminates cleanly.
 
-    The harness pre-arms the screen state to mimic INPUT() having just
-    printed a `>` prompt: SCREEN_ROW = anchor_row, SCREEN_COL = 1, and
-    `repl_line_anchor_row` = anchor_row.
+    The harness pre-arms the state the way builtin_input does after it has
+    printed a `>` prompt: the cursor at (anchor_row, col), LEDIT_ROOM bytes
+    carved from FS, the history list's handle in W1.
 
     `hist` (list of byte strings, oldest first) is placed as a TYPE_LIST of
-    TYPE_STRs and its handle pushed on FS the way builtin_input does (0 when
-    there is none); `hist_handle` passes a raw handle instead. `on_key(idx)`
-    runs before each fed key (idx = 0-based key number).
+    TYPE_STRs; `hist_handle` passes a raw handle instead (0 = no history).
+    `on_key(idx)` runs before each fed key (idx = 0-based key number).
+
+    Afterwards `h.le_buf` is where the line is, `h.le_pos` where the cursor
+    was when RETURN came (RETURN itself moves it to the end of the line),
+    `h.le_shift` the sideways scroll at that moment.
     """
     sym = h.sym
     if hist_handle is None:
         hist_handle = _place_history(h, hist) if hist else 0
-    fsp = (h.read_word(FSP_ZP) - 2) & 0xFFFF
-    h.write_word(fsp, hist_handle)
+    fsp0 = h.read_word(FSP_ZP)
+    fsp = (fsp0 - LEDIT_ROOM) & 0xFFFF
     h.write_word(FSP_ZP, fsp)
+    h.le_buf = fsp
+    h.write_word(W1_ZP, hist_handle)
     h.mpu.memory[SCREEN_ROW_ZP] = anchor_row
-    h.mpu.memory[SCREEN_COL_ZP] = 1
-    h.mpu.memory[sym["repl_line_anchor_row"]] = anchor_row
-    # Mimic repl_loop's printed '>' prompt cell (base_col-1 = 0) so the
-    # editor's indicator-restore sees it.
-    h.mpu.memory[0x0400 + anchor_row * 40 + 0] = 0x3E   # '>'  screencode
+    h.mpu.memory[SCREEN_COL_ZP] = col
+    # The prompt's last cell (col - 1), which the editor restores when the
+    # view is not scrolled.
+    if col:
+        h.mpu.memory[0x0400 + anchor_row * 40 + col - 1] = 0x3E   # '>'  screencode
 
     sentinel = 0xFFFE
     h.mpu.memory[0x0100 + h.mpu.sp] = (sentinel >> 8) & 0xFF
     h.mpu.sp = (h.mpu.sp - 1) & 0xFF
     h.mpu.memory[0x0100 + h.mpu.sp] = sentinel & 0xFF
     h.mpu.sp = (h.mpu.sp - 1) & 0xFF
-    h.mpu.pc = sym["_rpl_read_line"]
+    h.mpu.pc = sym["ledit_read"]
 
     panic_pc = sym.get("error_handler", -1)
     kbd_pc = sym["kbd_getchar"]
@@ -94,17 +109,23 @@ def _drive_read_line(h, keys: list[int], anchor_row: int = 0,
     for _ in range(max_steps):
         pc = h.mpu.pc
         if pc == sentinel + 1:
-            h.write_word(FSP_ZP, fsp + 2)      # pop the history word
+            assert h.read_word(FSP_ZP) == fsp, "ledit_read moved FSP"
+            assert h.mpu.a == h.mpu.memory[LE_LEN], "A is the line's length"
+            h.write_word(FSP_ZP, fsp0)         # give the room back
             return
         if pc == panic_pc:
+            h.write_word(FSP_ZP, fsp0)
             raise AssertionError(
-                f"_rpl_read_line() panicked with ERROR_CODE="
+                f"ledit_read() panicked with ERROR_CODE="
                 f"${h.mpu.memory[ERROR_CODE_ZP]:02X}"
             )
         if pc == kbd_pc:
             if on_key is not None:
                 on_key(idx)
             byte = feed[idx] if idx < len(feed) else PET_RETURN
+            if idx >= len(feed) - 1:           # the closing RETURN
+                h.le_pos = h.mpu.memory[LE_POS]
+                h.le_shift = h.mpu.memory[LE_SHIFT]
             if idx < len(feed):
                 idx += 1
             h.mpu.a = byte & 0xFF
@@ -116,24 +137,28 @@ def _drive_read_line(h, keys: list[int], anchor_row: int = 0,
             continue
         h.mpu.step()
     raise TimeoutError(
-        f"_rpl_read_line did not return within {max_steps} steps "
+        f"ledit_read did not return within {max_steps} steps "
         f"(pc=${h.mpu.pc:04X}, fed {idx}/{len(feed)})"
     )
 
 
 def _line(h) -> bytes:
-    """Return the current `repl_line_buf` truncated to `repl_line_len`."""
-    base = h.sym["repl_line_buf"]
-    n = h.mpu.memory[h.sym["repl_line_len"]]
-    return bytes(h.mpu.memory[base + i] for i in range(n))
+    """The line `ledit_read` returned."""
+    n = h.mpu.memory[LE_LEN]
+    return bytes(h.mpu.memory[h.le_buf + i] for i in range(n))
 
 
 def _len(h) -> int:
-    return h.mpu.memory[h.sym["repl_line_len"]]
+    return h.mpu.memory[LE_LEN]
 
 
 def _pos(h) -> int:
-    return h.mpu.memory[h.sym["repl_line_pos"]]
+    """The cursor when RETURN was pressed."""
+    return h.le_pos
+
+
+def _row(h, row: int = 0) -> bytes:
+    return bytes(h.mpu.memory[SCREEN_BASE + row * 40:SCREEN_BASE + row * 40 + 40])
 
 
 # --- basic typing ------------------------------------------------------------
@@ -173,7 +198,7 @@ def test_non_printable_chars_dropped(h):
 
 
 def test_buffer_full_drops_extra_chars(h):
-    """REPL_LINE_CAP = 64; extra chars beyond that are silently dropped."""
+    """LEDIT_CAP = 64; extra chars beyond that are silently dropped."""
     keys = [ord("x")] * 80
     _drive_read_line(h, keys)
     assert _len(h) == 64
@@ -332,14 +357,8 @@ def test_redraw_clears_to_end_of_row(h):
 
 # --- history -----------------------------------------------------------------
 
-def _set_anchor(h, row: int) -> None:
-    h.mpu.memory[h.sym["repl_line_anchor_row"]] = row
-    h.mpu.memory[SCREEN_ROW_ZP] = row
-    h.mpu.memory[SCREEN_COL_ZP] = 1
-
-
 def test_history_no_list_up_is_noop(h):
-    """INPUT without a history list (FS word 0): UP/DOWN do nothing."""
+    """INPUT without a history list (W1 = 0): UP/DOWN do nothing."""
     _drive_read_line(h, [PET_UP, PET_UP, PET_DOWN, ord("a")])
     assert _line(h) == b"a"
 
@@ -362,9 +381,39 @@ def test_history_up_clamps_at_oldest(h):
 
 
 def test_history_down_returns_to_empty(h):
-    """UP into history then DOWN past it should empty the line."""
+    """UP into history then DOWN past it: back at the line being typed —
+    empty here."""
     _drive_read_line(h, [PET_UP, PET_DOWN], hist=[b"hello"])
     assert _len(h) == 0
+
+
+def test_history_keeps_the_line_being_typed(h):
+    """UP leaves the line being typed for the history; DOWN back to depth 0
+    brings it back as it was — however far the walk went, and whatever was
+    done to a recalled line meanwhile."""
+    hist = [b"older entry", b"new"]
+    _drive_read_line(h, [ord(c) for c in "DRAFT"] + [PET_UP, PET_DOWN], hist=hist)
+    assert _line(h) == b"DRAFT" and _pos(h) == 5
+    _drive_read_line(h, [ord(c) for c in "DRAFT"] +
+                     [PET_UP, PET_UP, ord("!"), PET_DOWN, PET_DOWN], hist=hist)
+    assert _line(h) == b"DRAFT"
+    # ... and it can be left again: the kept copy is taken anew each time.
+    _drive_read_line(h, [ord("A"), PET_UP, PET_DOWN, ord("B"), PET_UP, PET_DOWN],
+                     hist=hist)
+    assert _line(h) == b"AB"
+    # A full line is kept whole.
+    _drive_read_line(h, [ord("x")] * 64 + [PET_UP, PET_DOWN], hist=hist)
+    assert _line(h) == b"x" * 64
+
+
+def test_history_recall_survives_the_kept_line(h):
+    """The kept line lies next to the line in the same room: recalling a
+    full-length entry must not run into it, nor the other way round."""
+    long = bytes(0x41 + i % 26 for i in range(64))
+    _drive_read_line(h, [ord("y")] * 64 + [PET_UP], hist=[long])
+    assert _line(h) == long
+    _drive_read_line(h, [ord("y")] * 64 + [PET_UP, PET_DOWN], hist=[long])
+    assert _line(h) == b"y" * 64
 
 
 def test_history_depth_is_the_list_length(h):
@@ -396,12 +445,14 @@ def test_history_empty_list_up_is_noop(h):
     assert _line(h) == b"z"
 
 
-def test_history_non_list_panics_on_recall(h):
-    """The FS word must be a TYPE_LIST: a STR there is a type panic (the
-    builtin checks the argument; the editor checks again on use)."""
-    bad = place_str(h, h.scratch + 0x200, list(b"not a list"))
-    with pytest.raises(AssertionError):
-        _drive_read_line(h, [PET_UP], hist_handle=bad)
+def test_history_must_be_a_list(h):
+    """The history argument is checked once, by INPUT itself — the editor
+    takes the handle as a list."""
+    handle = place_str(h, h.scratch, list(b'INPUT(">", "NOT A LIST")'))
+    h.rs_push(handle)
+    with pytest.raises(Exception):
+        h.call("parser_eval", max_steps=2_000_000)
+    assert h.mpu.memory[ERROR_CODE_ZP] == 0x05                 # ERR_TYPE
 
 
 def test_history_non_str_entry_panics_on_recall(h):
@@ -445,8 +496,8 @@ def test_history_survives_a_move_between_keys(h):
 
 
 def test_history_view_resets_on_new_line(h):
-    """After submitting, repl_hist_view must reset to 0 so the next UP starts
-    from the newest, not from wherever the previous walk left off."""
+    """The history depth is the editor's own, per call: the next read's UP
+    starts from the newest, not from wherever the previous walk left off."""
     hist = [b"one", b"two"]
 
     # First read: walk back to "one", finish.
@@ -456,3 +507,80 @@ def test_history_view_resets_on_new_line(h):
     # Second read: a single UP should land on "two", not deeper.
     _drive_read_line(h, [PET_UP], hist=hist)
     assert _line(h) == b"two"
+
+
+# --- sideways scroll ----------------------------------------------------------
+
+def _codes(txt: bytes) -> bytes:
+    """Screen codes of upper-case PETSCII text."""
+    return bytes(c - 0x40 if 0x40 <= c < 0x60 else c for c in txt)
+
+
+def test_long_line_scrolls_sideways(h):
+    """A line longer than the row scrolls: the cursor stays on the row, the
+    cell before the text shows `<` while something is off to the left."""
+    txt = bytes(0x41 + i % 26 for i in range(50))
+    _drive_read_line(h, list(txt))
+    assert _line(h) == txt
+    assert h.mpu.memory[SCREEN_COL_ZP] == 39
+    row = _row(h)
+    assert row[0] == 0x3C                                   # '<'
+    assert row[1:39] == _codes(txt[12:50]) and row[39] == 0x20   # 38 bytes + the cursor's cell
+    assert h.le_shift == 12
+
+
+def test_scroll_follows_the_cursor_back(h):
+    """HOME on a scrolled line: the view returns to the start and the
+    prompt's last cell is back."""
+    txt = bytes(0x41 + i % 26 for i in range(50))
+    _drive_read_line(h, list(txt) + [PET_HOME])
+    assert _pos(h) == 0 and h.le_shift == 0
+    # (RETURN then moved the cursor to the end: the row is scrolled again.)
+    assert _row(h)[0] == 0x3C
+    _drive_read_line(h, list(txt[:30]) + [PET_HOME])
+    row = _row(h)
+    assert row[0] == 0x3E and row[1:31] == _codes(txt[:30])  # '>' again
+    assert all(c == 0x20 for c in row[31:])
+
+
+def test_short_recall_after_a_scrolled_line_is_shown(h):
+    """A recalled line starts at the view's start: after a line that was
+    scrolled far to the right a short entry must not be left off-screen
+    behind the `<`."""
+    txt = bytes(0x41 + i % 26 for i in range(60))
+    _drive_read_line(h, list(txt) + [PET_UP], hist=[b"SHORT"])
+    assert _line(h) == b"SHORT" and h.le_shift == 0
+    row = _row(h)
+    assert row[0] == 0x3E and row[1:6] == _codes(b"SHORT")
+    assert all(c == 0x20 for c in row[6:])
+
+
+@pytest.mark.parametrize("col", [0, 1, 7, 38, 39])
+def test_text_may_start_at_any_column(h, col):
+    """The text starts where the cursor stood. Column 0: no prompt cell to
+    keep. Near the right edge: one or two columns of view."""
+    txt = b"ABCDEFGHIJ"
+    for c in range(40):
+        h.mpu.memory[SCREEN_BASE + c] = 0x2A                # '*' everywhere
+    _drive_read_line(h, list(txt), col=col)
+    assert _line(h) == txt
+    row = _row(h)
+    width = 40 - col
+    assert all(c == 0x2A for c in row[:max(col - 1, 0)])    # left of the prompt: untouched
+    shift = max(0, len(txt) - (width - 1))
+    assert h.le_shift == shift
+    shown = _codes(txt[shift:shift + width])
+    assert row[col:col + len(shown)] == shown
+    assert all(c == 0x20 for c in row[col + len(shown):])
+    assert h.mpu.memory[SCREEN_COL_ZP] == col + len(txt) - shift
+
+
+# --- nothing of it is global ---------------------------------------------------
+
+def test_editor_has_no_fixed_cells(h):
+    """The line and the editor's state used to be fixed cells swapped on
+    every task switch. They are on FS and in the register file now."""
+    assert not [n for n in h.sym if n.startswith("repl_")]
+    before = bytes(h.mpu.memory[0x033C:0x037C])             # the old repl_line_buf
+    _drive_read_line(h, [ord(c) for c in "SOME TEXT"] + [PET_UP], hist=[b"ENTRY"])
+    assert bytes(h.mpu.memory[0x033C:0x037C]) == before

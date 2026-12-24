@@ -3,7 +3,7 @@
 Background: deref_W0_to_W2/W3 used to return only the low byte of O_LEN in A.
 Callers that did `sta B0` then iterated saw `len & 0xFF` — strings/lists/tuples
 ≥256 silently truncated. The fix returns A:X = full 16-bit length and the
-relevant routines (print_str, builtin_len, val_eq, val_cmp, array_find,
+relevant routines (the renderer, builtin_len, val_eq, val_cmp, array_find,
 dict_binary_search, dict_get) iterate / compare on the full word.
 
 These tests construct >255-byte strings via the C64-side parser and verify
