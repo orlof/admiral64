@@ -229,6 +229,7 @@ _ha_view: .byte GFX_HIRES, $06, COLOR_FG
 #import "stacks.asm"
 #import "preamble.asm"
 #import "handle.asm"
+#import "mem.asm"
 #import "alloc.asm"
 #import "gc.asm"
 #import "int_util.asm"

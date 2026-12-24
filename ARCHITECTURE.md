@@ -103,7 +103,7 @@ Names are `.const`s in `src/defs.asm`.
 | `RSP` | `$04` | 2 | Root stack pointer |
 | `FP` | `$06` | 2 | Frame base of the current routine (set by `preamble`) |
 | `SB` | `$08` | 2 | Plugin state base: the running plugin's locals block on FS |
-| — | `$0A` | 2 | Scratch (GC root-range end) |
+| `GC_END` | `$0A` | 2 | The end of the RS range `gc_mark_rs_range` walks |
 | `LH` | `$0C` | 2 | Library handle: the running plugin's `TYPE_CODE` handle |
 | `RV` | `$0E` | 2 | Return value — volatile |
 | `W0..W3` | `$10-$17` | 4×2 | Word registers: pointers and 16-bit scalars |
@@ -114,7 +114,7 @@ Names are `.const`s in `src/defs.asm`.
 | `ERROR_CODE` | `$27` | 1 | Set before `jmp error_handler` |
 | `FREE_HEAD` | `$28` | 2 | Free-handle list |
 | `ALLOC_GC_TRIED` | `$2A` | 1 | One GC retry per allocation |
-| `RESERVED_HEAD`, `RESERVED_TAIL` | `$2B`, `$2D` | 2, 2 | Live-handle list |
+| `RESERVED_HEAD`, `RESERVED_TAIL` | `$2B`, `$2D` | 2, 2 | Live-handle list (empty: head 0, tail `RES_ANCHOR`) |
 | `GC_DEST` | `$2F` | 2 | Compaction destination; also `mem_copy_down`'s destination |
 | — | `$30` | 1 | Scratch (`REPLACE`) |
 | `RV2` | `$31` | 2 | Scratch outside the saved register file (the dict a `dict_find` walk is in, the lexer's string copy) — volatile |
@@ -122,7 +122,7 @@ Names are `.const`s in `src/defs.asm`.
 | `LEX_SRC_HANDLE` … `LEX_INDENT_CURRENT` | `$35-$41` | 13 | Lexer state: source handle, four payload pointers, token kind, indent |
 | `CURRENT_SCOPE`, `ROOT_SCOPE` | `$42`, `$44` | 2, 2 | Scope dicts |
 | `METHOD_RECEIVER` | `$46` | 2 | Set by `obj.name`, consumed by the call that follows |
-| `GC_COUNTER` | `$48` | 1 | Mark+sweep every 256th allocation |
+| `GC_COUNTER` | `$48` | 1 | Allocations until a mark + sweep is due (held at 1 while the free list is not empty) |
 | `PAUSE_BLOCKED`, `NMI_PAUSED` | `$49`, `$4A` | 1, 1 | RESTORE pause state |
 | `CON_VIS`, `CON_ON` | `$4B`, `$4C` | 1, 1 | Console the user wants shown / console whose cells are in `$0400` |
 | `TB_PTR`, `TB_PTR2` | `$4D`, `$4F` | 2, 2 | Task-block pointers (transient) |
@@ -373,7 +373,7 @@ The routines below exist so that a sequence is written once. Reach for them befo
 | `array_at_w`, `array_set_leaf_w` (array) | Read / store the element at a 16-bit index of the container in W0 |
 | `array_slot_w`, `slot_w2` (array) | Where a slot is: from the handle (W3 = block + 2·index, the slot at offset `O_HEADER`) / from a payload pointer in W2 (W3 = the slot) |
 | `array_slice` (array) | Slices for lists, tuples and strings |
-| `mem_zero_w2`, `mem_copy_down`, `mem_copy_up` (gc) | Page-wise fill / forward copy / backward copy (a destination above its source) |
+| `mem_zero_w2`, `mem_copy_down`, `mem_copy_up` (mem) | Page-wise fill / forward copy / backward copy (a destination above its source) |
 | `alloc_str` (alloc), `_fp_alloc` (float), `str_alloc_1_b0` (str) | Allocation with the type preset |
 | `expr_value`, `expr_value_0`, `expr_value_comma` (parser) | Parse one expression and force it to a value; W/B are clobbered |
 | `expr_sub`, `expr_sub_value`, `expr_sub_value_comma` (parser) | The same for a caller that keeps a counter or a flag in B7 |
@@ -400,7 +400,7 @@ The routines below exist so that a sequence is written once. Reach for them befo
 
 Data is bump-allocated upward from `HEAP_BASE`; handles are carved downward from the ceiling or reused from a free list. Every handle is on exactly one list through `H_NEXT`:
 
-- **Reserved** (`RESERVED_HEAD` … `RESERVED_TAIL`) — live handles, appended at the tail. Since `NEXT_DATA` only grows, the list is in `H_PTR`-ascending order — the property compaction relies on.
+- **Reserved** (`RESERVED_HEAD` … `RESERVED_TAIL`) — live handles, appended at the tail. Since `NEXT_DATA` only grows, the list is in `H_PTR`-ascending order — the property compaction relies on. Every link is written through "the handle before"; `RES_ANCHOR` (`RESERVED_HEAD − H_NEXT`, a zero-page address read as a handle) is the one before the first and the tail of an empty list, so the append, the relink and the sweep have no empty-list or head case.
 - **Free** (`FREE_HEAD`) — LIFO.
 
 | Routine | Does |
@@ -408,12 +408,12 @@ Data is bump-allocated upward from `HEAP_BASE`; handles are carved downward from
 | `alloc` | `ALLOC_SIZE` + `ALLOC_TYPE` (zero page, set immediately before the call) → `RV`. Takes a free handle or carves one, bumps `NEXT_DATA`, appends to the reserved list. No frame: A, X, Y, `RV` and the allocator's own zero page only, so W0..W3 / B0..B7 of the caller survive as they did when it had one |
 | `alloc_str` | `alloc` with `TYPE_STR` |
 | `alloc_inline_int`, `alloc_int_b0`, `alloc_int_x` | W2:W3 / B0..B3 / the four zero-page bytes at X → a `TYPE_INT` handle. No data, no frame |
-| `heap_realloc` | Resize the object on RS top to `ALLOC_SIZE` bytes. Larger: in place when it is the topmost block, otherwise carve, copy and `_relink_to_tail`; returns A = 0 instead of panicking when there is no room. Smaller: `H_SIZE` alone is lowered — the tail is free at the next compaction, and it cannot fail. List growth and the editor's buffer use it (the editor returns its buffer cut to the text), and `LOAD` turns a placeholder into an object with it: an inline INT 0 reads as an empty block, so it gets a fresh one |
-| `_relink_to_tail` | Move a handle whose `H_PTR` just became the highest to the tail of the reserved list, keeping the list sorted |
+| `heap_realloc` | Resize the object on RS top to `ALLOC_SIZE` bytes. Larger: in place when it is the topmost block, otherwise a new block at `NEXT_DATA`, copy and `_relink_to_tail`; returns A = 0 instead of panicking when there is no room. Smaller: `H_SIZE` is lowered, which cannot fail — the tail of the topmost block is free at once (`NEXT_DATA` comes down, and the block is still the topmost when it grows again), the tail of a buried one at the next compaction. List growth and the editor's buffer use it (the editor returns its buffer cut to the text), and `LOAD` turns a placeholder into an object with it: an inline INT 0 reads as an empty block, so it gets a fresh one |
+| `_relink_to_tail` | Move a handle whose `H_PTR` just became the highest to the tail of the reserved list, keeping the list sorted. A walk from `RES_ANCHOR` finds the handle before it; the append is `_handle_take`'s |
 
 **Room check.** `need = ALLOC_SIZE + O_HEADER (+ SIZEOF_HANDLE when the free list is empty)` must fit in `NEXT_HANDLE − NEXT_DATA`. On failure the allocator runs `gc_collect` once and checks again; a second failure is `ERR_OOM`. Callers never test the result.
 
-**Throttle.** `GC_COUNTER` triggers a mark + sweep (no compaction) every 256th allocation so dead handles return to the free list before the table has to grow. Only this path and the out-of-memory retry build a frame (the collector uses the W/B file); the other 255 allocations cost about 250–300 cycles each instead of the 1 000 they did with a frame per call.
+**Throttle.** The handle table never shrinks — a handle's address is the object's identity — so dead handles must come back to the free list before the table grows over the data heap's room for good. A mark + sweep (no compaction) is *due* 256 allocations after the last one and runs at the first allocation that then finds the free list empty (`_alloc_tick`; `GC_COUNTER` is held at 1 meanwhile). The period is therefore max(256, handles in the table − live handles): a table that has been bigger than the live set pays for itself in collections not run, and the table grows exactly as it would with a collection every 256th allocation, because a handle is carved only with the free list empty and fewer than 256 allocations since the last collection. Only this path and the out-of-memory retry build a frame (the collector uses the W/B file); the other allocations cost about 230–300 cycles each.
 
 **The no-GC window.** `alloc` returns its handle in `RV` only. Root it with `rs_push(RV)` before the next call that can allocate — until then nothing references it.
 
@@ -428,7 +428,7 @@ Data is bump-allocated upward from `HEAP_BASE`; handles are carved downward from
    - *Walk* (`gc_mark_w3`, one call per root): the slots of the current container are read from the last one down. A leaf child is just marked; an unmarked container child (`TUPLE`, `LIST`, `DICT`, `REF`, `SUB`) is marked and becomes the current one. The way back is kept in the container that is left: the slot gets the handle of that container's own parent, `O_LEN` gets the byte offset of the slot, and the length waits in the block's last two bytes when the block has slack (`H_SIZE > 2 + 2·O_LEN`; bit 0 of the saved offset says so) — a full block's length is simply `(H_SIZE − 2) / 2`. A level needs three words and a container has two to lend (the slot, whose content is in a register, and `O_LEN`); the third comes from the capacity `H_SIZE` records. When the slots run out the parent's `O_LEN` and slot are put back and its scan goes on.
    - Every live container is entered once and every slot read once: a run costs O(live slots), whatever the depth or the allocation order, and garbage is never looked at (18 000 cycles in the profile programs; the list-scanning marker it replaced took 78 000 there and 4.3 M for 150 nested lists). The price is ~600 cycles per container entered, so a wide structure full of small containers is no faster than before.
    - While a walk runs, the containers between the root and the current one have a wrong `O_LEN` and one wrong slot. Nothing else may read a container during `gc_mark` — no interrupt handler does — and an unused capacity slot may be left holding a stale length. The collector clobbers W0..W3 and B0..B7; every caller is framed or reloads.
-2. **Sweep** — one walk of the reserved list: survivors lose their mark and stay, the rest go to the free list.
+2. **Sweep** — one walk of the reserved list: survivors lose their mark and stay, the rest go to the free list. A survivor that follows a survivor is linked to it already; a link is written only after garbage (about 60 cycles a surviving handle).
 3. **Compact** — one walk in list order, sliding each block down to `GC_DEST` and updating `H_PTR`; `NEXT_DATA` ends at the packed top. Inline ints are skipped — they have nothing to move. No sorting: the list is already in address order.
 
 Statics (`statics.asm`) are handles inside the kernel image; they are on neither list, so sweep and compact never see them.
@@ -629,9 +629,9 @@ A plugin is a `TYPE_CODE` object: machine code loaded from disk (`EDIT`, `SORT`,
 - **Exceptions.** `TRY` / `EXCEPT` / `FINALLY` / `RAISE` are tokens without statements.
 - **Skipped blocks are not lexed.** An illegal character or an unterminated string in an untaken `IF` arm is reported only when the arm runs (unbalanced brackets are reported: `ERR_LEX` from a skipped block, `ERR_SYNTAX` from a skipped expression).
 - **Indentation** that returns to a column between two open levels opens a new level instead of being an error.
-- **GC cost.** A mark + sweep every 256 allocations is 6–9 % of the cycles of an allocation-heavy loop; the mark phase repeats whole passes over the reserved list (see `PLANS/optimization-todo.md`, E1).
-- **`_relink_to_tail`** walks the singly linked reserved list to find the predecessor — O(N) per list growth and per loaded container.
-- **Quadratic corners**: GC tracing (repeated passes), `SAVE`/`LOAD` ID lookup.
+- **GC cost.** A mark + sweep costs about 66 cycles a live handle to mark and 55 a handle to sweep, and with a live set that only grows one runs every 256 allocations: 4 % of the cycles of a loop of temporaries over a small live set, 16 % with 1 000 live integers, 23 % with 2 500. A period that scales with the live set is not implemented (see `PLANS/optimization-todo.md`, J2), and the handle table never shrinks (J3).
+- **`_relink_to_tail`** walks the singly linked reserved list to find the predecessor — O(N) per list growth and per loaded container (28 cycles a handle; under 0.5 % of the cycles of a program that appends 400 strings, since growth is geometric).
+- **Quadratic corner**: `SAVE`'s search for an object it has already listed (`_dk_find`).
 - **Buffers inside the image**: `_basic_zp_buf` (12 bytes) and `str2float_buf` (25) are zero-filled bytes in the PRG that could live in free low RAM.
 - **Floats are truncated, not rounded, when packed**: `_fp_pack_from_fac1` drops FAC1's rounding byte where BASIC's own `MOVMF` rounds to nearest, so a result can be one unit in the last place below what BASIC V2 would store.
 - **Stale plugin slots** cannot be reclaimed — the table is ABI.
@@ -649,7 +649,8 @@ A plugin is a `TYPE_CODE` object: machine code loaded from disk (`EDIT`, `SORT`,
 | `src/preamble.asm` | `preamble`, `postamble` and their entry variants; `preamble_call` and the argument helpers; the stack guards (`fs_carve`, `fs_check`, `rs_check`) |
 | `src/handle.asm` | Handle → payload helpers |
 | `src/alloc.asm` | Allocator, `heap_realloc`, reserved-list maintenance |
-| `src/gc.asm` | Mark, sweep, compact, `mem_copy_down` |
+| `src/gc.asm` | Mark, sweep, compact |
+| `src/mem.asm` | `mem_copy_down`, `mem_copy_up`, `mem_zero_w2` |
 | `src/int_util.asm`, `src/int_*.asm` | 32-bit integer helpers and one file per operation (`add`, `sub`, `mul`, `divmod`, `pow`, `negate`, `bitwise`, `shift`), `int_parse` |
 | `src/float.asm`, `src/str_to_float.asm` | Floats over the BASIC ROM; text → float |
 | `src/str.asm` | String allocation, the substring search (`str_scan`), `str_build` |

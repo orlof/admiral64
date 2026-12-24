@@ -517,12 +517,13 @@ _tsw_done:
 // task_gc_mark_all — mark the roots: the RS of both tasks and the kernel
 // root slots. The running task uses its live RSP; the resting one the RSP in
 // the rest image. FS is not GC-scanned. Each root goes through gc_mark_w3
-// (gc.asm), which keeps X, W0 and $0A/$0B. Clobbers A,X,Y,W0-W3,B0-B7,$0A,
-// $0B,TB_PTR.
+// (gc.asm), which keeps X, W0 and GC_END. Clobbers A,X,Y,W0-W3,B0-B7,GC_END,
+// TB_PTR. This is the collector's mark phase: gc_mark is its other name.
 // -----------------------------------------------------------------------------
+gc_mark:
 task_gc_mark_all:
     ldx ts_cur
-    jsr _tgma_end                    // $0A/$0B = the end of its RS
+    jsr _tgma_end                    // GC_END = the end of its RS
     lda RSP
     sta W0
     lda RSP+1
@@ -559,14 +560,14 @@ _tgma_kr:
     dex
     bpl _tgma_kr
     rts
-// $0A/$0B = the end of task X's RS. Clobbers A, Y, W0.
+// GC_END = the end of task X's RS. Clobbers A, Y, W0.
 _tgma_end:
     lda #0
     jsr _tb_end
     lda W0
-    sta $0A
+    sta GC_END
     lda W0+1
-    sta $0B
+    sta GC_END+1
     rts
 
 // =============================================================================

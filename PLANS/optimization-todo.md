@@ -258,6 +258,7 @@ Kehysten rakentajat (% ajoajasta): `expression` 6,6–11,1, `alloc_inline_int` 3
 
 - **Nyt:** kun kasvava olio ei ole keon ylin, sen kahvan edeltäjä haetaan käymällä varattujen kahvojen lista läpi alusta: 6 000–7 900 sykliä näissä pienissä ohjelmissa, ja hinta kasvaa suoraan elävien olioiden määrän mukana.
 - **Tila:** B1 poistaa yleisimmän tapauksen. Jäljelle jäävät listat ja dictit, jotka kasvavat kapasiteettinsa yli. Kahvassa ei ole tilaa takaosoittimelle, joten ratkaisu pitää suunnitella.
+- **Mitattu 2026-12-24 (osio J):** kävely on 28 sykliä kahvaa kohti (ennen 44) ja alle 0,5 % ohjelmasta, joka lisää listaan 400 merkkijonoa — kasvu on geometrista, joten kävelyjä on vähän. Ei tehdä.
 
 ## C — Luku ilman laiskaa oliota
 
@@ -305,6 +306,7 @@ Sama periaate kuin nimen luvussa: laiska olio tehdään vain, kun lauseke voi ol
 - **Vaihtoehto:** keruuväli suhteessa elävien kahvojen määrään (esimerkiksi vähintään 256 tai neljännes elävistä). Pienissä ohjelmissa ei muutosta, isoissa keruun osuus pysyy rajattuna.
 - **Koko:** +15…+25 tavua.
 - **Riski:** keski: muuttaa muistinkäytön käyttäytymistä.
+- **Tila 2026-12-24:** ei tehty; tuoreet mittaukset ja päätös osiossa J (J2).
 
 ## G — Roskienkeruun jatkokandidaatit (kirjattu 2026-12-23, ei toteutettu)
 
@@ -331,18 +333,18 @@ Prosentit ovat osuuksia ohjelman koko ajoajasta, lukumäärät koko ajon summia 
 - **Idea:** paluussa `O_LEN` jätetään rikki ja nollasivun lippu kertoo, että nykyinen säiliö on "likainen"; seuraava laskeutuminen kirjoittaa vain uuden offsetin, ja pituus palautetaan kerran, kun säiliön paikat loppuvat.
 - **Arvio:** merkintä −15…20 % dictilistassa, +15…20 tavua. Ei hyötyä säiliölle, jolla on yksi säiliölapsi.
 
-### G3 — Paikkasilmukan tiivistys
+### G3 — Paikkasilmukan tiivistys (tehty 2026-12-24, osio J)
 
 - **Idea:** `_gm_visit` auki silmukkaan (aliohjelmakutsu pois; juuren käsittely kahdentuu noin 25 tavulla), offsetin alatavu Y:ssä muistipaikan `B3` sijaan.
 - **Arvio:** noin 100 → 75 sykliä per paikka. Merkitystä vain isoille lukulistoille; alle 0,5 % koko ohjelmasta.
 
-### G4 — Lakaisu ei kirjoita ehjää linkkiä uudelleen
+### G4 — Lakaisu ei kirjoita ehjää linkkiä uudelleen (tehty 2026-12-24, osio J)
 
 - **Havainto:** `gc_sweep` käy kaikki kahvat (myös roskat), noin 86 sykliä per kahva, ja kirjoittaa jokaisen eloonjääneen `H_NEXT`in edeltäjäänsä, vaikka linkki olisi jo oikea.
 - **Idea:** kirjoitus vain, kun edellinen kahva vapautettiin.
 - **Arvio:** lakaisu −20…25 %, alle 1 % koko ohjelmasta. Tavuja muutama.
 
-### Hylätty: keruuvälin pidentäminen
+### Hylätty: keruuvälin pidentäminen (ks. osio J: J1 tehty, J2 avoin)
 
 Puolittaisi keruun kustannuksen, mutta kahvataulu ei kutistu koskaan: 256 ylimääräistä kuollutta kahvaa veisi pysyvästi 2 kilotavua kekoa.
 
@@ -399,11 +401,11 @@ Alla olevat on käyty läpi vain ensimmäisessä yleiskatselmoinnissa (2026-12-2
 | `admiral.asm` | — | boot, `_heap_apply`, tuontilista | **Katselmoitu ja korjattu 2026-12-24** yhdessä `repl.asm`:n kanssa (ydin −563 t): paniikkiketju ja `error_handler` → `shell.asm`, IRQ / NMI → `keyboard.asm` |
 | `shell.asm` | 512 | `shell_main`, `shell_run`, `task_ground`, paniikkiketju, `error_handler`, `kmsg` | Uusi 2026-12-24 (`repl.asm`:n kuoripuoli + virhepolku) |
 | `lineedit.asm` | 416 | rivieditori `ledit_read` (`INPUT`) | Uusi 2026-12-24: ei kiinteitä soluja, rivi FS:llä, tila kutsujan rekistereissä |
-| `alloc.asm` | 757 | `alloc`, `alloc_str`, INT-allokaattorit, `heap_realloc`, tiivistyksen kutsu | Vain kehyksettömyys tehty (A1); `heap_realloc` ja `_relink_to_tail` (B2) katsomatta |
+| `alloc.asm` | 576 | `alloc`, `alloc_str`, INT-allokaattorit, `heap_realloc`, `_relink_to_tail` | **Katselmoitu ja korjattu 2026-12-24** (osio J): 745 → 576 t |
 | `preamble.asm` | 577 | V4'-kehys: `preamble`, `postamble`, `_preamble_call`, `rs_check`, paluuapurit | A5a–c jäivät tekemättä nopeussyistä; kokoa ei ole katsottu |
 | `assign.asm` | 524 | `eval`, `assign`, `assign_x`, `sub_read`, `sub_write`, `name_find` | `sub_read` (noin 160 t) ja `sub_write` (noin 154 t) ovat isoimmat rungot; niiden yhteistä osaa ei ole katsottu |
 | `dict.asm` | 507 | `dict_find`, `dict_chain`, `dict_set` / `dict_set_x` / `dict_ins_x`, `dict_slot` / `dict_val` | Katselmoitu 2026-12-24 (dict-kierros ja litteä rakenne, alla) |
-| `gc.asm` (lakaisu ja tiivistys) | noin 400 / 675 | `gc_sweep`, `gc_compact`, `mem_copy_down` | Merkintä tehty (E1); nopeuskandidaatit G1–G4 kirjattu, kokoa ei katsottu |
+| `gc.asm` + `mem.asm` | 611 + 107 | merkintä, `gc_sweep`, `gc_compact`; `mem_copy_down` / `_up`, `mem_zero_w2` | **Katselmoitu ja korjattu 2026-12-24** (osio J): 739 → 718 t; G3 ja G4 tehty, G1 ja G2 avoimia |
 | `screen.asm` | 379 | tekstiruutu, vieritys, kursori, `view_apply` | `view_apply` (94 t) on uusi (2026-12-24) |
 | `plugin_rt.asm` | 285 | PIC-trampoliinit `sys_lenter` / `lcall` / `ljmp` / `gate` | H3 (yhteinen alku kolmesti) |
 | `statics.asm` | 274 | staattiset oliot (`NONE`, `TRUE`, `INT_0`, nimivakiot) | dataa; katsottava, onko käyttämättömiä vakioita |
@@ -424,3 +426,56 @@ Ytimen ulkopuolella katselmoimatta: `plugins/sort.asm` ja `plugins/gfx/*.asm` (l
 **Litteä dict tehtiin 2026-12-24** (`[k0, v0, k1, v1, …]`, `O_LEN` = paikat; prototyyppi ensin työpuun kopiossa, mittaukset sitä vasten). Lähtötilanne: puolet kutsuohjelmien data-allokaatioista oli pariobjekteja (`func` 326/655, `call2` 303/608, `call0` 103/208), merkintä vei 16 tavua (2 paikka + 8 kahva + 6 lohko), ja `FOR P IN D` antoi dictin oman parin, joka muuttui, kun arvo päivitettiin. Tulos: merkintä 4 tavua eikä yhtään allokaatiota lisäyksessä, jossa on tilaa — 40 nimen scope 1 553 → 1 099 t, 100 avaimen dict 2 530 → 1 350 t, 20 oliota × 5 attribuuttia 3 351 → 2 229 t (`MEM()`-erotus). Nopeus (`make profile`, edellinen dict-kierros vertailukohtana): `func` −15,7 %, `call2` −12,7 %, `vars` −10,9 %, `attr` −9,2 %, `count` −9,2 %, `call0` −8,3 %, `sub` −7,9 %, `names` −7,9 %, `member` −6,3 %, `bcall` −5,6 %, `loop` −4,8 %, `render` −4,6 %, `strm` −4,6 %; erilliset dict-ohjelmat: 200 lisäystä −20,5 %, `FOR K,V IN D` −34,7 % (suora sidonta, kehykset 1 212 → 13; pelkkä rakenne olisi −4 %), `FOR P IN D` −4,1 %, `KEYS` / `VALUES` −36,9 %, `DEL` −11,1 %, olio-ohjelma (`CREATE`, attribuutit, metodi) −15,3 %, 40 globaalin luku −14,1 %. Ainoa hidastuva tapaus: lisäys ison dictin *alkuun* (siirrettävää on kaksinkertaisesti): 50 merkintää −11,5 %, 200 +3,4 %, 600 +23,3 %. Hinta: ydin 21 762 → 21 876 tavua (+114; keko alkaa yhä `$5E00`): `dict.asm` 557 → 507, `FOR … IN` +111 (dict-haara ja suora `K,V`-sidonta), lisäys +42 (`_ains_n`: yksi rutiini listalle ja dictille, raon koko A:ssa, kahden alkion talletus auki kirjoitettuna — erillinen dict-lisäys olisi ollut +95 t ja noin 1 prosenttiyksikkö `func`issa), `array_del_n` +21, `DEL` +9, `LEN` +14, tulostus −29, `KEYS` / `VALUES` −4. Jaettuna pysyi kaikki, mikä käsittelee säiliötä kahvajonona (gc, `val_cmp` / `val_eq`, `SAVE` / `LOAD`, `_array_grow`); levyformaatissa dict-tietue on 2n REFiä eikä paritietueita (ennen tätä tallennetut dict-tiedostot eivät ole yhteensopivia — levykuvan esimerkit pakataan ytimellä itsellään). `dict_find` toimii tavusiirtyminä (`RV` = merkinnän paikka, 4 / merkintä). Nimet: `dict_pair` → `dict_slot`, `dict_pair_val` → `dict_val`, `pair_put_rs` → `dict_put_rs`. `_df_w3_ind` (talletetun avaimen ja sen lohkon nouto, kaksi kutsua koetta kohden) kirjoitettiin auki `dict_find`iin: +3 tavua (ydin 21 879), kaikki 13 ohjelmaa −0,8 … −2,5 % (`vars` −2,5 %, `func` −2,1 %, `attr` −1,9 %). Jäljelle jäi: `FOR`-haaran `_sfor_push_w2` / `_w3` yhdistäminen (noin 6 t), `dict_ins_x`in loppu `rs_drop(3)`:lla (+9 t; hyötyä ei mitattu erikseen).
 
 Järjestysehdotus, kun tavuja taas tarvitaan: `stacks.asm` + `preamble.asm` yhdessä (sama apurutiinikerros), sitten ~~`repl.asm` + `admiral.asm` yhdessä (käynnistys ja virhepolku)~~ (tehty 2026-12-24).
+
+## J — Allokaattorin ja keräimen kierros (`alloc.asm`, `gc.asm`; 2026-12-24)
+
+Katselmointi ja korjaukset samana päivänä. Ydin 21 196 → 21 006 tavua (**−190**; `alloc.asm` 745 → 576, `gc.asm` + uusi `mem.asm` 739 → 718), `make profile`n kaikki 13 ohjelmaa −0,3 … −1,2 %, 3 907 testiä (35 uutta: `tests/test_alloc_round.py`, ylimmän lohkon leikkaus `tests/test_realloc.py`ssä).
+
+### Tehty
+
+| Kohta | Muutos | Tavut | Vaikutus |
+|---|---|---|---|
+| J1 — keruu vain, kun vapaalista on tyhjä | `_alloc_tick`: keruu *erääntyy* 256 varauksen jälkeen, mutta ajetaan vasta varauksella, joka löytää vapaalistan tyhjänä (`GC_COUNTER` pysyy sitä ennen arvossa 1). Jakso on max(256, taulun kahvat − elävät). Kahvataulu kasvaa täsmälleen kuten ennen: kahva lohkaistaan vain, kun lista on tyhjä ja edellisestä keruusta on alle 256 varausta | +6 | ks. taulukko: 56 → 15 keruuta, kun 2 000 alkion lista on kuollut |
+| Ankkuri `RES_ANCHOR` | Nollasivun osoite `RESERVED_HEAD − H_NEXT` luettuna kahvana: "ensimmäistä edeltävä kahva" ja tyhjän listan häntä. `_handle_take`, `_relink_to_tail` ja `gc_sweep` kirjoittavat jokaisen linkin edeltäjän kautta ilman pään tai tyhjän listan erikoistapausta | — | `_handle_take` 109 → 95 sykliä |
+| `_relink_to_tail` | kävely ankkurista, loppu on `_handle_take`n lisäys (`_ht_append`) | 131 → 57 | 44 → 28 sykliä / kahva |
+| `heap_realloc` | `_heap_carve_try` pois (yksi kutsuja, joka oli jo laskenut saman tarpeen); välin tarkistukset `_heap_gap_ge`llä; uuden lohkon loppu = `GC_DEST` kopion jälkeen + delta | 256 → 178 | — |
+| Ylimmän lohkon leikkaus | `NEXT_DATA` laskee `H_SIZE`n mukana: tavut ovat heti vapaat, ja lohko on yhä ylin, kun se kasvaa uudelleen (ennen: kopio) | (sisältyy) | EDITin F1 |
+| `gc_sweep` (G4) | ankkuri; linkki kirjoitetaan vain roskan jälkeen | 146 → 113 | 96 → noin 55 sykliä / kahva |
+| Merkinnän paikkasilmukka (G3) | `_gm_visit` auki silmukkaan, ylätavu ensin (tyhjä paikka), lehtityypit (INT, STR) ensin, offsetin alatavu Y:ssä | +26 | 95 → 66 sykliä / elävä kahva |
+| `gc_compact` | pää X:ssä, `H_PTR` kirjoitetaan vain siirrettävälle lohkolle | 104 → 93 | 42 900 → 37 300 sykliä / ajo (466 kahvaa) |
+| Pienet | `alloc_int_sa` / `_a` / `_ax` yhteinen talletus (−8), `gc_mark` on `task_gc_mark_all`in toinen nimi (−3), `$0A/$0B` on `GC_END`, `mem_copy_down` / `_up` / `mem_zero_w2` omaan tiedostoonsa `mem.asm` | −11 | — |
+
+Mittaus (py65, HEAD `004e891` → tämä kierros; "keräin" = merkintä + lakaisu + tiivistys koko ajosta):
+
+| Ohjelma | Syklit | Keräin | Keruita | Kahvahuippu |
+|---|---|---|---|---|
+| 1 000 väliaikaista, pieni elävä joukko | −1,4 % | 4,2 → 3,9 % | 23 → 23 | 263 → 263 |
+| 1 000 elävää kokonaislukua listassa | −7,9 % | 21,7 → 15,6 % | 27 → 27 | 1 265 → 1 265 |
+| 2 500 elävää kokonaislukua | −11,8 % | 32,1 → 23,4 % | 33 → 33 | 2 765 → 2 765 |
+| huippu 2 000, sitten 500 elävää | −10,2 % | 14,2 → 5,0 % | 56 → 15 | 2 047 → 2 047 |
+| 400 merkkijonoa listaan | −1,6 % | 4,3 → 3,2 % | 3 → 3 | 515 → 515 |
+| merkkijonoroskaa, 7 tiivistystä | −2,6 % | 6,7 → 5,0 % | 55 → 53 | 466 → 466 |
+
+Laskettu ja jätetty tekemättä:
+
+- **Yhteinen `heap_gap`-apurutiini** (`MEM`, käynnistysbanneri, `_heap_gap_ge`): −7 tavua, mutta +18 sykliä jokaiseen datavaraukseen; ilman `_heap_gap_ge`tä +1 tavu. Kopioita on enää kolme (ennen viisi).
+- **`ALLOC_GC_TRIED`in poisto** ja **`mem_copy_up`in tiukempi silmukka** (2 sykliä / tavu, yksi kutsuja): ei mitattavaa hyötyä.
+
+### J2 — Elävään joukkoon skaalautuva keruujakso (ei tehty; päätös 2026-12-24: kirjataan)
+
+- **Nyt:** kun elävä joukko vain kasvaa, vapaalista on tyhjä joka kerta kun keruu erääntyy, joten J1 ei auta ja keruu ajetaan 256 varauksen välein. Yksi ajo maksaa 66 sykliä / elävä kahva (merkintä) + 55 sykliä / kahva (lakaisu), eli varausta kohti noin 55 + 121 · L / 256 sykliä: L = 1 000 → noin 530, L = 2 500 → noin 1 240 (mitattu: keräin 15,6 % ja 23,4 % ajasta).
+- **Idea:** lakaisu laskee eloonjääneet (16-bittinen laskuri) ja asettaa seuraavan jakson, esimerkiksi 256 + L/2. `GC_COUNTER`ista tulee sana.
+- **Arvio:** L = 2 500, jakso 1 506: noin 250 sykliä / varaus (nyt 1 240) eli keräin noin 6 % ajasta. Koko +20 tavua.
+- **Hinta:** kahvataulun jousto on jakson pituinen: 256 kahvaa (2 kt) → L/2 kahvaa (2 500 elävällä 10 kt), ja taulu ei kutistu (J3). Jakso 256 + L/4 puolittaa jouston (5 kt) ja antaa noin 400 sykliä / varaus.
+- **Riski:** keski — muuttaa muistinkäyttöä juuri niissä ohjelmissa, joissa muisti on jo tiukalla. Kannattaa tehdä yhdessä J3:n kanssa tai sen jälkeen.
+
+### J3 — Kahvataulun leikkaus (ei tehty; vaatii suunnittelun)
+
+- **Nyt:** `NEXT_HANDLE` liikkuu vain alaspäin. 3 000 luvun lista jättää 24 kt kahvatauluksi uudelleenkäynnistykseen asti, vaikka lista kuolisi: iso teksti ei enää mahdu. Jaksollinen keruu (ja J2:n hinta) on olemassa vain tämän takia.
+- **Idea:** `gc_collect`issa (vain muistin loppuessa ja `MEM()`issä) lakaisun jälkeen taulu käydään läpi osoitejärjestyksessä `NEXT_HANDLE`sta ylöspäin: alun vapaat kahvat palautetaan välille (`NEXT_HANDLE` nousee), loput vapaat ketjutetaan vapaalistaksi niin, että ylin osoite otetaan ensin. Tarvitaan (1) vapaan kahvan tunniste — lakaisu kirjoittaa `H_TYPE` = 0 —, (2) taulun yläpään osoite soluun (nyt `task_boot0` vain vähentää tehtäväalueen), (3) jaksollisen lakaisun vapaalista vanhin ensin: nyt lista on LIFO, joten ison rakenteen kuoltua seuraavat pitkäikäiset oliot saavat *alimmat* osoitteet ja lukitsevat taulun alapään. J1:n jälkeen jaksollinen lakaisu alkaa aina tyhjästä vapaalistasta, joten lisäys listan loppuun riittää.
+- **Rajoitus:** kahvaa ei voi siirtää (osoite on olion identiteetti; RS:n lisäksi osoitteita on W-rekistereissä ja FS:llä, jota keräin ei käy läpi), joten yksi elävä kahva taulun alapäässä lukitsee kaiken sen yläpuolella. Hyöty on mitattava oikeilla ohjelmilla ennen kuin tavut käytetään.
+- **Arvio:** 60–80 tavua, +8 sykliä / vapautettu kahva lakaisussa.
+
+### Avoimet vanhat: G1 ja G2
+
+Säiliöön laskeutuminen maksaa yhä noin 540 sykliä (G1, G2 yllä). Merkitystä vasta, kun elossa on satoja pieniä dictejä tai listoja.

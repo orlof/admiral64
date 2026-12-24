@@ -176,14 +176,33 @@ def test_cut_tail_is_free_after_the_next_collection(h):
     assert h.read_bytes(_payload(h, blocker), 5) == [1, 2, 3, 4, 5]
 
 
-def test_cut_topmost_block_can_grow_again(h):
-    """A cut topmost block is no longer the topmost one by the fast path's
-    test (H_PTR + H_SIZE != NEXT_DATA): growing it again copies it."""
+def test_cut_topmost_block_gives_its_tail_back_at_once(h):
+    """The topmost block's tail is free memory the moment it is cut:
+    NEXT_DATA comes down with H_SIZE, no collection needed."""
     s = h.alloc_str(100)
+    ptr = h.read_word(s + H_PTR)
+    data = _fill(h, s, 10)
+    for size in (60, 10, 0):
+        assert _realloc(h, s, size) == 1
+        assert h.read_word(s + H_PTR) == ptr
+        assert h.read_word(s + H_SIZE) == size + O_HEADER
+        assert h.read_word(NEXT_DATA_ZP) == ptr + size + O_HEADER
+    assert h.read_bytes(_payload(h, s), 10) == data      # the bytes are still there
+    # The next object lands right behind the cut block.
+    assert h.read_word(h.alloc_str(4) + H_PTR) == ptr + O_HEADER
+
+
+def test_cut_topmost_block_can_grow_again(h):
+    """A cut topmost block is still the topmost one (H_PTR + H_SIZE ==
+    NEXT_DATA), so it grows again in place: nothing is copied."""
+    s = h.alloc_str(100)
+    ptr = h.read_word(s + H_PTR)
     data = _fill(h, s, 10)
     assert _realloc(h, s, 10) == 1
     assert _realloc(h, s, 60) == 1
+    assert h.read_word(s + H_PTR) == ptr
     assert h.read_word(s + H_SIZE) == 60 + O_HEADER
+    assert h.read_word(NEXT_DATA_ZP) == ptr + 60 + O_HEADER
     assert h.read_bytes(_payload(h, s), 10) == data
 
 

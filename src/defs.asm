@@ -34,6 +34,8 @@
 .const FP   = $06      // frame base pointer  (stable within a routine; set by preamble)
 
 .const RV   = $0E      // 16-bit volatile return value
+.const GC_END = $0A    // word: the end of the RS range gc_mark_rs_range walks
+                       // (task_gc_mark_all sets it per task; nothing else)
 
 // LH — library handle: address of the running plugin's TYPE_CODE handle
 // (set by the dispatcher, saved/restored by it around nested calls, per-task
@@ -78,7 +80,8 @@
                            //       Chained via H_NEXT. Alloc appends to tail so
                            //       the list is in H_PTR ascending order, which
                            //       lets gc_compact walk it in O(N).
-.const RESERVED_TAIL = $2D // word: tail of live-handle list (0 = empty)
+.const RESERVED_TAIL = $2D // word: tail of live-handle list; RES_ANCHOR (below,
+                           //       with the handle layout) when the list is empty
 .const GC_DEST     = $2F   // word: gc_compact's current destination walker
                            //       (also reused as dst ptr by screen_scroll_up's
                            //       call to mem_copy_down — safe because GC re-inits
@@ -174,11 +177,13 @@
 .const FLOW_BREAK    = $02
 .const FLOW_RETURN   = $80
 
-// --- GC throttle (Stage 9c) -------------------------------------------------
-// Decremented once per alloc; on Z=1 we run mark+sweep (no compact) so dead
-// handles return to FREE_HEAD before NEXT_HANDLE has to carve more. Mirrors
-// DCPU's `heap_counter` (memory.dasm16:118). Init = 0 → first trigger after
-// 256 allocs; counter wraps naturally and triggers every 256th alloc forever.
+// --- GC throttle --------------------------------------------------------------
+// Decremented once per allocation (_alloc_tick, alloc.asm). At zero a mark +
+// sweep (no compaction) is DUE: it runs at the first allocation that finds
+// the free list empty, so dead handles come back before NEXT_HANDLE has to
+// carve more — and not while handles freed earlier are still there to take.
+// Until then the counter is held at 1. After a run it is 0: the next is due
+// 256 allocations later.
 .const GC_COUNTER = $48         // byte: alloc → mark+sweep throttle
 
 // --- NMI / Run-Stop pause infrastructure ------------------------------------
@@ -272,6 +277,13 @@
 .const H_TYPE        = 6   // 1 byte  — pure type tag (no embedded bits)
 .const H_FLAGS       = 7   // 1 byte  — GC state + future bits
 .const SIZEOF_HANDLE = 8
+// RES_ANCHOR — the zero-page address that, read as a handle, has
+// RESERVED_HEAD for its H_NEXT. The RESERVED list's links are all written
+// through "the handle before": with the anchor standing in for the handle
+// before the first, the head needs no case of its own (_handle_take,
+// _relink_to_tail, gc_sweep). Only its H_NEXT is ever touched; its high byte
+// is 0, which no real handle's is.
+.const RES_ANCHOR = RESERVED_HEAD - H_NEXT
 
 // --- Handle flag bits --------------------------------------------------------
 .const FLAG_MARKED = $80   // GC mark bit

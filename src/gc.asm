@@ -1,9 +1,9 @@
 // -----------------------------------------------------------------------------
 // gc.asm — mark-sweep-compact garbage collector.
 //
-// Root set (task.asm task_gc_mark_all): the RS of every active task, each
-// task's wait channel, result channel and console buffer, and the KROOTS
-// slots. RS is the only GC-visible stack.
+// Root set (task.asm task_gc_mark_all, which is gc_mark): the RS of both
+// tasks — the running one's live, the resting one's through the RSP in the
+// rest image — and the KROOTS slots. RS is the only GC-visible stack.
 //
 // Live handles live on the RESERVED list (appended at tail by alloc, in
 // H_PTR-ascending order). Both sweep and compact walk this list in O(N).
@@ -20,9 +20,11 @@
 #importonce
 #import "defs.asm"
 #import "stacks.asm"
+#import "mem.asm"
 
 // -----------------------------------------------------------------------------
-// gc_mark — set FLAG_MARKED on every handle reachable from the roots.
+// gc_mark (= task_gc_mark_all, task.asm) — set FLAG_MARKED on every handle
+// reachable from the roots.
 //
 // The walk (gc_mark_w3). A container is TUPLE / LIST / DICT / REF / SUB: a
 // block of O_LEN, then O_LEN two-byte handle slots (0 = empty). The slots of
@@ -54,21 +56,19 @@
 //
 //   in:  the roots (task_gc_mark_all).
 //   out: FLAG_MARKED on every reachable handle; every block as it was.
-//   clobbers: A, X, Y, W0-W3, B0-B7, $0A/$0B, TB_PTR. No allocation, no
+//   clobbers: A, X, Y, W0-W3, B0-B7, GC_END, TB_PTR. No allocation, no
 //             frame; the HW stack it uses does not depend on the graph.
 // -----------------------------------------------------------------------------
-gc_mark:
-    jmp task_gc_mark_all
 
-// gc_mark_rs_range — mark from every handle in the RS slots [W0 .. ($0A:$0B)).
-// (task.asm sets W0 / $0A:$0B per task; gc_mark_w3 leaves them alone.)
+// gc_mark_rs_range — mark from every handle in the RS slots [W0 .. GC_END).
+// (task.asm sets W0 / GC_END per task; gc_mark_w3 leaves them alone.)
 gc_mark_rs_range:
 _gmrr_loop:
     sec
     lda W0
-    sbc $0A
+    sbc GC_END
     lda W0+1
-    sbc $0B
+    sbc GC_END+1
     bcs _gm_rts                      // W0 >= end
     ldy #0
     lda (W0),y
@@ -85,7 +85,10 @@ _gmrr_loop:
     inc W0+1
     bne _gmrr_loop                   // (always: RS is not in page 0)
 
-// _gm_visit — mark the handle in W3 (0 = none; no handle lives in page 0).
+// _gm_visit — mark the root handle in W3 (0 = none; no handle lives in page
+// 0). The slots of a container are visited by the same steps written out in
+// the scan loop (_gm_slot), where a call per slot would cost a fifth of the
+// walk.
 //   out: C clear = it was unmarked and is a container; C set = nothing more
 //        to do (none, marked before, or a leaf).
 //   clobbers: A, Y.
@@ -110,8 +113,9 @@ _gv_no:
     sec
 _gv_rts:
     rts
-.errorif FLAG_MARKED != $80 || H_TYPE != H_FLAGS - 1, "_gm_visit: bmi tests FLAG_MARKED, dey goes from H_FLAGS to H_TYPE"
-.errorif TYPE_LIST != TYPE_TUPLE + 1 || TYPE_DICT != TYPE_TUPLE + 2 || TYPE_SUB != TYPE_REF + 1 || TYPE_REF < TYPE_TUPLE + 3, "_gm_visit: the container types are two ranges"
+.errorif FLAG_MARKED != $80 || H_TYPE != H_FLAGS - 1, "gc_mark: bmi tests FLAG_MARKED, dey goes from H_FLAGS to H_TYPE"
+.errorif TYPE_LIST != TYPE_TUPLE + 1 || TYPE_DICT != TYPE_TUPLE + 2 || TYPE_SUB != TYPE_REF + 1 || TYPE_REF < TYPE_TUPLE + 3, "gc_mark: the container types are two ranges"
+.errorif TYPE_INT > TYPE_TUPLE || TYPE_STR > TYPE_TUPLE, "_gm_slot: the common leaves are below the containers"
 
 // The walk's registers:
 //   W1      CUR   the container being scanned (handle)
@@ -185,7 +189,7 @@ _gm_tailp:
 
 // -----------------------------------------------------------------------------
 // gc_mark_w3 — mark everything reachable from the handle in W3 (0 = none).
-//   clobbers: A, Y, W1-W3, B0-B7. Preserves X, W0, $0A/$0B.
+//   clobbers: A, Y, W1-W3, B0-B7. Preserves X, W0, GC_END.
 // -----------------------------------------------------------------------------
 gc_mark_w3:
     lda #0
@@ -207,29 +211,44 @@ _gm_enter:                           // W3 = a container, just marked
     rol
     sta B2                           // OFF = 2 * O_LEN: the last slot
     jsr _gm_ptr
-
-_gm_scan:
     ldy B3
-    bne _gm_slot
-    lda B2
-    beq _gm_up                       // OFF = 0: CUR is done
-_gm_slot:
-    lda (W2),y
-    sta W3
-    iny
-    lda (W2),y
-    sta W3+1
-    jsr _gm_visit
-    bcc _gm_down
+    jmp _gm_test
+
 _gm_step:                            // OFF -= 2
-    lda B3
+    ldy B3
     bne !+
     dec B2
     dec W2+1
 !:
-    dec B3
-    dec B3
-    jmp _gm_scan
+    dey
+    dey
+    sty B3
+_gm_test:                            // Y = B3, Z from it
+    bne _gm_slot
+    lda B2
+    beq _gm_up                       // OFF = 0: CUR is done
+_gm_slot:
+    iny
+    lda (W2),y                       // the high byte first:
+    beq _gm_step                     // an empty slot
+    sta W3+1
+    dey
+    lda (W2),y
+    sta W3
+    ldy #H_FLAGS
+    lda (W3),y
+    bmi _gm_step                     // marked: seen before (also ends cycles)
+    ora #FLAG_MARKED
+    sta (W3),y
+    dey                              // H_TYPE
+    lda (W3),y
+    cmp #TYPE_TUPLE
+    bcc _gm_step                     // INT, STR, BOOL, NONE: a leaf
+    cmp #TYPE_DICT + 1
+    bcc _gm_down                     // TUPLE, LIST, DICT
+    sbc #TYPE_REF
+    cmp #2
+    bcs _gm_step                     // not REF or SUB: a leaf
 
     // --- Down: into the container in W3. --------------------------------
 _gm_down:
@@ -267,7 +286,7 @@ _gm_full:
     sta B0
     lda W1+1
     sta B1                           // PREV = CUR
-    bne _gm_enter                    // (always)
+    jmp _gm_enter
 
     // --- Up: CUR is done; back to its parent, if it has one. -------------
 _gm_up:
@@ -320,131 +339,93 @@ _gm_up:
     jmp _gm_step
 
 // -----------------------------------------------------------------------------
-// gc_sweep — walk the reserved list once, splitting into survivors and garbage.
+// gc_sweep — walk the reserved list once, splitting it into survivors and
+// garbage.
 //
-// For each handle:
-//   - FLAG_MARKED set → clear the mark bit, keep in reserved list.
-//   - FLAG_MARKED clear → prepend onto FREE_HEAD.
+//   FLAG_MARKED set   → the mark is cleared (the other flag bits stay) and
+//                       the handle stays on RESERVED.
+//   FLAG_MARKED clear → the handle is prepended to FREE_HEAD.
 //
-// The reserved list is rebuilt in place via a "previous survivor" pointer
-// (W1). Garbage handles are unlinked by simply not being linked from the
-// previous survivor. After the walk, the last survivor (W1) gets H_NEXT=0
-// as the new tail terminator.
+// The list is rebuilt in place. W1 is the last survivor so far — at first
+// RES_ANCHOR, the stand-in whose H_NEXT is RESERVED_HEAD, so the first
+// survivor is linked like any other. A survivor that follows a survivor is
+// linked to it already: the link is written only after garbage (W2 ≠ 0).
+// Data blocks are not reclaimed here — gc_compact does that.
 //
-// Data payloads are NOT reclaimed here — compact does that.
-//
-// Leaf helper contract:
-//   in:  RESERVED_HEAD, handle mark bits.
-//   out: RESERVED_HEAD/TAIL point to the survivor list (or 0/0 if none).
-//        FREE_HEAD has unmarked handles prepended.
-//        Survivors' FLAG_MARKED cleared; other flag bits preserved.
-//   clobbers: A, Y, W0-W3. No allocation, no V4' sub-calls.
+//   in:  RESERVED_HEAD, the mark bits.
+//   out: RESERVED_HEAD / RESERVED_TAIL = the survivors (0 / RES_ANCHOR when
+//        there are none), in their old order; the rest on FREE_HEAD.
+//   clobbers: A, X, Y, W0, W1, W2. No allocation, no frame.
 // -----------------------------------------------------------------------------
 gc_sweep:
-    // W0 = iterator, starts at RESERVED_HEAD.
-    // W1 = previous survivor (0 means "no survivor yet").
-    // W2 = first survivor (buffered for RESERVED_HEAD write at end).
-    lda RESERVED_HEAD
-    sta W0
-    lda RESERVED_HEAD+1
-    sta W0+1
-    lda #0
+    lda #RES_ANCHOR
     sta W1
+    lda #0
     sta W1+1
-    sta W2
-    sta W2+1
-
-gc_sweep_loop:
-    // If iterator is null → done.
-    lda W0
-    ora W0+1
-    beq gc_sweep_done
-
-    // Save next = W0.H_NEXT into W3 before we possibly mutate it.
-    ldy #H_NEXT
-    lda (W0),y
-    sta W3
-    iny
-    lda (W0),y
-    sta W3+1
-
-    // Inspect FLAG_MARKED.
+    sta W2                           // the head link is as it should be
+    lda RESERVED_HEAD
+    ldx RESERVED_HEAD+1
+_gs_loop:                            // A:X = the next handle
+    sta W0
+_gs_hi:
+    stx W0+1
+    txa
+    beq _gs_done                     // (no handle lives in page 0)
     ldy #H_FLAGS
     lda (W0),y
-    bpl gc_sweep_free            // bit 7 clear → unmarked → free it
-
-    // Survivor: clear mark bit, preserve others.
-    and #FLAG_MARKED ^ $FF       // ≡ #$7F
+    bpl _gs_free
+    and #FLAG_MARKED ^ $FF
     sta (W0),y
-
-    // Link into rebuilt reserved list.
-    lda W1
-    ora W1+1
-    bne gc_sweep_have_prev
-    // First survivor — remember for RESERVED_HEAD.
-    lda W0
-    sta W2
-    lda W0+1
-    sta W2+1
-    jmp gc_sweep_set_prev
-gc_sweep_have_prev:
-    // W1.H_NEXT = W0
-    ldy #H_NEXT
+    ldy #H_NEXT+1
+    lda W2
+    beq _gs_linked                   // nothing freed since the last survivor
+    txa                              // W1.H_NEXT = this handle
+    sta (W1),y
+    dey
     lda W0
     sta (W1),y
     iny
-    lda W0+1
-    sta (W1),y
-gc_sweep_set_prev:
+    lda #0
+    sta W2
+_gs_linked:
+    stx W1+1
     lda W0
     sta W1
-    lda W0+1
-    sta W1+1
-    jmp gc_sweep_advance
+    lda (W0),y                       // on to its H_NEXT
+    tax
+    dey
+    lda (W0),y
+    jmp _gs_loop
 
-gc_sweep_free:
-    // Garbage — prepend onto FREE_HEAD.
-    // W0.H_NEXT = FREE_HEAD
-    ldy #H_NEXT
-    lda FREE_HEAD
-    sta (W0),y
-    iny
+_gs_free:
+    stx W2                           // (non-zero) the next survivor needs its link
+    ldy #H_NEXT+1
+    lda (W0),y
+    pha                              // its H_NEXT is where the walk goes on
     lda FREE_HEAD+1
     sta (W0),y
-    // FREE_HEAD = W0
+    stx FREE_HEAD+1
+    dey
+    lda (W0),y
+    tax
+    lda FREE_HEAD
+    sta (W0),y
     lda W0
     sta FREE_HEAD
-    lda W0+1
-    sta FREE_HEAD+1
+    stx W0
+    pla
+    tax
+    jmp _gs_hi
 
-gc_sweep_advance:
-    lda W3
-    sta W0
-    lda W3+1
-    sta W0+1
-    jmp gc_sweep_loop
-
-gc_sweep_done:
-    // RESERVED_HEAD = first survivor (W2; 0 if no survivors).
-    lda W2
-    sta RESERVED_HEAD
-    lda W2+1
-    sta RESERVED_HEAD+1
-    // RESERVED_TAIL = last survivor (W1; 0 if no survivors).
+_gs_done:                            // A = 0
+    ldy #H_NEXT                      // the last survivor ends the list (the
+    sta (W1),y                       // anchor: RESERVED_HEAD = 0)
+    iny
+    sta (W1),y
     lda W1
     sta RESERVED_TAIL
     lda W1+1
     sta RESERVED_TAIL+1
-    // Terminate rebuilt list: W1.H_NEXT = 0 (only if we had at least one).
-    lda W1
-    ora W1+1
-    beq !+
-    lda #0
-    ldy #H_NEXT
-    sta (W1),y
-    iny
-    sta (W1),y
-!:
     rts
 
 // -----------------------------------------------------------------------------
@@ -457,27 +438,23 @@ gc_sweep_done:
 // O(N) — no sort, no find-min. Relies on the alloc-appends-to-tail invariant
 // that keeps the list in H_PTR order.
 //
-// Leaf helper contract:
 //   in:  RESERVED_HEAD.
 //   out: Live handles' H_PTR points into packed region starting at
 //        HEAP_BASE; NEXT_DATA = end of packed region.
-//   clobbers: A, Y, W0-W3, GC_DEST. No alloc, no V4' sub-calls.
+//   clobbers: A, X, Y, W0, W2, W3, GC_DEST. No allocation, no frame.
 // -----------------------------------------------------------------------------
 gc_compact:
     lda HEAP_BASE                      // data floor (admiral.asm)
     sta GC_DEST
     lda HEAP_BASE+1
     sta GC_DEST+1
-
     lda RESERVED_HEAD
+    ldx RESERVED_HEAD+1
+_gcc_loop:                           // A:X = the next handle
     sta W0
-    lda RESERVED_HEAD+1
-    sta W0+1
-
-gc_compact_loop:
-    lda W0
-    ora W0+1
-    beq gc_compact_done
+    stx W0+1
+    txa
+    beq _gcc_done                    // (no handle lives in page 0)
 
     // Inline ints (TYPE_INT) carry their 32-bit value in H_PTR+H_SIZE and own
     // no heap payload — skip them entirely (no copy, no GC_DEST advance, no
@@ -485,28 +462,16 @@ gc_compact_loop:
     ldy #H_TYPE
     lda (W0),y
     cmp #TYPE_INT
-    beq gc_compact_advance
+    beq _gcc_next
 
-
-    // W2 = source = W0.H_PTR
-    jsr hptr_size_w0_to_w2w3     // … and W3 = size = W0.H_SIZE
-
-    // W0.H_PTR = GC_DEST (new position)
-    ldy #H_PTR
-    lda GC_DEST
-    sta (W0),y
-    iny
-    lda GC_DEST+1
-    sta (W0),y
-
-    // Shortcut: source == dest → no bytes to move, just bump GC_DEST.
+    jsr hptr_size_w0_to_w2w3         // W2 = the block, W3 = its size
     lda W2
     cmp GC_DEST
-    bne gc_compact_do_move
+    bne _gcc_move
     lda W2+1
     cmp GC_DEST+1
-    bne gc_compact_do_move
-
+    bne _gcc_move
+    // In place already (the packed bottom of the heap): only step over it.
     clc
     lda GC_DEST
     adc W3
@@ -514,144 +479,28 @@ gc_compact_loop:
     lda GC_DEST+1
     adc W3+1
     sta GC_DEST+1
-    jmp gc_compact_advance
-
-gc_compact_do_move:
-    jsr mem_copy_down            // mutates W2, GC_DEST forward; W3 → 0
-
-gc_compact_advance:
-    // W0 = W0.H_NEXT (reuse W1 as scratch for the byte transpose).
-    ldy #H_NEXT
-    lda (W0),y
-    sta W1
+    bcc _gcc_next                    // (always: the heap ends below $10000)
+_gcc_move:
+    ldy #H_PTR                       // H_PTR = the new place
+    lda GC_DEST
+    sta (W0),y
     iny
+    lda GC_DEST+1
+    sta (W0),y
+    jsr mem_copy_down                // GC_DEST += W3
+_gcc_next:
+    ldy #H_NEXT+1
     lda (W0),y
-    sta W0+1
-    lda W1
-    sta W0
-    jmp gc_compact_loop
+    tax
+    dey
+    lda (W0),y
+    jmp _gcc_loop
 
-gc_compact_done:
+_gcc_done:
     lda GC_DEST
     sta NEXT_DATA
     lda GC_DEST+1
     sta NEXT_DATA+1
-    rts
-
-// -----------------------------------------------------------------------------
-// mem_copy_down — forward copy of W3 bytes from (W2) to (GC_DEST). Shared
-// primitive: used by `gc_compact` (where it slides live data down to close
-// gaps), by `screen_scroll_up` (where it slides 24 rows up by one row,
-// also a downward-address copy) and by con_service (disjoint ranges).
-//
-// Page-loop pattern: Y indexes within the current 256-byte page; X counts
-// whole pages (W3+1), then remainder (W3). Only the high bytes of the
-// pointers get bumped (once per page).
-//
-// Forward copy is safe ONLY when source > dest or the ranges are disjoint
-// (no aliasing of unread bytes). Every caller satisfies this — there is no
-// general "memmove" here; the name reflects the direction.
-//
-// Side effects:
-//   - GC_DEST is advanced to dest + W3 (caller's next-iteration anchor).
-//   - W2's low byte is unchanged, W2+1 is advanced by (W3+1). Since compact
-//     reloads W2 from the next handle, this is harmless.
-//   - W3 is PRESERVED (read-only). Better register discipline than the
-//     previous implementation.
-// -----------------------------------------------------------------------------
-mem_copy_down:
-    ldy #0
-    ldx W3+1                 // page count
-    beq _gmm_tail
-_gmm_page:
-    lda (W2),y
-    sta (GC_DEST),y
-    iny
-    bne _gmm_page            // Y wraps 0→0 exits the page
-    inc W2+1
-    inc GC_DEST+1
-    dex
-    bne _gmm_page
-_gmm_tail:
-    ldx W3                   // remainder (low byte)
-    beq _gmm_fixup
-_gmm_tail_loop:
-    lda (W2),y
-    sta (GC_DEST),y
-    iny
-    dex
-    bne _gmm_tail_loop
-_gmm_fixup:
-    // Advance GC_DEST low byte by Y (the tail index). Pages already bumped
-    // GC_DEST+1 one step per page, so we only add the in-page offset here.
-    tya
-    clc
-    adc GC_DEST
-    sta GC_DEST
-    bcc !+
-    inc GC_DEST+1
-!:
-    rts
-
-// -----------------------------------------------------------------------------
-// mem_copy_up — W3 bytes from (W2) to (GC_DEST), the last byte first: the
-// copy for a destination above its source in the same block (array_insert
-// opening a gap). The mirror of mem_copy_down: the partial page at the top
-// first, then whole pages downwards.
-//   out: W2+1 and GC_DEST+1 are one less than they were; the low bytes and
-//        W3 are kept.
-//   clobbers: A, X, Y.
-// -----------------------------------------------------------------------------
-mem_copy_up:
-    clc
-    lda W2+1
-    adc W3+1
-    sta W2+1
-    clc
-    lda GC_DEST+1
-    adc W3+1
-    sta GC_DEST+1                // both at the last, partial page
-    ldx W3+1
-    inx                          // pages to do, that one included
-    ldy W3
-    beq _mcu_page
-_mcu_byte:
-    dey
-    lda (W2),y
-    sta (GC_DEST),y
-    tya
-    bne _mcu_byte
-_mcu_page:
-    dec W2+1
-    dec GC_DEST+1
-    dex
-    bne _mcu_byte                // a whole page: Y = 0 wraps to 255
-    rts
-
-// -----------------------------------------------------------------------------
-// mem_zero_w2 — zero ALLOC_SIZE bytes at (W2): whole pages first, then the
-// tail. clobbers: A, X, Y, W2+1.
-// -----------------------------------------------------------------------------
-mem_zero_w2:
-    lda #0
-    tay
-    ldx ALLOC_SIZE+1
-    beq _mz_tail
-_mz_page:
-    sta (W2),y
-    iny
-    bne _mz_page
-    inc W2+1
-    dex
-    bne _mz_page
-_mz_tail:
-    ldy ALLOC_SIZE
-    beq _mz_done
-_mz_tail_loop:
-    dey
-    sta (W2),y
-    bne _mz_tail_loop
-_mz_done:
     rts
 
 // -----------------------------------------------------------------------------

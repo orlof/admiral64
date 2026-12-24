@@ -13,6 +13,9 @@ FLAG_MARKED = 0x80
 
 H_NEXT = 4
 H_FLAGS = 7
+# The tail of an empty list (defs.asm): the zero-page "handle" whose H_NEXT
+# is RESERVED_HEAD, so an append needs no empty-list case.
+RES_ANCHOR = RESERVED_HEAD_ZP - H_NEXT
 
 
 def _h_next(h, handle: int) -> int:
@@ -45,7 +48,7 @@ def _mark(h, handle: int) -> None:
 
 def test_init_empty_reserved_list(h):
     assert h.read_word(RESERVED_HEAD_ZP) == 0
-    assert h.read_word(RESERVED_TAIL_ZP) == 0
+    assert h.read_word(RESERVED_TAIL_ZP) == RES_ANCHOR
 
 
 # --- alloc appends to tail ---------------------------------------------------
@@ -101,8 +104,12 @@ def test_sweep_empties_reserved_when_nothing_marked(h):
     h.call("gc_sweep")
     assert _reserved_list(h) == []
     assert h.read_word(RESERVED_HEAD_ZP) == 0
-    assert h.read_word(RESERVED_TAIL_ZP) == 0
+    assert h.read_word(RESERVED_TAIL_ZP) == RES_ANCHOR
     assert set(_free_list(h)) == set(handles)
+    # ... and the next allocation starts the list again through the anchor.
+    again = h.alloc_int(2)
+    assert _reserved_list(h) == [again]
+    assert h.read_word(RESERVED_TAIL_ZP) == again
 
 
 def test_sweep_leaves_all_when_all_marked(h):

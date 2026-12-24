@@ -8,7 +8,9 @@
 //   - RESERVED list (live) — chained via H_NEXT, head RESERVED_HEAD, tail
 //     RESERVED_TAIL. Alloc appends new/reused handles at the tail, so the
 //     list is always in H_PTR-ascending order (data grows up monotonically).
-//     gc_sweep and gc_compact both walk this list in O(N).
+//     gc_sweep and gc_compact both walk this list in O(N). An empty list is
+//     head 0, tail RES_ANCHOR (defs.asm): every link is written through
+//     "the handle before", and the anchor is the one before the first.
 //   - FREE_HEAD list — chained via H_NEXT, LIFO. Unallocated handles.
 //
 // Calling convention:
@@ -19,15 +21,14 @@
 //     fatal panic, not a soft failure, so callers can assume success.
 //   - No V4' frame: alloc, alloc_str and the INT allocators work in A, X, Y,
 //     RV and the allocator's own zero page, so the caller's W0..W3 / B0..B7
-//     come back untouched — as they did when every allocation built a frame
-//     (760 cycles of the ~1 000 an allocation cost). Only the two paths that
-//     run the collector, which uses the W/B file, build one: the periodic
-//     mark + sweep (_alloc_tick) and the out-of-memory retry (_alloc_retry).
+//     come back untouched. Only the two paths that run the collector, which
+//     uses the W/B file, build one: the periodic mark + sweep (_alloc_tick)
+//     and the out-of-memory retry (_alloc_retry).
 //
-// OOM-triggered GC retry: on the first failed OOM check within a single alloc
-// call, we invoke gc_collect once and re-run the check. If the second check
-// also fails, we store ERR_OOM in ERROR_CODE and jump to error_handler —
-// alloc never returns on OOM.
+// The handle table never shrinks (a handle's address is the object's
+// identity: it cannot move), so dead handles must come back to the free list
+// before the table grows over the data heap's room for good. That is what
+// the periodic mark + sweep is for — see _alloc_tick for when it runs.
 //
 // OOM policy: before advancing any state, verify that the heap can fit the
 // requested payload, plus a handle slot if one must be carved:
@@ -35,8 +36,9 @@
 //     need_handle = SIZEOF_HANDLE if FREE_HEAD == 0 else 0
 //     need        = need_data + need_handle
 //     NEXT_HANDLE - NEXT_DATA  >=  need
-// If any of the 16-bit additions carry out, the request is already wider than
-// the address space and we trap without computing the gap.
+// If the 16-bit addition carries out, the request is wider than the address
+// space. A request that does not fit runs gc_collect once and is checked
+// again; if it still does not fit, panic_oom — alloc never returns on OOM.
 // -----------------------------------------------------------------------------
 
 #importonce
@@ -63,10 +65,12 @@ alloc_init:
     sta FREE_HEAD+1
     sta RESERVED_HEAD
     sta RESERVED_HEAD+1
-    sta RESERVED_TAIL
     sta RESERVED_TAIL+1
     sta GC_COUNTER
+    lda #RES_ANCHOR                    // an empty list: the tail is the anchor
+    sta RESERVED_TAIL
     rts
+.errorif RES_ANCHOR > $FF, "RES_ANCHOR is a zero-page address"
 
 // -----------------------------------------------------------------------------
 // alloc_str — alloc with ALLOC_TYPE = TYPE_STR (ALLOC_SIZE preset).
@@ -80,13 +84,7 @@ alloc_str:
 // alloc — allocate a heap object + handle.
 //   in:  ALLOC_SIZE (word), ALLOC_TYPE (byte) — preset in ZP by caller
 //   out: RV = handle address. OOM is a fatal panic, not a return value.
-//   clobbers: A, X, Y.
-//
-// No frame: the allocators work in A/X/Y, RV and the allocator's own cells,
-// so W0..W3 / B0..B7 come back untouched, as they did when a V4' frame saved
-// them. The collector does use the register file; its two calls — the
-// periodic mark+sweep and the gc_collect of an OOM retry — are the only
-// frames (_alloc_tick, _alloc_retry), once in 256 allocations.
+//   clobbers: A, X, Y. No frame (see the top of the file).
 // -----------------------------------------------------------------------------
 alloc:
     jsr _alloc_tick
@@ -170,25 +168,23 @@ alloc_int_sa:
     cmp #$80
     bcc alloc_int_ax
     dex                           // $FF: the sign, all the way up
-    sta W2
-    stx W2+1
-    stx W3
-    stx W3+1
-    bne alloc_inline_int          // always
+    ldy #$FF
+    bne _aii_put                  // (always)
 alloc_int_a:
     ldx #0
 alloc_int_ax:
+    ldy #0
+_aii_put:
     sta W2
     stx W2+1
-    lda #0
-    sta W3
-    sta W3+1
-    beq alloc_inline_int          // always
-alloc_int_b0:
-    ldx #B0
-    .byte $2C                     // BIT abs: skip the ldx
+    sty W3
+    sty W3+1
+    // fall through
 alloc_inline_int:
     ldx #W2
+    .byte $2C                     // BIT abs: skip the ldx
+alloc_int_b0:
+    ldx #B0
 alloc_int_x:
     stx _aii_src+1                // where the four value bytes are
     jsr _alloc_tick
@@ -217,9 +213,20 @@ _aii_src:
 
 // -----------------------------------------------------------------------------
 // _alloc_tick — what every allocation starts with: the retry marker cleared,
-// and on every 256th call a mark+sweep (no compact — that is for OOM and
-// `MEM()`), which keeps the handle peak close to the live set. The collector
-// clobbers W0..W3 and B0..B7, hence the frame around it.
+// and the periodic mark + sweep (no compaction — that is for OOM and `MEM()`)
+// when one is due AND the free list is empty.
+//
+// A collection becomes due 256 allocations after the last one, but it is not
+// run while a free handle is left: its only purpose is to give dead handles
+// back before the table has to grow, and until the list runs out there is
+// nothing to grow for. The counter is held at 1 meanwhile. So the period is
+// max(256, handles in the table - live handles): a table that has been
+// bigger than the live set (a structure that died) pays for itself in
+// collections not run, and the table grows exactly as it did when every
+// 256th allocation collected — a handle is carved only with the free list
+// empty and less than 256 allocations since the last collection.
+//
+// The collector clobbers W0..W3 and B0..B7, hence the frame around it.
 // _alloc_retry — an allocation did not fit: gc_collect and return for one
 // more try, or ERR_OOM if this call has collected already.
 // -----------------------------------------------------------------------------
@@ -228,6 +235,12 @@ _alloc_tick:
     sta ALLOC_GC_TRIED
     dec GC_COUNTER
     bne _at_rts
+    lda FREE_HEAD+1               // (no handle lives in page 0)
+    beq _at_collect
+    inc GC_COUNTER                // due, but there are handles to take: ask
+_at_rts:                          // again at the next allocation
+    rts
+_at_collect:
     preamble_args(0)
     jsr gc_mark
     jsr gc_sweep
@@ -258,7 +271,6 @@ _heap_gap_ge:
     sbc NEXT_DATA+1
     cpx RV
     sbc RV+1
-_at_rts:
     rts
 
 // -----------------------------------------------------------------------------
@@ -268,8 +280,23 @@ _at_rts:
 // of allocation, i.e. H_PTR ascending — with H_NEXT = 0 and H_FLAGS = 0.
 //   out: RV = the handle. H_PTR / H_SIZE / H_TYPE are the caller's to fill.
 //   clobbers: A, Y.
-// The list cells are zero-page words, so the links go through them directly.
+// The list cells are zero-page words, so the links go through them directly;
+// the tail of an empty list is RES_ANCHOR, whose H_NEXT is RESERVED_HEAD.
+//
+// _ht_append (A = 0, RV = a handle that is on neither list): H_NEXT = 0 and
+// onto the tail — _relink_to_tail's second half.
 // -----------------------------------------------------------------------------
+_ht_carve:
+    sec
+    lda NEXT_HANDLE
+    sbc #SIZEOF_HANDLE
+    sta NEXT_HANDLE
+    sta RV
+    lda NEXT_HANDLE+1
+    sbc #0
+    sta NEXT_HANDLE+1
+    sta RV+1
+    bne _ht_init                  // (always: no handle lives in page 0)
 _handle_take:
     lda FREE_HEAD+1
     beq _ht_carve
@@ -282,145 +309,109 @@ _handle_take:
     iny
     lda (RV),y
     sta FREE_HEAD+1
-    jmp _ht_init
-_ht_carve:
-    sec
-    lda NEXT_HANDLE
-    sbc #SIZEOF_HANDLE
-    sta NEXT_HANDLE
-    sta RV
-    lda NEXT_HANDLE+1
-    sbc #0
-    sta NEXT_HANDLE+1
-    sta RV+1
 _ht_init:
     lda #0
     ldy #H_FLAGS
     sta (RV),y
-    ldy #H_NEXT
+_ht_append:
+    ldy #H_NEXT+1
     sta (RV),y
-    iny
-    sta (RV),y
-    lda RESERVED_TAIL+1
-    bne _ht_link
-    lda RV                        // an empty list: this is its head too
-    sta RESERVED_HEAD
-    lda RV+1
-    sta RESERVED_HEAD+1
-    bne _ht_tail                  // always
-_ht_link:
-    dey                           // Y = H_NEXT: old tail → the new handle
+    dey
+    sta (RV),y                    // H_NEXT = 0: it is the last
     lda RV
-    sta (RESERVED_TAIL),y
+    sta (RESERVED_TAIL),y         // the old tail (or the anchor) → this one
     iny
     lda RV+1
     sta (RESERVED_TAIL),y
-_ht_tail:
+    sta RESERVED_TAIL+1
     lda RV
     sta RESERVED_TAIL
-    lda RV+1
-    sta RESERVED_TAIL+1
+_ht_rts:
     rts
 
 // -----------------------------------------------------------------------------
-// _heap_carve_try — try to bump NEXT_DATA by ALLOC_SIZE + O_HEADER without
-// carving a handle. heap_realloc's slow path.
+// _relink_to_tail — move the handle in W0 to the tail of RESERVED.
 //
-//   in:  ALLOC_SIZE (word)
-//   out: C=1: RV = new object base, O_LEN = ALLOC_SIZE written there,
-//             NEXT_DATA bumped past it.
-//        C=0: not enough room (or the request overflows 16 bits); nothing
-//             changed.
-//   clobbers: A, Y, W0, W1. W2/W3 preserved — heap_realloc relies on it.
+// heap_realloc's slow path: a fresh carve gave the handle the highest H_PTR,
+// and gc_compact walks RESERVED in list order relying on H_PTR ascending —
+// out of place, the handle's payload would be copied over blocks not yet
+// moved.
+//
+// The list is singly linked, so the handle before W0 is found by a walk from
+// the anchor: O(handles before it). Growth is geometric, so this is rare.
+//   in:  W0 = the handle. Must be on RESERVED.
+//   out: W0 kept, at RESERVED_TAIL.  clobbers: A, X, Y, W2, RV.
 // -----------------------------------------------------------------------------
-_heap_carve_try:
-    // W1 = need = ALLOC_SIZE + O_HEADER (16-bit)
-    clc
-    lda ALLOC_SIZE
-    adc #O_HEADER
-    sta W1
-    lda ALLOC_SIZE+1
-    adc #0
-    sta W1+1
-    bcs _hct_fail
-
-    // W0 = gap = NEXT_HANDLE - NEXT_DATA
-    sec
-    lda NEXT_HANDLE
-    sbc NEXT_DATA
-    sta W0
-    lda NEXT_HANDLE+1
-    sbc NEXT_DATA+1
-    sta W0+1
-
-    // fail if gap < need
-    sec
+_relink_to_tail:
     lda W0
-    sbc W1
+    cmp RESERVED_TAIL
+    bne !+
     lda W0+1
-    sbc W1+1
-    bcc _hct_fail
-
-    // RV = NEXT_DATA (object header address).
-    lda NEXT_DATA
-    sta RV
-    lda NEXT_DATA+1
-    sta RV+1
-
-    // Write O_LEN = ALLOC_SIZE at NEXT_DATA. Callers may overwrite.
-    ldy #O_LEN
-    lda ALLOC_SIZE
-    sta (NEXT_DATA),y
+    cmp RESERVED_TAIL+1
+    beq _ht_rts                   // the tail already
+!:
+    lda #RES_ANCHOR
+    ldx #0
+_rtt_walk:                        // A:X = a handle (or the anchor) before W0
+    sta W2
+    stx W2+1
+    ldy #H_NEXT+1
+    lda (W2),y
+    tax
+    dey
+    lda (W2),y
+    cmp W0
+    bne _rtt_walk
+    cpx W0+1
+    bne _rtt_walk
+    lda (W0),y                    // (Y = H_NEXT) W2 is the one before: it
+    sta (W2),y                    // skips W0 from now on
     iny
-    lda ALLOC_SIZE+1
-    sta (NEXT_DATA),y
-
-    // NEXT_DATA += need.
-    clc
-    lda NEXT_DATA
-    adc W1
-    sta NEXT_DATA
-    lda NEXT_DATA+1
-    adc W1+1
-    sta NEXT_DATA+1
-    sec
-    rts
-_hct_fail:
-    clc
-    rts
+    lda (W0),y
+    sta (W2),y
+    lda W0
+    sta RV
+    lda W0+1
+    sta RV+1
+    lda #0
+    beq _ht_append                // (always)
 
 // -----------------------------------------------------------------------------
 // heap_realloc — resize a boxed object's payload to ALLOC_SIZE bytes, keeping
 // the handle address, O_LEN and the payload bytes that still fit.
 //
 //   in:  RS top    = handle (rooted here; consumed by postamble)
-//        ALLOC_SIZE = new payload byte count. A smaller one cuts the block
-//                     where it is (H_SIZE only: the tail is free at the next
-//                     gc_compact; O_LEN is the caller's to set) and cannot
-//                     fail — EDIT returns its buffer as the text that way.
+//        ALLOC_SIZE = new payload byte count.
 //   out: A = 1: H_PTR / H_SIZE updated, payload[0..old) and O_LEN preserved.
 //        A = 0: the heap cannot supply the bytes — nothing changed, no panic.
 //               Callers that treat OOM as fatal (lists) jump to panic_oom
 //               themselves; EDIT just refuses the keystroke instead of
 //               panicking the user's text away.
 //
-// Two paths:
+// Smaller: the block is cut where it is (H_SIZE; O_LEN is the caller's to
+// set) and that cannot fail — EDIT returns its buffer as the text that way.
+// The tail of the topmost block is free at once (NEXT_DATA comes down with
+// it, and the block is still the topmost for its next growth); the tail of
+// a buried one at the next gc_compact.
+//
+// Larger, two paths:
 //   fast — the object is the topmost data block (H_PTR + H_SIZE == NEXT_DATA):
 //          bump NEXT_DATA by the difference. No copy, no GC, the payload does
 //          not move. The common case for a buffer or list growing in a loop
 //          with nothing allocated above it.
-//   slow — carve a fresh area at NEXT_DATA, copy header + payload across,
-//          repoint the handle and move it to the RESERVED tail (ascending
-//          H_PTR invariant). The old bytes are orphaned until gc_compact.
-// If neither fits, gc_collect once and try both again: compaction may have
-// made the object topmost, so the retry can succeed on the fast path with
-// only the delta's worth of room.
+//   slow — a fresh block at NEXT_DATA, header + payload copied across, the
+//          handle repointed and moved to the RESERVED tail (ascending H_PTR
+//          invariant). The old bytes are orphaned until gc_compact.
+// If the one that applies does not fit, gc_collect once and start over:
+// compaction may have made the object topmost, so the retry can succeed on
+// the fast path with only the delta's worth of room.
 //
 // An inline INT 0 is a legal "object" here: its H_PTR / H_SIZE read as an
 // empty block at address 0, so it takes the slow path, nothing is copied and
 // the handle comes back pointing at a fresh block whose O_LEN is ALLOC_SIZE
-// (_heap_carve_try writes it) — LOAD turns its placeholders into objects
-// that way (_dld_morph, disk.asm) and sets H_TYPE itself.
+// (written before the copy, which for any real block puts the old header
+// over it) — LOAD turns its placeholders into objects that way (_dld_morph,
+// disk.asm) and sets H_TYPE itself.
 //
 // May run the GC → GATE slot (SYS_HEAP_REALLOC): plugins call it via scall()
 // and must re-derive every payload pointer afterwards.
@@ -429,6 +420,16 @@ heap_realloc:
     preamble_args(1)
     lda #0
     sta ALLOC_GC_TRIED
+    beq hr_try                    // (always)
+
+hr_fail:
+    lda #0
+    jmp postamble
+hr_oom:
+    lda ALLOC_GC_TRIED
+    bne hr_fail
+    inc ALLOC_GC_TRIED
+    jsr gc_collect
 
 hr_try:
     rs_peek(W0)                   // W0 = handle (stable across GC)
@@ -443,11 +444,9 @@ hr_try:
     lda ALLOC_SIZE+1
     adc #0
     sta B1
-    bcc !+
-    jmp hr_fail                   // wider than the address space: GC can't help
-!:
+    bcs hr_fail                   // wider than the address space: GC can't help
 
-    // B2:B3 = delta = new total - old total
+    // B2:B3 = delta = new total - old total (two's complement for a cut)
     sec
     lda B0
     sbc W3
@@ -455,39 +454,54 @@ hr_try:
     lda B1
     sbc W3+1
     sta B3
-    bcc hr_set_size               // new < old: cut (W0 = the handle)
+    bcs hr_grow
+    jsr _hr_topmost               // a cut:
+    bne hr_set_size               //   buried — H_SIZE alone
+    beq hr_bump                   //   topmost — NEXT_DATA comes down as well
+hr_grow:
     ora B2
     beq hr_ok                     // new == old
+    jsr _hr_topmost
+    bne hr_slow
+    // ---- fast path: the gap takes the delta? ----
+    ldx B2
+    ldy B3
+    jsr _heap_gap_ge
+    bcc hr_oom                    // (a whole new block would not fit either)
+    bcs hr_bump                   // the payload stays where it is
 
-    // ---- fast path: topmost block? H_PTR + H_SIZE == NEXT_DATA ----
-    clc
-    lda W2
-    adc W3
-    sta W1
-    lda W2+1
-    adc W3+1
-    sta W1+1
-    lda W1
-    cmp NEXT_DATA
-    bne hr_slow
-    lda W1+1
-    cmp NEXT_DATA+1
-    bne hr_slow
-    // gap = NEXT_HANDLE - NEXT_DATA >= delta?
-    sec
-    lda NEXT_HANDLE
-    sbc NEXT_DATA
-    sta W1
-    lda NEXT_HANDLE+1
-    sbc NEXT_DATA+1
-    sta W1+1
-    sec
-    lda W1
-    sbc B2
-    lda W1+1
-    sbc B3
-    bcc hr_slow                   // no headroom in place; carving fails too → GC retry
-    // NEXT_DATA += delta; the payload stays where it is.
+hr_slow:
+    ldx B0
+    ldy B1
+    jsr _heap_gap_ge              // room for the whole new block?
+    bcc hr_oom
+    // The new block is at NEXT_DATA: O_LEN = ALLOC_SIZE (what an INT 0
+    // placeholder, which has no header to bring, is left with), H_PTR, and
+    // the destination of the copy.
+    .errorif H_PTR != 0 || O_LEN != 0, "heap_realloc: H_PTR and O_LEN are both expected at offset 0"
+    ldy #O_LEN+1
+    lda ALLOC_SIZE+1
+    sta (NEXT_DATA),y
+    lda NEXT_DATA+1
+    sta (W0),y
+    sta GC_DEST+1
+    dey
+    lda ALLOC_SIZE
+    sta (NEXT_DATA),y
+    lda NEXT_DATA
+    sta (W0),y
+    sta GC_DEST
+    // Old header + payload (W3 bytes at W2) across. The ranges are disjoint
+    // (the new block is above everything), and the header brings O_LEN.
+    jsr mem_copy_down             // GC_DEST = the new block + the old total
+    // Highest H_PTR now → tail of RESERVED (gc_compact walks it in order).
+    jsr _relink_to_tail           // keeps W0
+    lda GC_DEST                   // NEXT_DATA = the new block + the old total
+    sta NEXT_DATA                 //             (+ the delta, below)
+    lda GC_DEST+1
+    sta NEXT_DATA+1
+
+hr_bump:                          // NEXT_DATA += delta
     clc
     lda NEXT_DATA
     adc B2
@@ -495,29 +509,6 @@ hr_try:
     lda NEXT_DATA+1
     adc B3
     sta NEXT_DATA+1
-    jmp hr_set_size
-
-hr_slow:
-    jsr _heap_carve_try           // RV = new base (clobbers W0/W1, keeps W2/W3)
-    bcc hr_oom
-    // Copy old header + payload (W3 bytes) from W2 to RV. Regions are
-    // disjoint (new area is above NEXT_DATA), so the forward copy is safe.
-    // Copying the header carries O_LEN over unchanged.
-    lda RV
-    sta GC_DEST
-    lda RV+1
-    sta GC_DEST+1
-    jsr mem_copy_down
-    rs_peek(W0)
-    ldy #H_PTR
-    lda RV
-    sta (W0),y
-    iny
-    lda RV+1
-    sta (W0),y
-    // Highest H_PTR now → tail of RESERVED (gc_compact walks it in order).
-    jsr _relink_to_tail           // keeps W0
-
 hr_set_size:
     ldy #H_SIZE
     lda B0
@@ -529,125 +520,17 @@ hr_ok:
     lda #1
     jmp postamble
 
-hr_oom:
-    lda ALLOC_GC_TRIED
-    bne hr_fail
-    inc ALLOC_GC_TRIED
-    jsr gc_collect
-    jmp hr_try
-hr_fail:
-    lda #0
-    jmp postamble
-
-// -----------------------------------------------------------------------------
-// _relink_to_tail — move handle at W0 to the tail of RESERVED.
-//
-// Used by `heap_realloc` (slow path) after a fresh
-// carve reassigns a handle's H_PTR to a higher address: gc_compact walks
-// RESERVED in list order and relies on H_PTR being ascending. A carve always
-// lands at NEXT_DATA (the highest address), so the regrown handle belongs at
-// the tail to keep the invariant intact.
-//
-// Without this relink, compact would copy a handle's payload over data
-// belonging to handles that haven't been processed yet — silently corrupting
-// the heap.
-//
-// Leaf-helper contract:
-//   in:  W0 = handle to relink. Must already be on RESERVED.
-//   out: handle is at RESERVED_TAIL; HEAD/TAIL/H_NEXT links updated.
-//   clobbers: A, Y, W2, W3 (W0 / W1 preserved)
-// -----------------------------------------------------------------------------
-_relink_to_tail:
-    // Already tail? No-op.
-    lda W0
-    cmp RESERVED_TAIL
-    bne _rtt_unlink
-    lda W0+1
-    cmp RESERVED_TAIL+1
-    beq _rtt_done
-
-_rtt_unlink:
-    // Is W0 the HEAD?
-    lda W0
-    cmp RESERVED_HEAD
-    bne _rtt_walk_setup
-    lda W0+1
-    cmp RESERVED_HEAD+1
-    bne _rtt_walk_setup
-
-    // HEAD: RESERVED_HEAD = W0.H_NEXT
-    ldy #H_NEXT
-    lda (W0),y
-    sta RESERVED_HEAD
-    iny
-    lda (W0),y
-    sta RESERVED_HEAD+1
-    jmp _rtt_append
-
-_rtt_walk_setup:
-    lda RESERVED_HEAD
-    sta W2
-    lda RESERVED_HEAD+1
-    sta W2+1
-
-_rtt_walk:
-    // W3 = W2.H_NEXT
-    ldy #H_NEXT
-    lda (W2),y
-    sta W3
-    iny
-    lda (W2),y
-    sta W3+1
-
-    // W3 == W0? Found predecessor.
-    lda W3
-    cmp W0
-    bne _rtt_advance
-    lda W3+1
-    cmp W0+1
-    bne _rtt_advance
-
-    // Unlink: W2.H_NEXT = W0.H_NEXT
-    ldy #H_NEXT
-    lda (W0),y
-    sta (W2),y
-    iny
-    lda (W0),y
-    sta (W2),y
-    jmp _rtt_append
-
-_rtt_advance:
-    lda W3
-    sta W2
-    lda W3+1
-    sta W2+1
-    jmp _rtt_walk
-
-_rtt_append:
-    // RESERVED_TAIL.H_NEXT = W0
-    lda RESERVED_TAIL
-    sta W2
-    lda RESERVED_TAIL+1
-    sta W2+1
-    ldy #H_NEXT
-    lda W0
-    sta (W2),y
-    iny
-    lda W0+1
-    sta (W2),y
-
-    // W0.H_NEXT = 0
-    lda #0
-    ldy #H_NEXT
-    sta (W0),y
-    iny
-    sta (W0),y
-
-    // RESERVED_TAIL = W0
-    lda W0
-    sta RESERVED_TAIL
-    lda W0+1
-    sta RESERVED_TAIL+1
-
-_rtt_done:
+// _hr_topmost — Z = 1: the block W2 / W3 (address, size) ends at NEXT_DATA,
+// i.e. it is the topmost data block. clobbers: A, X.
+_hr_topmost:
+    clc
+    lda W2
+    adc W3
+    tax
+    lda W2+1
+    adc W3+1
+    cmp NEXT_DATA+1
+    bne !+
+    cpx NEXT_DATA
+!:
     rts
