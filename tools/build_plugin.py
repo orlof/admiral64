@@ -13,7 +13,7 @@ Pipeline:
   3. The header must be `jsr SYS_LENTER` (payload+0): the signature the
      dispatcher probes. Entry is payload+3.
   4. Wrap the payload as a single TYPE_CODE record for LOAD("name"):
-       ID=0x0001, TYPE=0x2D, SIZE (LE), payload, terminator 0x0000
+       REF 0x0000 (the next record), TYPE=0x2D, LEN (LE), payload, end 0x00
      (same stream framing as tools/pack_str_record.py).
 
 Usage: build_plugin.py <src.asm> <out.bin> [--kickass JAR] [--libdir DIR]
@@ -129,12 +129,14 @@ def check_header(a: bytes, lenter: int) -> None:
 def pack_record(payload: bytes) -> bytes:
     if len(payload) > 0xFFFF:
         sys.exit(f"payload too large: {len(payload)}")
+    # A one-record stream (src/disk.asm): REF 0 = "the next record", TYPE,
+    # LEN, the bytes, the end.
     out = bytearray()
-    out += b"\x01\x00"
+    out += b"\x00\x00"
     out.append(TYPE_CODE)
     out += bytes([len(payload) & 0xFF, len(payload) >> 8])
     out += payload
-    out += b"\x00\x00"
+    out += b"\x00"
     return bytes(out)
 
 

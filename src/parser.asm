@@ -811,7 +811,7 @@ _ir_in:
     bne _ir_done                    // already imported
 _ir_load:
     rs_peek(W0)                     // W0 = name
-    jsr load_w0                     // RV = the library (may GC; all rooted)
+    jsr disk_load                   // RV = the library (may GC; all rooted)
     jsr rs_push_rv                  // RS: [SYS, name, lib]
     jsr dict_set                    // consumes 3
 _ir_done:
@@ -1045,7 +1045,7 @@ _skipe_prefix:
     beq _skipe_eat_prefix
     cpx #TK_NOT
     beq _skipe_eat_prefix
-    cpx #TK_TILDE
+    cpx #TK_CARET
     bne _skipe_atom
 _skipe_eat_prefix:
     jsr lexer_next
@@ -1369,7 +1369,7 @@ led_power:
     led_arith_r(int_pow, float_pow)      // right-assoc; FPWRT for float operands
 led_amp:
     led_binop(int_bitwise_and)
-led_pipe:
+led_bang:
     led_binop(int_bitwise_or)
 led_caret:
     led_binop(int_bitwise_xor)
@@ -1564,10 +1564,10 @@ rv_none:
     bne _rv_set_ax                    // always
 
 // -----------------------------------------------------------------------------
-// nud_tilde — prefix bitwise NOT `~x`.
+// nud_caret — prefix bitwise NOT `^x` (the infix `^` is XOR).
 // -----------------------------------------------------------------------------
-nud_tilde:
-    jsr lexer_next                // consume '~'
+nud_caret:
+    jsr lexer_next                // consume '^'
     lda #LBP_UNARY
     jsr expr_value                // RV = forced operand
     jsr rs_push_rv
@@ -2933,9 +2933,9 @@ nud_lo:
     .fill TK_PLUS - TK_LBRACK - 1, <nud_recover
     .byte <nud_plus                             // TK_PLUS
     .byte <nud_minus                            // TK_MINUS
-    .fill TK_TILDE - TK_MINUS - 1, <nud_recover
-    .byte <nud_tilde                            // TK_TILDE
-    .fill TK_NOT - TK_TILDE - 1, <nud_recover
+    .fill TK_CARET - TK_MINUS - 1, <nud_recover
+    .byte <nud_caret                            // TK_CARET (bitwise NOT)
+    .fill TK_NOT - TK_CARET - 1, <nud_recover
     .byte <nud_not                              // TK_NOT
     .byte <nud_true                             // TK_TRUE
     .byte <nud_false                            // TK_FALSE
@@ -2955,9 +2955,9 @@ nud_hi:
     .fill TK_PLUS - TK_LBRACK - 1, >nud_recover
     .byte >nud_plus
     .byte >nud_minus
-    .fill TK_TILDE - TK_MINUS - 1, >nud_recover
-    .byte >nud_tilde
-    .fill TK_NOT - TK_TILDE - 1, >nud_recover
+    .fill TK_CARET - TK_MINUS - 1, >nud_recover
+    .byte >nud_caret
+    .fill TK_NOT - TK_CARET - 1, >nud_recover
     .byte >nud_not
     .byte >nud_true
     .byte >nud_false
@@ -2987,9 +2987,8 @@ _led_lo_data:
     .byte <led_lshift                              // TK_LSHIFT
     .byte <led_rshift                              // TK_RSHIFT
     .byte <led_amp                                 // TK_AMP
-    .byte <led_pipe                                // TK_PIPE
+    .byte <led_bang                                // TK_BANG (bitwise OR)
     .byte <led_caret                               // TK_CARET
-    .byte <led_recover                             // TK_TILDE (NUD only)
     .byte <led_lt                                  // TK_LT
     .byte <led_le                                  // TK_LE
     .byte <led_gt                                  // TK_GT
@@ -3024,9 +3023,8 @@ _led_hi_data:
     .byte >led_lshift
     .byte >led_rshift
     .byte >led_amp
-    .byte >led_pipe
+    .byte >led_bang
     .byte >led_caret
-    .byte >led_recover
     .byte >led_lt
     .byte >led_le
     .byte >led_gt
@@ -3063,9 +3061,8 @@ lbp_table:
     .byte LBP_SHIFT                                // TK_LSHIFT
     .byte LBP_SHIFT                                // TK_RSHIFT
     .byte LBP_BITAND                               // TK_AMP
-    .byte LBP_BITOR                                // TK_PIPE
+    .byte LBP_BITOR                                // TK_BANG
     .byte LBP_BITXOR                               // TK_CARET
-    .byte LBP_TERM                                 // TK_TILDE
     .byte LBP_CMP                                  // TK_LT
     .byte LBP_CMP                                  // TK_LE
     .byte LBP_CMP                                  // TK_GT

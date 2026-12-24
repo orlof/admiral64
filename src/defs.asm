@@ -158,6 +158,13 @@
 // or calls the other.
 .const OUT_BUF   = $02A8
 .const OUT_SMALL = 32
+
+// DISK_BUF — BASIC's input buffer ($0200-$0258; BASIC never runs): the file
+// name or DOS command a disk operation hands to the KERNAL, which reads it
+// with its ROM banked in — so not from the heap. Scratch between a disk
+// routine's entry and its OPEN (disk.asm); DIR collects a file's name in it.
+.const DISK_BUF     = $0200
+.const DISK_BUF_END = $0259
 .const FLOW_CONTINUE = $01
 .const FLOW_BREAK    = $02
 .const FLOW_RETURN   = $80
@@ -170,12 +177,12 @@
 .const GC_COUNTER = $48         // byte: alloc → mark+sweep throttle
 
 // --- NMI / Run-Stop pause infrastructure ------------------------------------
-// PAUSE_BLOCKED is a counter (inc on disk-op entry, dec on exit). When non-
-// zero, the NMI handler dismisses RESTORE silently — a banner + busy-wait
-// while $01=MEM_KERNAL would re-enter into KERNAL ROM unpredictably. The
-// counter form lets nested disk calls balance correctly. error_handler resets
-// it to 0 so a panicking save/load doesn't leave it stuck.
-.const PAUSE_BLOCKED = $49      // byte: NMI inhibit counter (0 = banner OK)
+// PAUSE_BLOCKED is non-zero while a disk channel is open: disk_open sets it,
+// disk_close_* clears it (disk.asm — every disk operation goes through the
+// two). The NMI handler then dismisses RESTORE silently: a pause in
+// mid-transfer would time the bus out, and $01 may be MEM_KERNAL.
+// error_handler clears it after a panic.
+.const PAUSE_BLOCKED = $49      // byte: NMI pause inhibit (0 = pause allowed)
 
 // NMI re-entry flag. RESTORE on the C64 is wired directly to /NMI through a
 // 555 monostable, NOT through CIA2 — there is no CIA flag bit that latches
@@ -367,35 +374,34 @@
 .const TK_LSHIFT        = $19   // <<
 .const TK_RSHIFT        = $1A   // >>
 .const TK_AMP           = $1B
-.const TK_PIPE          = $1C
-.const TK_CARET         = $1D
-.const TK_TILDE         = $1E
+.const TK_BANG          = $1C   // !   bitwise OR
+.const TK_CARET         = $1D   // ^   XOR; where a value starts, bitwise NOT
 
 // Comparison + assign
-.const TK_LT            = $1F
-.const TK_LE            = $20
-.const TK_GT            = $21
-.const TK_GE            = $22
-.const TK_EQ            = $23   // ==
-.const TK_NEQ           = $24   // !=
-.const TK_ASSIGN        = $25   // =
+.const TK_LT            = $1E
+.const TK_LE            = $1F
+.const TK_GT            = $20
+.const TK_GE            = $21
+.const TK_EQ            = $22   // ==
+.const TK_NEQ           = $23   // <>
+.const TK_ASSIGN        = $24   // =
 
 // Augmented-assign — kept contiguous so the parser can map any of these to
 // a per-op trampoline by `kind - TK_AUGASS_BASE` indexing.
-.const TK_AUGASS_BASE   = $26
-.const TK_PLUSEQ        = $26
-.const TK_MINUSEQ       = $27
-.const TK_STAREQ        = $28
-.const TK_SLASHEQ       = $29
-.const TK_DSLASHEQ      = $2A
-.const TK_PERCENTEQ     = $2B
-.const TK_POWEREQ       = $2C
-.const TK_LSHIFTEQ      = $2D
-.const TK_RSHIFTEQ      = $2E
-.const TK_AMPEQ         = $2F
-.const TK_PIPEEQ        = $30
-.const TK_CARETEQ       = $31
-.const TK_AUGASS_LAST   = $31
+.const TK_AUGASS_BASE   = $25
+.const TK_PLUSEQ        = $25
+.const TK_MINUSEQ       = $26
+.const TK_STAREQ        = $27
+.const TK_SLASHEQ       = $28
+.const TK_DSLASHEQ      = $29
+.const TK_PERCENTEQ     = $2A
+.const TK_POWEREQ       = $2B
+.const TK_LSHIFTEQ      = $2C
+.const TK_RSHIFTEQ      = $2D
+.const TK_AMPEQ         = $2E
+.const TK_BANGEQ        = $2F   // !=  OR-assign (not-equal is <>)
+.const TK_CARETEQ       = $30
+.const TK_AUGASS_LAST   = $30
 
 // Keywords. The order carries the parser's tables (parser.asm):
 //   TK_IN .. TK_NOT       the keyword operators: the LED tables end at TK_NOT
@@ -405,33 +411,33 @@
 //                         TO and STEP belong to FOR's header)
 //   TK_IF .. TK_IMPORT    the statements (std table): the compound ones
 //                         (IF WHILE FOR) first, then the simple ones
-.const TK_IN            = $32
-.const TK_AND           = $33
-.const TK_OR            = $34
-.const TK_IS            = $35
-.const TK_NOT           = $36
-.const TK_TRUE          = $37
-.const TK_FALSE         = $38
-.const TK_NONE_KW       = $39   // distinct name from TYPE_NONE
-.const TK_ELIF          = $3A
-.const TK_ELSE          = $3B
-.const TK_TRY           = $3C
-.const TK_EXCEPT        = $3D
-.const TK_FINALLY       = $3E
-.const TK_RAISE         = $3F
-.const TK_TO            = $40   // `FOR T = A TO B STEP S`: only stmt_for reads them
-.const TK_STEP          = $41
-.const TK_IF            = $42
-.const TK_WHILE         = $43
-.const TK_FOR           = $44
-.const TK_BREAK         = $45
-.const TK_CONTINUE      = $46
-.const TK_PASS          = $47
-.const TK_RETURN        = $48
-.const TK_DEL           = $49
-.const TK_PRINT         = $4A   // print statement
-.const TK_CLS           = $4B   // cls statement — clears the screen
-.const TK_IMPORT        = $4C   // import statement — load a library into SYS once
+.const TK_IN            = $31
+.const TK_AND           = $32
+.const TK_OR            = $33
+.const TK_IS            = $34
+.const TK_NOT           = $35
+.const TK_TRUE          = $36
+.const TK_FALSE         = $37
+.const TK_NONE_KW       = $38   // distinct name from TYPE_NONE
+.const TK_ELIF          = $39
+.const TK_ELSE          = $3A
+.const TK_TRY           = $3B
+.const TK_EXCEPT        = $3C
+.const TK_FINALLY       = $3D
+.const TK_RAISE         = $3E
+.const TK_TO            = $3F   // `FOR T = A TO B STEP S`: only stmt_for reads them
+.const TK_STEP          = $40
+.const TK_IF            = $41
+.const TK_WHILE         = $42
+.const TK_FOR           = $43
+.const TK_BREAK         = $44
+.const TK_CONTINUE      = $45
+.const TK_PASS          = $46
+.const TK_RETURN        = $47
+.const TK_DEL           = $48
+.const TK_PRINT         = $49   // print statement
+.const TK_CLS           = $4A   // cls statement — clears the screen
+.const TK_IMPORT        = $4B   // import statement — load a library into SYS once
 .const TK_TABLE_LAST = TK_IMPORT   // the last token kind: the size of a full table
 
 // Dict pair-tuple slots. Each dict element is a 2-tuple of [key, value].

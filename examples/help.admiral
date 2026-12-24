@@ -15,6 +15,9 @@ BASICS
 GOOD TO KNOW
   7/2 IS 3        7/2.0 IS 3.5
   A < B < C       WRITE A<B AND B<C
+  A <> B          NOT EQUAL
+  A & B   A ! B   BIT AND, BIT OR
+  A ^ B   ^A      BIT XOR, BIT NOT
   FOR K,V IN D:   KEY AND VALUE
   D["X"]          NONE IF NOT THERE
   T = (9,)        TUPLE OF ONE
@@ -31,6 +34,8 @@ DISK
   SAVE("X", OBJ)      STORE OBJ
   L = LOAD("X")       READ BACK
   RM("X")             DELETE
+  DOS("R0:NEW=OLD")   DOS COMMAND
+  DOS()               LAST STATUS
 
 IMPORT "EDIT"         [F-KEYS]
 S = EDIT(S) -> STR
@@ -39,6 +44,7 @@ S = EDIT(S) -> STR
 
 TWO SHELLS      A CONSOLE EACH
   CTRL+C=         SHOW THE OTHER
+  SHIFT+C=        LOWER CASE ON/OFF
   RUN/STOP BREAKS THE SHOWN ONE
   NAMES ARE PER SHELL, SYS AND
   THE DISK ARE SHARED

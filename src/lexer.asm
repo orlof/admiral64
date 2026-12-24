@@ -62,13 +62,12 @@
 .const LXH_EOF     = 0
 .const LXH_PANIC   = 1
 .const LXH_NEWLINE = 2
-.const LXH_BANG    = 3
-.const LXH_STRING  = 4
-.const LXH_COMMENT = 5
-.const LXH_LETTER  = 6
-.const LXH_DIGIT   = 7
-.const LXH_DOT     = 8
-.const LEX_NH      = 9                   // codes >= LEX_NH are LEX_NH + a token kind
+.const LXH_STRING  = 3
+.const LXH_COMMENT = 4
+.const LXH_LETTER  = 5
+.const LXH_DIGIT   = 6
+.const LXH_DOT     = 7
+.const LEX_NH      = 8                   // codes >= LEX_NH are LEX_NH + a token kind
 
 // The token numbering the code below computes with.
 .errorif H_PTR != 0 || O_LEN != 0, "lexer_init reads H_PTR / O_LEN at offset 0"
@@ -78,7 +77,7 @@
 .errorif TK_LE != TK_LT + 1 || TK_GE != TK_GT + 1, "<= and >= follow < and >"
 .const TK_AUG = TK_AUGASS_BASE - TK_PLUS
 .errorif TK_MINUSEQ != TK_MINUS + TK_AUG || TK_STAREQ != TK_STAR + TK_AUG || TK_SLASHEQ != TK_SLASH + TK_AUG || TK_DSLASHEQ != TK_DSLASH + TK_AUG || TK_PERCENTEQ != TK_PERCENT + TK_AUG || TK_POWEREQ != TK_POWER + TK_AUG, "augmented kinds = plain kind + TK_AUG"
-.errorif TK_LSHIFTEQ != TK_LSHIFT + TK_AUG || TK_RSHIFTEQ != TK_RSHIFT + TK_AUG || TK_AMPEQ != TK_AMP + TK_AUG || TK_PIPEEQ != TK_PIPE + TK_AUG || TK_CARETEQ != TK_CARET + TK_AUG, "augmented kinds = plain kind + TK_AUG"
+.errorif TK_LSHIFTEQ != TK_LSHIFT + TK_AUG || TK_RSHIFTEQ != TK_RSHIFT + TK_AUG || TK_AMPEQ != TK_AMP + TK_AUG || TK_BANGEQ != TK_BANG + TK_AUG || TK_CARETEQ != TK_CARET + TK_AUG, "augmented kinds = plain kind + TK_AUG"
 .errorif TK_STAR >= TK_LT || TK_CARET >= TK_LT || TK_ASSIGN <= TK_GT, "_lop_eq: arithmetic kinds below TK_LT"
 
 // -----------------------------------------------------------------------------
@@ -190,7 +189,7 @@ _ln_match:
 !kind:
     sbc #LEX_NH                  // A = the token kind
     cmp #TK_PLUS
-    bcs !op+
+    bcs _lh_op
     cmp #TK_COMMA
     bcs _lex_emit_adv            // , : ;
     // ( ) [ ] also keep lex_pdepth, the count of brackets open at the current
@@ -204,27 +203,32 @@ _ln_match:
 !close:
     dec lex_pdepth
     bcs _lex_emit_adv            // always
-!op:
-    cmp #TK_TILDE
-    beq _lex_emit_adv            // ~ has no second form
-    // falls through
 
 // -----------------------------------------------------------------------------
-// _lh_op — an operator char: + - % & | ^ * / < > =
+// _lh_op — an operator char: + - % & ! ^ * / < > =
 //   in:  A = the kind of the bare operator, X = the char.
 // Forms, all derived from the token numbering (see the .errorifs above):
 //   op=     augmented kind (plain + TK_AUG); <= >= are plain + 1; == is TK_EQ
+//           (so != is the OR-assignment)
+//   <>      TK_NEQ, the one pair of two different chars
 //   opop    ** // << >> only — any other doubled char is two tokens
 //   opop=   the doubled kind + TK_AUG
 // -----------------------------------------------------------------------------
 _lh_op:
     sta LEX_TOKEN_KIND
     stx LEX_TOKEN_END            // scratch: the operator char
-    jsr _lex_next_char
+    jsr _lex_next_char           // keeps X
     cmp #'='
     beq _lop_eq
     cmp LEX_TOKEN_END
+    beq !same+
+    cmp #'>'
     bne _lex_finish
+    cpx #'<'
+    bne _lex_finish
+    lda #TK_NEQ
+    bne _lex_emit_adv            // always
+!same:
     ldx #3
 !f:
     lda _lop_dbl_from,x
@@ -276,16 +280,6 @@ _lop_dbl_from: .byte TK_STAR,  TK_SLASH,  TK_LT,     TK_GT
 _lop_dbl_to:   .byte TK_POWER, TK_DSLASH, TK_LSHIFT, TK_RSHIFT
 
 // -----------------------------------------------------------------------------
-// _lh_bang — '!' exists only as '!='.
-// -----------------------------------------------------------------------------
-_lh_bang:
-    jsr _lex_next_char
-    cmp #'='
-    bne _lex_panic1
-    lda #TK_NEQ
-    bne _lex_emit_adv            // always
-
-// -----------------------------------------------------------------------------
 // _lh_eof — the source ended (X = 0): TK_EOF, and every open block unwinds
 // through DEDENTs on the following calls.
 // -----------------------------------------------------------------------------
@@ -294,9 +288,6 @@ _lh_eof:
     stx indent_depth
     txa                          // TK_EOF
     beq _lex_emit                // always
-
-_lex_panic1:
-    jmp panic_lex
 
 // -----------------------------------------------------------------------------
 // The scanning primitives.
@@ -777,7 +768,7 @@ _lh_letter:
     .var v = LXH_PANIC
     .if (c == $00) { .eval v = LXH_EOF }
     .if (c == $0A || c == $0D) { .eval v = LXH_NEWLINE }
-    .if (c == $21) { .eval v = LXH_BANG }
+    .if (c == $21) { .eval v = LEX_NH + TK_BANG }
     .if (c == $22 || c == $27) { .eval v = LXH_STRING }
     .if (c == $23) { .eval v = LXH_COMMENT }
     .if (c == $2E) { .eval v = LXH_DOT }
@@ -801,8 +792,6 @@ _lh_letter:
     .if (c == $5B) { .eval v = LEX_NH + TK_LBRACK }
     .if (c == $5D) { .eval v = LEX_NH + TK_RBRACK }
     .if (c == $5E) { .eval v = LEX_NH + TK_CARET }
-    .if (c == $7C) { .eval v = LEX_NH + TK_PIPE }
-    .if (c == $7E) { .eval v = LEX_NH + TK_TILDE }
     .return v
 }
 lex_class:
@@ -810,10 +799,10 @@ lex_class:
 
 // Handler addresses, less 1 for the rts dispatch; indexed by LXH_*.
 lex_h_lo:
-    .byte <(_lh_eof - 1), <(panic_lex - 1), <(_lh_newline - 1), <(_lh_bang - 1), <(_lh_string - 1)
+    .byte <(_lh_eof - 1), <(panic_lex - 1), <(_lh_newline - 1), <(_lh_string - 1)
     .byte <(_lh_comment - 1), <(_lh_letter - 1), <(_lh_digit - 1), <(_lh_dot - 1)
 lex_h_hi:
-    .byte >(_lh_eof - 1), >(panic_lex - 1), >(_lh_newline - 1), >(_lh_bang - 1), >(_lh_string - 1)
+    .byte >(_lh_eof - 1), >(panic_lex - 1), >(_lh_newline - 1), >(_lh_string - 1)
     .byte >(_lh_comment - 1), >(_lh_letter - 1), >(_lh_digit - 1), >(_lh_dot - 1)
 
 // -----------------------------------------------------------------------------

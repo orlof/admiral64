@@ -27,6 +27,7 @@
 cold:
     lda #0
     sta GFX_CONFIG
+    jsr disk_init                // the drive: the device we were loaded from
 
 boot:
     // BITMAP reaches `boot` via JMP from deep in a builtin call chain, so the

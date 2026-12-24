@@ -26,7 +26,11 @@
 // GFX_MODE). Sets the view's background and fills colour RAM with the view's
 // colour: COLOR_FG, or GFX_INK3 — colour RAM is global, so every change of
 // view refills it. VIC_ON := A. The only code that writes these registers
-// (the border is set once, by screen_init). Leaf.
+// (the border is set once, by screen_init) — but for one bit: bit 1 of
+// $D018 is the character set (0 = upper case + graphics, 1 = lower + upper
+// case), and it is the whole of that state. The KERNAL's SCNKEY flips it on
+// SHIFT+C=, screen_put_char sets it on CHR(14) / CHR(142), and both views
+// carry it over here (the bitmap view ignores the bit). Leaf.
 //   clobbers: A, X.
 view_apply:
     sta VIC_ON
@@ -36,7 +40,9 @@ view_apply:
     lda $DD00
     and #$FC                         // CIA2 bank bits %00: bank 3
     sta $DD00
-    lda #$78
+    lda VIC_MEMPTR
+    and #$02                         // (the character set: kept)
+    ora #$78
     sta VIC_MEMPTR                   // matrix $DC00, bitmap $E000
     lda #$3B                         // BMM + DEN + RSEL
     sta $D011
@@ -50,9 +56,10 @@ _va_text:
     lda $DD00
     ora #$03                         // bank 0
     sta $DD00
-    lda #$15
-    sta VIC_MEMPTR                   // screen $0400, the ROM's unshifted charset
-                                     // (uppercase + graphics, as BASIC boots)
+    lda VIC_MEMPTR
+    and #$02                         // the character set, as it was
+    ora #$15
+    sta VIC_MEMPTR                   // screen $0400, the ROM's character set
     lda #$1B                         // DEN + RSEL, BMM off
     sta $D011
     lda #GFX_HIRES                   // 40 columns, MCM off
@@ -152,6 +159,10 @@ screen_put_char:
     beq scr_newline
     cmp #$0A
     beq scr_newline
+    cmp #$0E                         // CHR(14): lower + upper case
+    beq _spc_case
+    cmp #$8E                         // CHR(142): upper case + graphics
+    beq _spc_case
 
     jsr petscii_to_screen_code
     pha                              // stash the screen code
@@ -178,6 +189,21 @@ scr_newline:
     lda #SCREEN_ROWS-1
     sta SCREEN_ROW
 scr_done:
+    rts
+
+// The character set: bit 1 of $D018 (see view_apply). A = $0E sets it, $8E
+// clears it; no cell is written and the cursor stays.
+_spc_case:
+    tax
+    inc $01                          // $34 → $35 (I/O in)
+    lda VIC_MEMPTR
+    ora #$02
+    cpx #$80
+    bcc !+
+    eor #$02
+!:
+    sta VIC_MEMPTR
+    dec $01
     rts
 
 // -----------------------------------------------------------------------------

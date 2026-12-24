@@ -288,11 +288,16 @@ _rrl_key_loop:
     lda #$20
 _rrl_not_shift_space:
 
-    // Filter to printable ASCII range.
+    // Printable PETSCII: $20-$7E, and $A0-$FF — the shifted letters
+    // ($C1-$DA: upper case in the lower + upper character set) and the
+    // graphics. $80-$9F are control codes.
     cmp #$20
     bcc _rrl_key_loop
     cmp #$7F
-    bcs _rrl_key_loop
+    bcc !ok+
+    cmp #$A0
+    bcc _rrl_key_loop
+!ok:
 
     // Buffer-full guard.
     ldy repl_line_len

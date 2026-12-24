@@ -1,31 +1,35 @@
 // -----------------------------------------------------------------------------
-// disk.asm — KERNAL/IEC wrappers for device 8 (one-drive 1541).
+// disk.asm — the 1541: KERNAL channels, the DOS command channel, the
+// directory (DIR) and object-graph serialization (SAVE / LOAD).
 //
-// Steady state runtime has $01 = MEM_NORMAL ($34): KERNAL banked OUT. Every
-// JSR into KERNAL ROM brackets the call with `lda #MEM_KERNAL; sta $01`
-// before and `lda #MEM_NORMAL; sta $01` after. The IRQ handler's own
-// $01-save/restore (admiral.asm:220) makes the bracket interrupt-safe — no
-// SEI/CLI needed.
+// Steady state is $01 = MEM_NORMAL: the KERNAL is banked out, so every call
+// into it is bracketed with MEM_KERNAL here. The IRQ handler saves and
+// restores $01 itself, so a bracket needs no SEI.
 //
-// Filename construction lives in disk_filename_buf (24 bytes after code).
-// KERNAL's IEC engine reads from this buffer during OPEN's LISTEN/NAME
-// session, so the buffer must stay stable between SETNAM and the matching
-// OPEN+CHKIN/CHKOUT — caller must not call disk_open_* concurrently.
+// One device (disk_dev: the drive the program came from, 8 otherwise) and
+// one channel open at a time:
+//   lfn 2,  sec 2  — a SEQ file, read      "0:NAME,S,R"
+//   lfn 2,  sec 3  — a SEQ file, written   "@0:NAME,S,W" (save and replace)
+//   lfn 2,  sec 0  — the directory         "$"
+//   lfn 15, sec 15 — the command channel: a DOS command, the drive's status
+// disk_open is the only code that opens a channel and disk_close_* the only
+// code that closes one; PAUSE_BLOCKED (no RESTORE pause in mid-transfer) is
+// theirs, so every disk operation has it.
 //
-// Channels:
-//   lfn 2, sec 2 — SEQ read   (0:NAME,S,R)
-//   lfn 2, sec 3 — SEQ write  (@0:NAME,S,W — always overwrite)
-//   lfn 15       — command/error channel (used by Phase 2+)
+// The name the KERNAL is given must be RAM it can read with its ROM banked
+// in, so it is built in DISK_BUF ($0200) and never read from the heap.
 //
-// Phase 1 surface area:
-//   disk_open_seq_w(W0=name_ptr, B0=name_len)   // open + CHKOUT lfn 2
-//   disk_open_seq_r(W0=name_ptr, B0=name_len)   // open + CHKIN  lfn 2
-//   disk_byte_w(A=byte)                         // CHROUT one byte
-//   disk_byte_r → A=byte, C=EOF                 // CHRIN  one byte
-//   disk_close_data()                           // CLOSE 2 + CLRCHN
-//
-// Higher-level helpers (status check, command channel, dir listing) come in
-// later phases.
+// Errors:
+//   - OPEN / CHKIN / CHKOUT report "device not present" in C (the KERNAL
+//     would go on reading the keyboard and writing the screen): ERR_DISK,
+//     disk_status = DISK_NO_DRIVE.
+//   - A read past the end of what the drive sends (ST != 0: a missing file,
+//     a stream cut short, no disk in the drive) is ERR_DISK through
+//     disk_fail, which fetches the drive's status first. disk_rd is the
+//     reader that checks; nothing loops on disk_byte_r without a look at ST.
+//   - After a transfer disk_end reads the drive's status: 20 or more (CBM:
+//     00-19 are not errors — 01,FILES SCRATCHED) is ERR_DISK.
+//   The status code read last stays in disk_status (`DOS()`).
 // -----------------------------------------------------------------------------
 
 #importonce
@@ -46,427 +50,293 @@
 .const KERNAL_CLRCHN = $FFCC
 .const KERNAL_CHRIN  = $FFCF
 .const KERNAL_CHROUT = $FFD2
+.const KERNAL_ST     = $90      // the I/O status byte: bit 6 = EOI (the last
+                                // byte was read), bit 1 = timeout. OPEN,
+                                // CHKIN and CHKOUT clear it ($F30F); once it
+                                // is set a serial CHRIN returns $0D without
+                                // going to the bus ($F1AD).
+.const KERNAL_FA     = $BA      // the device the KERNAL used last
 
-.const DISK_LFN_DATA = 2
-.const DISK_LFN_CMD  = 15
-.const DISK_DEV      = 8
+.const DISK_LFN_DATA  = 2
+.const DISK_LFN_CMD   = 15
+.const DISK_SEC_DIR   = 0
+.const DISK_SEC_READ  = 2
+.const DISK_SEC_WRITE = 3
+.const DISK_SEC_CMD   = 15
+.const DISK_NAME_MAX  = 16      // a CBM file name
+.const DISK_CMD_MAX   = 40      // a DOS command (the drive's input buffer)
+.const DISK_TEXT      = DISK_BUF + 3   // where a name or a command is copied
+.const DISK_NO_DRIVE  = 255     // disk_status: the device did not answer
+
+.errorif (DISK_BUF & $FF) != 0, "disk_open: an offset in DISK_BUF is the low byte of its address"
+.errorif DISK_TEXT + DISK_CMD_MAX > DISK_BUF_END, "DISK_BUF: no room for a DOS command"
 
 // -----------------------------------------------------------------------------
-// disk_open_seq_w — open SEQ file for write, route output to it.
-//   in:  W0 = pointer to filename bytes (PETSCII)
-//        B0 = filename length (1..12)
-//   clobbers: A, X, Y. W0/B0 not preserved (this is a leaf helper, no preamble).
-//
-// Builds "@0:NAME,S,W" in disk_filename_buf — `@` forces overwrite of any
-// existing file with the same name (matches Admiral semantics: save replaces).
-// After OPEN+CHKOUT, every subsequent disk_byte_w writes to this file until
-// disk_close_data.
+// disk_init — the device: the one the KERNAL used last (the drive the
+// program was loaded from) when that is a disk drive, else it stays 8.
 // -----------------------------------------------------------------------------
-disk_open_seq_w:
-    // Prefix: "@0:" — 3 bytes
+disk_init:
+    lda KERNAL_FA
+    cmp #8
+    bcc !+
+    sta disk_dev
+!:
+    rts
+
+// -----------------------------------------------------------------------------
+// disk_text — a string's bytes to DISK_TEXT.
+//   in:  W0 = handle, A = the length it must stay below
+//   out: A = X = its length (Z from it). ERR_TYPE: not a string, too long.
+//   clobbers: Y, W2, B0.
+// disk_name — a file name: "<A>0:NAME" in DISK_BUF ('@' save and replace,
+//   'S' scratch). in: W0 = handle, A = the first byte. out: A = X = the
+//   name's length. ERR_TYPE unless it is a string of 1..16 bytes.
+// disk_file — "@0:NAME,S,<A>" (A = 'R' / 'W'). out: A = its length.
+// -----------------------------------------------------------------------------
+disk_file:
+    pha
     lda #$40                          // '@'
-    sta disk_filename_buf
-    lda #$30                          // '0'
-    sta disk_filename_buf + 1
-    lda #$3A                          // ':'
-    sta disk_filename_buf + 2
-
-    // Copy filename body. Y indexes both source (via (W0),y) and dest.
-    ldy #0
-!loop:
-    cpy B0
-    beq !done+
-    lda (W0),y
-    sta disk_filename_buf + 3,y
-    iny
-    bne !loop-                        // unconditional after the cpy guard
-!done:
-    // Suffix: ",S,W" — 4 bytes
+    jsr disk_name                     // X = the name's length
     lda #$2C                          // ','
-    sta disk_filename_buf + 3,y
+    sta DISK_TEXT,x
+    sta DISK_TEXT + 2,x
     lda #$53                          // 'S'
-    sta disk_filename_buf + 4,y
-    lda #$2C                          // ','
-    sta disk_filename_buf + 5,y
-    lda #$57                          // 'W'
-    sta disk_filename_buf + 6,y
-
-    // Total length = 3 (prefix) + B0 + 4 (suffix) = B0 + 7
-    lda B0
+    sta DISK_TEXT + 1,x
+    pla
+    sta DISK_TEXT + 3,x
+    txa
     clc
     adc #7
-    pha                               // stash for SETNAM call
+    rts
 
-    // SETLFS A=lfn=2, X=dev=8, Y=sec=3
-    lda #DISK_LFN_DATA
-    ldx #DISK_DEV
-    ldy #3
-    jsr _disk_kjsr_setlfs
-
-    // SETNAM A=length, X=ptr_lo, Y=ptr_hi
-    pla                               // length
-    ldx #<disk_filename_buf
-    ldy #>disk_filename_buf
-    jsr _disk_kjsr_setnam
-
-    jsr _disk_kjsr_open
-
-    // CHKOUT routes subsequent CHROUT to lfn 2.
-    ldx #DISK_LFN_DATA
-    jmp _disk_kjsr_chkout
-
-// -----------------------------------------------------------------------------
-// disk_open_seq_r — open SEQ file for read, route input from it.
-//   in:  W0 = pointer to filename bytes (PETSCII)
-//        B0 = filename length (1..12)
-//   clobbers: A, X, Y.
-//
-// Builds "0:NAME,S,R". Drive prefix "0:" disambiguates against potential
-// dual-drive units; harmless on stock 1541.
-// -----------------------------------------------------------------------------
-disk_open_seq_r:
-    // Prefix: "0:" — 2 bytes
+disk_name:
+    sta DISK_BUF
     lda #$30                          // '0'
-    sta disk_filename_buf
+    sta DISK_BUF + 1
     lda #$3A                          // ':'
-    sta disk_filename_buf + 1
+    sta DISK_BUF + 2
+    lda #DISK_NAME_MAX + 1
+    jsr disk_text
+    bne _dtx_rts
+_dtx_bad:
+    jmp panic_type
 
-    ldy #0
-!loop:
-    cpy B0
-    beq !done+
-    lda (W0),y
-    sta disk_filename_buf + 2,y
-    iny
-    bne !loop-
-!done:
-    // Suffix: ",S,R"
-    lda #$2C
-    sta disk_filename_buf + 2,y
-    lda #$53
-    sta disk_filename_buf + 3,y
-    lda #$2C
-    sta disk_filename_buf + 4,y
-    lda #$52                          // 'R'
-    sta disk_filename_buf + 5,y
-
-    lda B0
-    clc
-    adc #6
-    pha
-
-    lda #DISK_LFN_DATA
-    ldx #DISK_DEV
-    ldy #2
-    jsr _disk_kjsr_setlfs
-
-    pla
-    ldx #<disk_filename_buf
-    ldy #>disk_filename_buf
-    jsr _disk_kjsr_setnam
-
-    jsr _disk_kjsr_open
-
-    ldx #DISK_LFN_DATA
-    jmp _disk_kjsr_chkin
+disk_text:
+    sta B0
+    jsr need_str_w0
+    jsr deref_W0_to_W2                // W2 = the bytes, A:X = their count
+    cpx #0
+    bne _dtx_bad
+    cmp B0
+    bcs _dtx_bad
+    tax
+    tay
+    beq _dtx_done
+!:
+    dey
+    lda (W2),y
+    sta DISK_TEXT,y
+    tya
+    bne !-
+_dtx_done:
+    txa
+_dtx_rts:
+    rts
 
 // -----------------------------------------------------------------------------
-// disk_open_dir — open the disk directory ("$") for read on lfn 2.
+// disk_open — open a channel on the drive and make it the current input
+// (output, for DISK_SEC_WRITE).
+//   in:  A = the length of the name / command (0: none)
+//        X = where it starts in DISK_BUF
+//        Y = the secondary address (DISK_SEC_*): 15 is lfn 15, any other
+//            lfn 2
+//   ERR_DISK when the device does not answer (disk_status = DISK_NO_DRIVE).
 //   clobbers: A, X, Y.
 //
-// The 1541 returns the directory as a fake BASIC program. Caller is expected
-// to skip the 2-byte load address and parse line records.
+// The four KERNAL calls run in one MEM_KERNAL bracket: all they read is
+// zero page and DISK_BUF.
 // -----------------------------------------------------------------------------
-disk_open_dir:
-    lda #$24                          // '$'
-    sta disk_filename_buf
-
+disk_open:
+    inc PAUSE_BLOCKED
+    sty _dop_sec + 1
+    ldy #MEM_KERNAL
+    sty $01
+    ldy #>DISK_BUF
+    jsr KERNAL_SETNAM                 // A = length, X/Y = address
+_dop_sec:
+    ldy #0                            // (patched) the secondary address
     lda #DISK_LFN_DATA
-    ldx #DISK_DEV
-    ldy #0                            // sec 0 = LOAD-style read
-    jsr _disk_kjsr_setlfs
-
-    lda #1                            // filename length
-    ldx #<disk_filename_buf
-    ldy #>disk_filename_buf
-    jsr _disk_kjsr_setnam
-
-    jsr _disk_kjsr_open
-
-    ldx #DISK_LFN_DATA
-    jmp _disk_kjsr_chkin
-
-// -----------------------------------------------------------------------------
-// disk_byte_w — write one byte to the active output (lfn 2 after open_seq_w).
-//   in:  A = byte to write
-//   clobbers: A. X/Y preserved through KERNAL CHROUT (KERNAL contract).
-// -----------------------------------------------------------------------------
-disk_byte_w:
+    cpy #DISK_SEC_CMD
+    bne !+
+    tya                               // DISK_LFN_CMD == DISK_SEC_CMD
+!:
     pha
-    lda #MEM_KERNAL
-    sta $01
-    pla
-    jsr KERNAL_CHROUT
-    pha
-    lda #MEM_NORMAL
-    sta $01
-    pla
-    rts
-
-// -----------------------------------------------------------------------------
-// disk_byte_r — read one byte from the active input (lfn 2 after open_seq_r).
-//   out: A = byte read
-//        C = EOF flag (1 if this byte was the last in the file)
-//   clobbers: A. X/Y preserved.
-//
-// Sets carry from ST.bit6 ($90) AFTER the read, so callers can do
-//   jsr disk_byte_r
-//   bcs done            ; this was the last byte; still process A then exit
-//   sta buf,x
-//   inx
-//   bne loop
-// -----------------------------------------------------------------------------
-disk_byte_r:
-    lda #MEM_KERNAL
-    sta $01
-    jsr KERNAL_CHRIN
-    pha                               // stash byte on HW stack across bank-out
-    lda $90                           // ST byte (KERNAL writes here)
-    and #$40                          // EOF bit
-    cmp #$01                          // C = (ST.bit6 != 0)
-    php                               // save C across bank-out
-    lda #MEM_NORMAL
-    sta $01
-    plp                               // restore C
-    pla                               // recover byte; PLA preserves C
-    rts
-
-// -----------------------------------------------------------------------------
-// disk_close_data — close lfn 2 and restore default I/O.
-//   clobbers: A, X, Y.
-// -----------------------------------------------------------------------------
-disk_close_data:
-    lda #DISK_LFN_DATA
-    jsr _disk_kjsr_close
-    jmp _disk_kjsr_clrchn
-
-// -----------------------------------------------------------------------------
-// Internal: bank-toggled JSR helpers. Each one banks KERNAL in, calls the
-// KERNAL routine with original A/X/Y, banks back to MEM_NORMAL, and RTS.
-// A is preserved across the bracket where it is the input or output of the
-// underlying KERNAL routine; status flags from the KERNAL call are NOT
-// preserved (the bank-out STA $01 clobbers Z/N). For the routines that
-// indicate failure via C (OPEN, CHKIN, CHKOUT), the underlying contract is
-// already squishy and we lean on the cmd-channel error read (Phase 2+).
-// -----------------------------------------------------------------------------
-_disk_kjsr_setlfs:
-    pha
-    lda #MEM_KERNAL
-    sta $01
-    pla
-    jsr KERNAL_SETLFS
-    lda #MEM_NORMAL
-    sta $01
-    rts
-
-_disk_kjsr_setnam:
-    pha
-    lda #MEM_KERNAL
-    sta $01
-    pla
-    jsr KERNAL_SETNAM
-    lda #MEM_NORMAL
-    sta $01
-    rts
-
-_disk_kjsr_open:
-    lda #MEM_KERNAL
-    sta $01
+    ldx disk_dev
+    jsr KERNAL_SETLFS                 // A = lfn, X = device, Y = secondary
     jsr KERNAL_OPEN
-    pha
-    lda #MEM_NORMAL
-    sta $01
     pla
-    rts
-
-_disk_kjsr_close:
-    pha
-    lda #MEM_KERNAL
-    sta $01
-    pla
-    jsr KERNAL_CLOSE
-    lda #MEM_NORMAL
-    sta $01
-    rts
-
-_disk_kjsr_chkin:
-    lda #MEM_KERNAL
-    sta $01
+    tax                               // X = the lfn; C is still OPEN's
+    bcs _dop_done
+    lda _dop_sec + 1
+    cmp #DISK_SEC_WRITE
+    beq _dop_out
     jsr KERNAL_CHKIN
-    pha
-    lda #MEM_NORMAL
-    sta $01
-    pla
-    rts
-
-_disk_kjsr_chkout:
-    lda #MEM_KERNAL
-    sta $01
+    jmp _dop_done
+_dop_out:
     jsr KERNAL_CHKOUT
-    pha
-    lda #MEM_NORMAL
+_dop_done:
+    lda #MEM_NORMAL                   // (C kept)
     sta $01
-    pla
+    bcs _dop_fail
     rts
-
-_disk_kjsr_clrchn:
-    lda #MEM_KERNAL
-    sta $01
-    jsr KERNAL_CLRCHN
-    lda #MEM_NORMAL
-    sta $01
-    rts
+_dop_fail:
+    lda #DISK_NO_DRIVE
+    sta disk_status
+    jmp panic_disk
+.errorif DISK_LFN_CMD != DISK_SEC_CMD, "disk_open: the command channel's lfn is its secondary address"
 
 // -----------------------------------------------------------------------------
-// disk_dos_cmd — send a DOS command via the command channel (lfn 15).
-//   in:  W0 = pointer to command bytes, B0 = length
-//   clobbers: A, X, Y.
-//
-// Opens lfn 15 sec 15 with the command string as filename — DOS executes
-// the command on the LISTEN/OPEN sequence. Then CHKIN's lfn 15 so the
-// caller can read the resulting status via disk_check_status. Caller must
-// follow up with disk_close_cmd to release the channel.
-// -----------------------------------------------------------------------------
-disk_dos_cmd:
-    lda #DISK_LFN_CMD
-    ldx #DISK_DEV
-    ldy #DISK_LFN_CMD                 // sec 15 = command channel
-    jsr _disk_kjsr_setlfs
-
-    lda B0
-    ldx W0
-    ldy W0+1
-    jsr _disk_kjsr_setnam
-
-    jsr _disk_kjsr_open
-
-    ldx #DISK_LFN_CMD
-    jmp _disk_kjsr_chkin
-
-// -----------------------------------------------------------------------------
-// disk_close_cmd — close lfn 15 + restore default I/O.
+// disk_close_data / disk_close_cmd — close lfn 2 / lfn 15 and go back to the
+// default input and output. Closing a channel that is not open does nothing
+// (error_handler closes both after every panic).
 //   clobbers: A, X, Y.
 // -----------------------------------------------------------------------------
 disk_close_cmd:
     lda #DISK_LFN_CMD
-    jsr _disk_kjsr_close
-    jmp _disk_kjsr_clrchn
-
-// -----------------------------------------------------------------------------
-// disk_check_status — read the DOS error channel (lfn 15 must be open and
-// CHKIN'd) and return the decoded 2-digit error code in A.
-//   out: A = 0..99 (00 = OK)
-//   clobbers: A, X, Y, B5, B6, B7. Drains the channel through CR or EOF.
-//
-// Status reply format: "<CC>,<MSG>,<TT>,<SS>\r" — first two bytes are the
-// error code in ASCII decimal. We decode those, then drain the rest until
-// ST.bit6 (EOF) is set so the channel is left at a clean position before
-// disk_close_cmd.
-// -----------------------------------------------------------------------------
-disk_check_status:
-    jsr disk_byte_r                   // A = tens digit (ASCII)
-    sec
-    sbc #$30                          // → 0..9
-    sta B5                            // stash tens
-    asl                               // *2
-    sta B6
-    asl                               // *4
-    asl                               // *8
-    clc
-    adc B6                            // *8 + *2 = *10
-    sta B6                            // B6 = tens * 10
-
-    jsr disk_byte_r                   // A = ones digit
-    sec
-    sbc #$30                          // → 0..9
-    clc
-    adc B6
-    sta B6                            // B6 = decoded code
-
-_dcs_drain:
-    // ST is in $90, written by KERNAL CHRIN; bit 6 = EOF.
-    lda $90
-    and #$40
-    bne _dcs_done
-    jsr disk_byte_r
-    jmp _dcs_drain
-_dcs_done:
-    lda B6
+    .byte $2C                         // BIT abs: skip the lda
+disk_close_data:
+    lda #DISK_LFN_DATA
+    ldx #MEM_KERNAL
+    stx $01
+    jsr KERNAL_CLOSE
+    jsr KERNAL_CLRCHN
+    lda #MEM_NORMAL
+    sta $01
+    lsr PAUSE_BLOCKED                 // 1 -> 0, and 0 stays 0
     rts
 
 // -----------------------------------------------------------------------------
-// disk_dos_cmd_check — send a DOS command and return status.
-//   in:  W0 = ptr, B0 = length
-//   out: A = DOS status code (0 = OK)
-//   clobbers: A, X, Y, B5, B6, B7.
-//
-// Convenience wrapper: disk_dos_cmd → disk_check_status → disk_close_cmd.
+// disk_rd_word — B0:B1 = the next two bytes of the stream (A = the second).
+// disk_rd      — A = the next byte of the stream (Z from it). A stream that
+//                has ended — ST != 0: its last byte has been read, or the
+//                drive sent nothing — is ERR_DISK through disk_fail.
+// disk_byte_r  — A = CHRIN, unchecked. The caller looks at KERNAL_ST.
+// disk_byte_w  — CHROUT A.
+//   All four keep X and Y (the KERNAL's serial CHRIN / CHROUT use A only).
 // -----------------------------------------------------------------------------
-disk_dos_cmd_check:
-    jsr disk_dos_cmd
-    jsr disk_check_status
-    pha                               // preserve status across close
-    jsr disk_close_cmd
-    pla
+disk_rd_word:
+    jsr disk_rd
+    sta B0
+    jsr disk_rd
+    sta B1
     rts
 
-// -----------------------------------------------------------------------------
-// disk_status_check — open ch15 (no name), read DOS status, close.
-//   out: A = DOS status code (00 = OK)
-//   clobbers: A, X, Y, B5, B6, B7.
-//
-// Use after a SEQ-write/read sequence to surface any disk error (write
-// protect, disk full, FILE NOT FOUND, etc.) — DOS accumulates the most
-// recent status in the error channel and returns it on the next read.
-// -----------------------------------------------------------------------------
-disk_status_check:
-    lda #DISK_LFN_CMD
-    ldx #DISK_DEV
-    ldy #DISK_LFN_CMD
-    jsr _disk_kjsr_setlfs
-
-    lda #0                            // empty name → just open for status
-    ldx #0
-    ldy #0
-    jsr _disk_kjsr_setnam
-
-    jsr _disk_kjsr_open
-
-    ldx #DISK_LFN_CMD
-    jsr _disk_kjsr_chkin
-
-    jsr disk_check_status
+disk_rd:
+    lda KERNAL_ST
+    bne disk_fail
+disk_byte_r:
+    pha                               // (the pla below)
+    lda #<KERNAL_CHRIN
+    bne _dby                          // (always)
+disk_byte_w:
     pha
-    jsr disk_close_cmd
+    lda #<KERNAL_CHROUT
+_dby:
+    sta _dby_jsr + 1
+    lda #MEM_KERNAL
+    sta $01
     pla
+_dby_jsr:
+    jsr KERNAL_CHROUT                 // (patched) CHRIN / CHROUT
+    pha
+    lda #MEM_NORMAL
+    sta $01
+    pla                               // Z / N from the byte
+    rts
+.errorif (KERNAL_CHRIN >> 8) != (KERNAL_CHROUT >> 8), "disk_byte_*: one patched low byte"
+
+// -----------------------------------------------------------------------------
+// disk_fail — a transfer that cannot go on: close, fetch the drive's status
+//             (disk_status says why: 62 FILE NOT FOUND, 74 DRIVE NOT READY,
+//             0 for a stream that is simply wrong), ERR_DISK.
+// disk_end  — the end of a transfer: close the data channel and read the
+//             drive's status.
+// disk_ok   — ERR_DISK unless the status code in A is below 20.
+// disk_cmd  — send a DOS command and read the drive's answer.
+//   in:  A = the command's length (0: none, just the status), X = where it
+//        starts in DISK_BUF.
+//   out: A = disk_status = the status code, 0..99. The channel is closed.
+//   The answer is "CC,TEXT,TT,SS" + CR: two digits, the rest is read up to
+//   the end and dropped.
+//   clobbers: A, X, Y.
+// -----------------------------------------------------------------------------
+disk_fail:
+    jsr disk_end
+_dok_bad:
+    jmp panic_disk
+
+disk_end:
+    jsr disk_close_data
+    lda #0
+    jsr disk_cmd
+disk_ok:
+    cmp #20
+    bcs _dok_bad
+    rts
+
+disk_cmd:
+    ldy #DISK_SEC_CMD
+    jsr disk_open
+    jsr disk_byte_r                   // the tens
+    and #$0F
+    sta disk_status
+    asl
+    asl
+    adc disk_status                   // (C = 0)
+    asl
+    sta disk_status
+    jsr disk_byte_r                   // the ones
+    and #$0F
+    clc
+    adc disk_status
+    sta disk_status
+!:
+    jsr disk_byte_r
+    lda KERNAL_ST
+    beq !-
+    jsr disk_close_cmd
+    lda disk_status
     rts
 
 // -----------------------------------------------------------------------------
 // Object-graph serialization — SAVE / LOAD.
 //
-// Stream format: per object, {ID, TYPE, SIZE, DATA[SIZE]}, terminated by a
-// final ID = 0x0000.
-//   ID    — 2 bytes LE = original handle pointer (stable identity in the dump)
-//   TYPE  — 1 byte = H_TYPE
-//   SIZE  — 2 bytes LE = byte count of DATA (NOT element count)
-//   DATA  — for containers (LIST/TUPLE/DICT): SIZE/2 16-bit child IDs;
-//           for an INT: its 4 value bytes; otherwise the raw payload bytes
-// The first record is the root. Everything is 16-bit: the number of objects,
-// container lengths and payload sizes are bounded only by the heap.
+// A stream:
+//   REF                  the object saved
+//   records, in order    one per object that is not NONE, FALSE or TRUE
+//   0                    the end
+// A record:
+//   TYPE                 H_TYPE
+//   INT:                 its 4 value bytes
+//   FLOAT:               its 5 bytes
+//   STR, CODE:           LEN (2 bytes), then LEN bytes
+//   TUPLE, LIST, DICT:   LEN (2 bytes), then LEN REFs — the children, LAST
+//                        to FIRST
+// A REF (2 bytes, as every word here: low byte first):
+//   0     the object of the next record nothing has referred to yet
+//   1..3  NONE, FALSE, TRUE
+//   n     the object of record n - 3 (the first record is 4), which a 0 has
+//         referred to before
+// So a record carries no number, an object met twice is one record and two
+// REFs (shared references and cycles come back as they were), and the three
+// singletons are the statics again after LOAD.
 //
-// Both directions keep a word list that maps position ↔ object and search it
-// linearly (_dk_find), so a graph of N objects costs O(N²) compares — the
-// same trade as the DCPU implementation.
+// Both sides keep the same list — NONE, FALSE, TRUE, then the objects in
+// the order their first REF comes — and a REF n is entry n - 1 of it. LOAD
+// indexes it. SAVE has to find an object in it by its handle (_dk_find, a
+// linear search: N objects cost O(N^2) compares, as on the DCPU) — once per
+// child while the list is built; while the stream is written only for a
+// second or later REF to an object, a first REF being the list's next entry.
 // -----------------------------------------------------------------------------
 
 // _dk_find — look a word up in a word list (a list payload: 2 bytes a slot).
@@ -516,523 +386,520 @@ _dkf_hit:
     sec
     rts
 
-// _dk_is_container — Z... A = a type tag. out: C=0 for TUPLE / LIST / DICT
-// (the three handle-array types, consecutive tags), C=1 otherwise. A clobbered.
-_dk_is_container:
+// _dk_class — what the record of an object of type A holds.
+//   out: C = 0 and X = 0  INT: 4 bytes (the head of the handle)
+//                      1  FLOAT: 5 bytes
+//                      2  STR / CODE: LEN, bytes
+//                      3  TUPLE / LIST / DICT: LEN, REFs
+//        C = 1: no record has that type (NONE and the BOOLs are REFs 1..3,
+//        the other types never get into a value).
+//   clobbers: A.
+_dk_class:
+    ldx #0
+    cmp #TYPE_INT
+    beq _dkc_ok
+    inx
+    cmp #TYPE_FLOAT
+    beq _dkc_ok
+    inx
+    cmp #TYPE_STR
+    beq _dkc_ok
+    cmp #TYPE_CODE
+    beq _dkc_ok
+    inx
     sec
     sbc #TYPE_TUPLE
-    cmp #TYPE_DICT - TYPE_TUPLE + 1
+    cmp #3                            // TUPLE, LIST, DICT: C = 0
+    rts
+_dkc_ok:
+    clc
+    rts
+.errorif TYPE_LIST != TYPE_TUPLE + 1 || TYPE_DICT != TYPE_TUPLE + 2, "_dk_class: the three handle arrays are consecutive tags"
+
+// _dk_next — one more of the B2:B3 bytes / children to do?
+//   out: Z = 1: none left. Z = 0: B2:B3 is one less — the bytes left, or the
+//        index of the child to do (they go last to first).
+//   clobbers: A. X and Y are kept.
+_dk_next:
+    lda B2
+    bne !+
+    lda B3
+    beq _dkn_rts
+    dec B3
+!:
+    dec B2
+    lda #1
+_dkn_rts:
+    rts
+
+// _dk_seed  — RS: [list] = [NONE, FALSE, TRUE], the entries of REFs 1..3.
+// _dk_add   — append the word A:X to the list on RS top.
+// _dk_queue — append the word B0:B1 to it.
+// _dk_visit — the object B0:B1 joins the list unless it is in it.
+//   May collect. clobbers: A, X, Y, W1 (_dk_visit: W1..W3); _dk_seed and
+//   _dk_add also B0:B1.
+_dk_seed:
+    lda #0
+    jsr list_alloc
+    jsr rs_push_rv
+    lda #<NONE
+    ldx #>NONE
+    jsr _dk_add
+    lda #<FALSE
+    ldx #>FALSE
+    jsr _dk_add
+    lda #<TRUE
+    ldx #>TRUE
+_dk_add:
+    sta B0
+    stx B1
+_dk_queue:
+    jsr rs_peek_w1
+    jsr rs_push_w1
+    ldy #B0
+    jsr rs_push_zy
+    jmp list_append
+
+_dk_visit:
+    jsr rs_peek_w1
+    jsr _dk_find
+    bcc _dk_queue
     rts
 
 // -----------------------------------------------------------------------------
-// disk_serialize_w0 — emit the record stream for the object graph rooted at
-// the handle in W0. Caller has already opened the SEQ-write channel via
-// disk_open_seq_w. We emit raw bytes via disk_byte_w; caller closes after.
+// disk_save — SAVE: the object on RS top (it stays there) and everything it
+// refers to, into the file named by the string W0, replacing a file of that
+// name.
+//   Runs in its caller's frame: W0..W3, B0..B7 and RV are scratch, and RS
+//   is left one deeper (the work list) for the caller's postamble.
+//   ERR_TYPE: a bad name, or an object that cannot be saved. ERR_DISK.
 //
-// BFS over the graph: a TYPE_LIST work list rooted on RS, walked by index.
-// Each iteration emits one record; every child of a container record is
-// appended to the work list unless it is already there.
-//
-//   in:  W0 = root handle to serialize
-//   clobbers: standard V4' (caller's W/B preserved by frame).
+// Two passes, so that nothing is on the disk before all the memory is had:
+// the file is opened as "save and replace", and a panic in mid-stream would
+// leave half a file in the place of the old one.
+//   1. _dsv_collect builds the work list (the only allocation).
+//   2. _dsv_emit writes the stream. It allocates nothing, so it holds raw
+//      pointers into the list.
 // -----------------------------------------------------------------------------
-disk_serialize_w0:
-    preamble_args(0, 0)
-
-    rs_push(W0)                       // RS: [root] — keep root rooted
-    lda #0
-    jsr list_alloc
-    rs_push(RV)                       // RS: [root, work]
-    rs_push(RV)
-    rs_peek_at(W0, 2)
-    rs_push(W0)
-    jsr list_append                   // work = [root]
-
-    lda #0
-    sta B6
-    sta B7                            // B6:B7 = i, index of the next record
-
-_dser_outer:
-    // Re-fetch the work list each iteration: list_append may have grown it
-    // (and GC compaction may have moved its data).
-    jsr rs0_deref_w2  // A:X = entries
-    cmp B6
-    bne !+
-    cpx B7
-    bne !+
-    jmp _dser_outer_done
-!:
-    lda B6
-    ldx B7
-    jsr array_at_w                    // A:X = work[i]
-    sta W0
-    stx W0+1                          // W0 = the object of this record
-
-    // ---- ID ----
-    jsr disk_byte_w
-    lda W0+1
-    jsr disk_byte_w
-
-    // ---- TYPE (kept in B5) ----
-    ldy #H_TYPE
-    lda (W0),y
-    sta B5
-    jsr disk_byte_w
-
-    // ---- SIZE (B2:B3) and the address of the data (W2) ----
-    // INT: the 4 value bytes at the start of the handle. Otherwise the
-    // payload: O_LEN bytes of a scalar (H_SIZE is the allocator's block size
-    // and can exceed it — the lexer over-allocates STR literals), 2 * O_LEN
-    // bytes of a container, whose slots are its children's handles = IDs.
-    cmp #TYPE_INT
-    bne !+
-    lda W0
-    sta W2
-    lda W0+1
-    sta W2+1
-    lda #4
+disk_save:
+    lda #$57                          // 'W'
+    jsr disk_file                     // A = the length of "@0:NAME,S,W"
+    pha
+    jsr _dsv_collect                  // RS: [obj, work]
+    pla
     ldx #0
-    beq _dser_size                    // always
-!:
-    jsr deref_W0_to_W2                // A:X = O_LEN, W2 = payload
-    tay
-    lda B5
-    jsr _dk_is_container
-    tya
-    bcs _dser_size
-    asl
-    tay
-    txa
-    rol
-    tax
-    tya
-_dser_size:
-    sta B2
-    stx B3
-    jsr disk_byte_w
-    txa
-    jsr disk_byte_w
+    ldy #DISK_SEC_WRITE
+    jsr disk_open
+    jsr _dsv_emit
+    jmp disk_end
 
-    // ---- DATA: B2:B3 bytes from (W2). disk_byte_w keeps X and Y. ----
-    ldy #0
-_dser_data:
-    lda B2
-    ora B3
-    beq _dser_children
-    lda (W2),y
-    jsr disk_byte_w
-    lda B2
-    bne !+
-    dec B3
-!:
-    dec B2
-    iny
-    bne _dser_data
-    inc W2+1
-    bne _dser_data                    // always
-
-_dser_children:
-    // A container's children join the work list (once each).
-    lda B5
-    jsr _dk_is_container
-    bcs _dser_record_done
-    jsr deref_W0_to_W2
-    sta B2
-    stx B3                            // B2:B3 = children
-    lda #0
-    sta B4
-    sta B5                            // B4:B5 = j (the type is done with)
-_dser_child:
-    lda B4
-    cmp B2
-    bne !+
-    lda B5
-    cmp B3
-    beq _dser_record_done
-!:
-    lda B4
-    ldx B5
-    jsr array_at_w                    // re-derived every time: the append
-    sta B0                            // below may move the payload
-    stx B1                            // B0:B1 = child
-    rs_peek(W1)
-    jsr _dk_find
-    bcs !+                            // already queued
-    rs_peek(W1)
-    rs_push(W1)
-    rs_push(B0)
-    jsr list_append                   // W0 and the B file survive (V4')
-!:
-    inc B4
-    bne _dser_child
-    inc B5
-    bne _dser_child                   // always
-
-_dser_record_done:
-    inc B6
-    bne !+
-    inc B7
-!:
-    jmp _dser_outer
-
-_dser_outer_done:
-    // ---- Terminator: ID = 0x0000 ----
-    lda #0
-    jsr disk_byte_w
-    jsr disk_byte_w                   // (A kept)
-    jmp postamble                     // drops work and root
-
-// -----------------------------------------------------------------------------
-// disk_deserialize — read records from the open SEQ-read channel and rebuild
-// the object graph. PRECONDITION: caller has already opened the channel via
-// disk_open_seq_r. The first record's handle is the graph's root.
-//
-//   out: RV = root handle; 0 when the stream holds no record at all (the one
-//        EOI-flagged byte a 1541 answers with for a missing file): LOAD
-//        reads the DOS status next and reports.
-//   panics: ERR_DISK for a stream that ends before its terminator or holds a
-//        type that SAVE never writes — never a half-built object.
-//
-// id-map: two parallel lists rooted on RS, indexed alike.
-//   ids:     the old IDs as raw words. Built and grown like a list but TYPED
-//            STR, so the GC never takes the words for handles.
-//   handles: the live handle standing for each ID (a real TYPE_LIST: this is
-//            what keeps everything loaded so far reachable).
-// An ID is entered the first time it is met — as a record or as a child of
-// one — with an inline-INT placeholder handle (no payload to discard); its
-// record then retypes that same handle, so references made earlier hold.
-//
-// Finally every loaded NONE / TRUE / FALSE is replaced by the static
-// singleton (containers' slots and the root), so `X IS NONE` works on
-// loaded data.
-//
-//   clobbers: standard V4' (caller's W/B preserved).
-//   registers: B0:B1 = ID in hand, B2:B3 = SIZE / bytes or children left,
-//              B4 = EOI seen, B5 = TYPE, B6:B7 = index.
-// -----------------------------------------------------------------------------
-disk_deserialize:
-    preamble_args(0, 0)
-
-    lda #0
-    sta B4
-    jsr list_alloc
-    ldy #H_TYPE
-    lda #TYPE_STR                     // raw words: must not be traced
-    sta (RV),y
-    rs_push(RV)                       // RS: [ids]
-    lda #0
-    jsr list_alloc
-    rs_push(RV)                       // RS: [ids, handles]
-
-    jsr _dds_rd                       // first byte
-    ldx B4
-    beq _dds_have_lo
-    lda #0                            // one flagged byte: no stream. RV = 0.
-    tax
-    jmp _dds_return
-
-_dds_bad:
-    jmp panic_disk
-
-_dds_loop:
-    jsr _dds_rd
-_dds_have_lo:
+// _dsv_root — B0:B1 = the object being saved: RS[1], under the work list.
+_dsv_root:
+    ldy #2
+    lda (RSP),y
     sta B0
-    jsr _dds_rd
-    sta B1                            // B0:B1 = ID
-    ora B0
-    bne !+
-    jmp _dds_done                     // terminator
-!:
-    jsr _dds_rd
-    sta B5                            // TYPE: only what SAVE writes
-    cmp #TYPE_INT
-    bcc _dds_bad
-    cmp #TYPE_FLOAT + 1
-    bcc !+
-    cmp #TYPE_CODE
-    bne _dds_bad
-!:
-    jsr _dds_rd
-    sta B2
-    jsr _dds_rd
-    sta B3                            // B2:B3 = SIZE
-
-    jsr _dds_resolve                  // W1 = the handle bound to this ID
-    lda W1
-    sta W0
-    lda W1+1
-    sta W0+1
-
-    lda B5
-    cmp #TYPE_INT
-    bne _dds_boxed
-    // INT: no payload — the 4 value bytes are H_PTR + H_SIZE of the handle.
-    ldy #H_TYPE
-    sta (W0),y
-    ldy #0
-!:
-    jsr _dds_rd                       // keeps Y
-    sta (W0),y
     iny
-    cpy #4
-    bne !-
-    beq _dds_loop                     // always
+    lda (RSP),y
+    sta B1
+    rts
 
-_dds_boxed:
-    // Give the handle a fresh payload of SIZE bytes at NEXT_DATA and its
-    // type. heap_carve_payload may collect; the handle is reachable through
-    // `handles`. A handle whose payload is the topmost block belongs at the
-    // RESERVED tail (ascending-H_PTR invariant of gc_compact).
-    lda B2
-    sta ALLOC_SIZE
-    lda B3
-    sta ALLOC_SIZE+1
-    jsr heap_carve_payload            // RV = object base, O_LEN = SIZE written
-    ldy #H_PTR
-    lda RV
-    sta (W0),y
-    iny
-    lda RV+1
-    sta (W0),y
-    iny                               // H_SIZE = SIZE + O_HEADER
-    clc
-    lda B2
-    adc #O_HEADER
-    sta (W0),y
-    iny
-    lda B3
-    adc #0
-    sta (W0),y
-    ldy #H_TYPE
-    lda B5
-    sta (W0),y
-    jsr _relink_to_tail               // W0 kept
-    jsr deref_W0_to_W2                // W2 = payload
-
-    lda B5
-    jsr _dk_is_container
-    bcc _dds_container
-
-    // Scalar: SIZE raw bytes.
-    ldy #0
-_dds_scalar:
-    lda B2
-    ora B3
-    beq _dds_next
-    jsr _dds_rd
-    sta (W2),y
-    lda B2
-    bne !+
-    dec B3
-!:
-    dec B2
-    iny
-    bne _dds_scalar
-    inc W2+1
-    bne _dds_scalar                   // always
-_dds_next:
-    jmp _dds_loop
-
-_dds_container:
-    // SIZE/2 children. Resolving one may allocate — and collect — so the
-    // slots are nulled first (the GC traces this container from now on) and
-    // each slot address is derived afresh.
-    jsr mem_zero_w2                   // ALLOC_SIZE bytes at (W2)
-    lsr B3
-    ror B2                            // B2:B3 = children
-    ldy #O_LEN
-    lda B2
-    sta (RV),y                        // O_LEN counts elements, not bytes
-    iny
-    lda B3
-    sta (RV),y
-    lda #0
+// _dsv_collect — the work list: NONE, FALSE, TRUE, then every object in the
+// order of its first REF. Walked by index: the appends move it.
+//   B6:B7 = the entry being looked at, B2:B3 = its children still to visit,
+//   W0 = the object.
+_dsv_collect:
+    jsr _dk_seed
+    jsr _dsv_root
+    jsr _dk_visit
+    lda #3
     sta B6
-    sta B7                            // B6:B7 = j
-_dds_child:
-    lda B6
-    cmp B2
-    bne !+
-    lda B7
-    cmp B3
-    beq _dds_next
-!:
-    jsr _dds_rd
-    sta B0
-    jsr _dds_rd
-    sta B1                            // B0:B1 = child ID
-    jsr _dds_resolve                  // W1 = its handle; W0 kept
-    lda B6
-    ldx B7
-    jsr array_set_leaf_w              // container[j] = W1
-    inc B6
-    bne _dds_child
-    inc B7
-    bne _dds_child                    // always
-
-_dds_done:
-    // Singletons: every slot of every loaded container, then the root.
     lda #0
-    sta B6
-    sta B7                            // B6:B7 = i over `handles`
-_ddc_outer:
-    jsr rs0_deref_w2  // A:X = entries
+    sta B7
+_dsc_loop:
+    jsr rs0_deref_w2                  // W0 = the list, A:X = entries
     cmp B6
     bne !+
     cpx B7
-    beq _ddc_root
+    beq _dsc_done
 !:
     lda B6
     ldx B7
     jsr array_at_w
     sta W0
     stx W0+1
+    inc B6
+    bne !+
+    inc B7
+!:
     ldy #H_TYPE
     lda (W0),y
-    jsr _dk_is_container
-    bcs _ddc_next
-    jsr deref_W0_to_W2                // nothing allocates below: W2 walks
+    jsr _dk_class
+    bcs _dsc_bad
+    cpx #3
+    bne _dsc_loop
+    jsr deref_W0_to_W2
     sta B2
-    stx B3                            // B2:B3 = slots left
-_ddc_slot:
+    stx B3
+_dsc_kid:
+    jsr _dk_next
+    beq _dsc_loop
     lda B2
-    ora B3
-    beq _ddc_next
-    ldy #1
-    lda (W2),y
-    sta W1+1
-    dey
-    lda (W2),y
-    sta W1
-    jsr _dds_canon
-    ldy #0
-    lda W1
-    sta (W2),y
-    iny
-    lda W1+1
-    sta (W2),y
-    jsr inc_w2_w
-    jsr inc_w2_w
-    lda B2
-    bne !+
-    dec B3
-!:
-    dec B2
-    jmp _ddc_slot
-_ddc_next:
-    inc B6
-    bne _ddc_outer
-    inc B7
-    bne _ddc_outer                    // always
+    ldx B3
+    jsr array_at_w                    // derived afresh: the append may move
+    sta B0                            // the payload
+    stx B1
+    jsr _dk_visit                     // W0 and the B file are kept
+    jmp _dsc_kid
+_dsc_bad:
+    jmp panic_type
+_dsc_done:
+    rts
 
-_ddc_root:
-    // Root = handles[0] (the first record). At least one record was read.
-    rs_peek(W0)
+// _dsv_emit — the stream, to the open file.
+//   B6:B7 = the slot of the next record's object, B4:B5 = the slot of the
+//   next object nothing has referred to yet, RV = the end of the slots;
+//   W0 = the object, W2 / B2:B3 = its bytes or children still to write.
+_dsv_emit:
+    jsr rs0_deref_w2                  // W2 = the slots, A:X = entries
+    jsr slot_w2                       // W3 = their end
+    lda W3
+    sta RV
+    lda W3+1
+    sta RV+1
+    clc
+    lda W2
+    adc #6                            // past NONE, FALSE, TRUE
+    sta B4
+    sta B6
+    lda W2+1
+    adc #0
+    sta B5
+    sta B7
+    jsr _dsv_root
+    jsr _dsv_ref                      // the object saved
+_dse_loop:
+    lda B6
+    cmp RV
+    bne !+
+    lda B7
+    cmp RV+1
+    beq _dse_done
+!:
+    ldy #0
+    lda (B6),y
+    sta W0
+    iny
+    lda (B6),y
+    sta W0+1
+    clc
+    lda B6
+    adc #2
+    sta B6
+    bcc !+
+    inc B7
+!:
+    jsr deref_W0_to_W2                // W2 = the payload, A:X = O_LEN (an INT
+    sta B2                            // has no block: what this read is
+    stx B3                            // replaced below)
+    ldy #H_TYPE
+    lda (W0),y
+    pha
+    jsr disk_byte_w                   // TYPE
+    pla
+    jsr _dk_class                     // X = what follows
+    cpx #1
+    beq _dse_bytes                    // FLOAT: its 5 bytes
+    bcs _dse_len
+    lda W0                            // INT: the value is the head of the
+    sta W2                            // handle
+    lda W0+1
+    sta W2+1
+    lda #4
+    sta B2
+    lda #0
+    sta B3
+    beq _dse_bytes                    // (always)
+_dse_len:
+    lda B2
+    jsr disk_byte_w                   // LEN (disk_byte_w keeps X and Y)
+    lda B3
+    jsr disk_byte_w
+    cpx #3
+    beq _dse_kid
+_dse_bytes:
+    ldy #0
+!:
+    jsr _dk_next
+    beq _dse_loop
+    lda (W2),y
+    jsr disk_byte_w
+    iny
+    bne !-
+    inc W2+1
+    bne !-                            // (always)
+_dse_kid:
+    jsr _dk_next
+    beq _dse_loop
+    lda B2
+    ldx B3
+    jsr array_at_w
+    sta B0
+    stx B1
+    jsr _dsv_ref
+    jmp _dse_kid
+_dse_done:
+    lda #0                            // the end of the stream
+    jmp disk_byte_w
+
+// _dsv_ref — write the REF of the object B0:B1: 0 when it is the next entry
+// nothing has referred to (first REFs come in list order — that is how the
+// list was built), else its index + 1.
+//   clobbers: A, X, Y, W1..W3.
+_dsv_ref:
+    lda B4
+    cmp RV
+    bne !+
+    lda B5
+    cmp RV+1
+    beq _dsr_find                     // every object has had its first REF
+!:
+    ldy #0
+    lda (B4),y
+    cmp B0
+    bne _dsr_find
+    iny
+    lda (B4),y
+    cmp B1
+    bne _dsr_find
+    clc
+    lda B4
+    adc #2
+    sta B4
+    bcc !+
+    inc B5
+!:
     lda #0
     tax
-    jsr array_at_w
-    sta W1
-    stx W1+1
-    jsr _dds_canon
+    beq _dsr_out                      // (always)
+_dsr_find:
+    jsr rs_peek_w1
+    jsr _dk_find                      // W1 = its index (it is in the list)
+    inc W1
+    bne !+
+    inc W1+1
+!:
     lda W1
     ldx W1+1
-_dds_return:
+_dsr_out:
+    jsr disk_byte_w
+    txa
+    jmp disk_byte_w
+
+// -----------------------------------------------------------------------------
+// disk_load — LOAD: RV = the object saved in the file named by the string W0.
+//   Runs in its caller's frame (clobbers A, X, Y, W0, W2, B0); the stream is
+//   read in a frame of its own. May collect.
+//   ERR_TYPE: a bad name. ERR_DISK: no such file, a stream that is cut short
+//   or wrong — never a half-built object.
+// -----------------------------------------------------------------------------
+disk_load:
+    lda #$52                          // 'R'
+    jsr disk_file                     // "@0:NAME,S,R"
+    sec
+    sbc #1
+    ldx #1                            // without the '@'
+    ldy #DISK_SEC_READ
+    jsr disk_open
+    jsr disk_deserialize
+    jmp disk_end                      // (allocates nothing: RV stays)
+
+// -----------------------------------------------------------------------------
+// disk_deserialize — read a stream from the open channel: RV = its object.
+//
+// `handles` (RS top) is the list of the format: NONE, FALSE, TRUE, then one
+// handle per object in the order of its first REF. A REF 0 enters an
+// inline-INT placeholder (no payload); the object's record then makes that
+// same handle what it says — an INT gets its value, anything else a payload
+// and its type — so the references made before the record hold. The list
+// is also what keeps everything loaded so far alive.
+//
+//   B6:B7 = the index of the next record's handle, B5 = TYPE, B4 = the
+//   index of the stream's object, B2:B3 = bytes / children still to read,
+//   W0 = the handle of the record.
+// -----------------------------------------------------------------------------
+disk_deserialize:
+    preamble_args(0, 0)
+    jsr _dk_seed                      // RS: [handles]
+    jsr _dld_ref                      // the object: B0:B1 = its index (0..3)
+    lda B0
+    sta B4
+    lda #3
+    sta B6
+    lda #0
+    sta B7
+_dld_loop:
+    jsr disk_rd                       // TYPE; 0 ends the stream
+    beq _dld_end
+    sta B5
+    lda B6
+    ldx B7
+    jsr _dld_at_ax                    // ERR_DISK: a record nothing refers to
+    sta W0
+    stx W0+1
+    inc B6
+    bne !+
+    inc B7
+!:
+    lda B5
+    jsr _dk_class
+    bcs _dld_bad
+    dex
+    bpl _dld_boxed
+    ldy #0                            // INT: the placeholder gets its value
+!:
+    jsr disk_rd
+    sta (W0),y
+    iny
+    cpy #4
+    bne !-
+    beq _dld_loop                     // (always)
+_dld_boxed:
+    bne _dld_len                      // X = 0 FLOAT, 1 bytes, 2 children
+    stx B1
+    lda #5
+    sta B0
+    bne _dld_have                     // (always)
+_dld_len:
+    jsr disk_rd_word                  // LEN (X is kept)
+_dld_have:
+    lda B0
+    sta B2
+    sta ALLOC_SIZE
+    lda B1
+    sta B3
+    sta ALLOC_SIZE+1
+    cpx #2
+    beq _dld_kids
+    jsr _dld_morph                    // W2 = the payload
+    ldy #0
+!:
+    jsr _dk_next
+    beq _dld_loop
+    jsr disk_rd
+    sta (W2),y
+    iny
+    bne !-
+    inc W2+1
+    bne !-                            // (always)
+
+_dld_end:
+    jsr rs0_deref_w2                  // W0 = handles, A:X = entries
+    cmp B6
+    bne _dld_bad                      // a REF 0 whose record never came
+    cpx B7
+    bne _dld_bad
+    lda B4
+    ldx #0
+    jsr array_at_w
     sta RV
     stx RV+1
-    jmp postamble                     // drops ids and handles
+    jmp postamble
+_dld_bad:
+    jmp disk_fail
 
-// _dds_rd — next byte of the stream in A. Reading on after the byte the
-// drive flagged as the last one (EOI) means the stream is cut short:
-// ERR_DISK. Keeps X and Y.
-_dds_rd:
-    lda B4
-    bne _dds_rd_bad
-    jsr disk_byte_r                   // C=1: this was the last byte
-    bcc !+
-    inc B4
+_dld_kids:
+    // LEN children, 2 bytes a slot. Reading a REF may allocate — and
+    // collect — so the slots are nulled first (the collector walks this
+    // container from now on) and each slot's address is derived afresh.
+    asl ALLOC_SIZE
+    rol ALLOC_SIZE+1
+    bcs _dld_bad
+    jsr _dld_morph                    // W2 = the payload
+    jsr mem_zero_w2                   // ALLOC_SIZE bytes
+    jsr block_w0_to_w2                // W2 = the block, Y = 0
+    lda B2
+    sta (W2),y                        // O_LEN counts the children
+    iny
+    lda B3
+    sta (W2),y
+_dld_kid:
+    jsr _dk_next
+    bne !+
+    jmp _dld_loop
 !:
-    rts
-_dds_rd_bad:
-    jmp panic_disk
+    jsr _dld_ref                      // W1 = the child's handle; W0 is kept
+    lda B2
+    ldx B3
+    jsr array_set_leaf_w
+    jmp _dld_kid
 
-// _dds_canon — W1 = a handle of the loaded graph. If it is a loaded copy of
-// NONE / TRUE / FALSE, W1 becomes the static singleton. clobbers: A, X, Y, W3.
-_dds_canon:
+// _dld_morph — the placeholder W0 becomes an object of type B5 with
+// ALLOC_SIZE bytes of payload.
+//   out: W2 = the payload; O_LEN = ALLOC_SIZE.
+// heap_realloc does it: an INT 0 reads as an empty block at address 0, so
+// it takes the slow path — carve at NEXT_DATA (which writes O_LEN), copy
+// nothing, repoint the handle and move it to the RESERVED tail. May collect;
+// the handle is reachable through `handles`, as an INT until its type is
+// set here.
+_dld_morph:
+    jsr rs_push_w0
+    jsr heap_realloc
+    tax
+    bne !+
+    jmp panic_oom
+!:
     ldy #H_TYPE
-    lda (W1),y
-    cmp #TYPE_NONE
-    beq _ddn_none
-    cmp #TYPE_BOOL
-    bne _ddn_done
-    jsr deref_W1_to_W3
-    ldy #0
-    lda (W3),y
-    beq !+
-    lda #<TRUE
-    ldx #>TRUE
-    bne _ddn_set                      // always
-!:
-    lda #<FALSE
-    ldx #>FALSE
-    bne _ddn_set                      // always
-_ddn_none:
-    lda #<NONE
-    ldx #>NONE
-_ddn_set:
+    lda B5
+    sta (W0),y
+    jmp deref_W0_to_W2
+
+// _dld_at — A:X = handles[B0:B1] (_dld_at_ax: handles[A:X]); ERR_DISK when
+// the list has no such entry.
+//   out: W0 = handles. clobbers: Y, W1..W3, B0:B1.
+_dld_at_ax:
+    sta B0
+    stx B1
+_dld_at:
+    jsr rs0_deref_w2                  // W0 = handles, A:X = entries
     sta W1
     stx W1+1
-_ddn_done:
-    rts
+    lda B0
+    cmp W1
+    lda B1
+    sbc W1+1
+    bcs _dld_bad
+    lda B0
+    ldx B1
+    jmp array_at_w
 
-// _dds_resolve — the live handle for the old ID in B0:B1; a new ID gets a
-// placeholder and joins the id-map.
-//   in:  B0:B1 = ID; RS: [ids, handles]
-//   out: W1 = handle
-//   clobbers: A, X, Y, W2, W3. W0 and the B file are kept. May collect.
-_dds_resolve:
+// _dld_ref — read a REF.
+//   out: W1 = the handle it stands for, B0:B1 = that handle's index.
+//   W0 and B2..B7 are kept. clobbers: A, X, Y, W2, W3. May collect.
+_dld_ref:
     lda W0
     pha
     lda W0+1
     pha
-    rs_peek_at(W1, 1)                 // ids
-    jsr _dk_find                      // C=1: W1 = index
-    bcs _ddr_have
-
+    jsr disk_rd_word                  // A = the high byte
+    ora B0
+    bne _dlr_old
+    jsr rs0_deref_w2                  // a new object: the next entry
+    sta B0
+    stx B1
     lda #0
-    sta W2
-    sta W2+1
-    sta W3
-    sta W3+1
-    jsr alloc_inline_int              // RV = placeholder (INT 0)
+    jsr alloc_int_a                   // RV = the placeholder
     jsr rs_dup
-    rs_push(RV)
-    jsr list_append                   // handles += placeholder (rooted now)
-    // ids grows by one slot the same way; a real handle (NONE) travels on
-    // RS, then the slot takes the raw ID.
-    jsr rs_over
-    rs_push_const(NONE)
-    jsr list_append
-    jsr rs1_deref_w2  // A:X = entries; index = entries - 1
-    sec
-    sbc #1
-    sta W1
-    bcs !+
-    dex
+    jsr rs_push_rv
+    jsr list_append                   // (rooted now)
+    jmp _dlr_get
+_dlr_old:
+    lda B0                            // entry REF - 1
+    bne !+
+    dec B1
 !:
-    stx W1+1
-    jsr array_slot_w                  // W3 = &ids[index]
-    ldy #0
-    lda B0
-    sta (W3),y
-    iny
-    lda B1
-    sta (W3),y
-_ddr_have:
-    rs_peek(W0)                       // handles
-    lda W1
-    ldx W1+1
-    jsr array_at_w
+    dec B0
+_dlr_get:
+    jsr _dld_at
     sta W1
     stx W1+1
     pla
@@ -1042,171 +909,92 @@ _ddr_have:
     rts
 
 // -----------------------------------------------------------------------------
-// disk_dir — read directory ("$") and return a TYPE_DICT { name → blocks }.
-//   out: RV = dict handle. Caller closes via disk_close_data.
+// disk_dir — DIR: the directory as a dict [name: blocks].
+//   out: RS: [.., dict]; the channel is open (the caller's disk_end closes
+//        it and reads the status).
+//   Runs in its caller's frame (clobbers W0, W2, W3, B0, B1, B4).
 //
-// The directory comes back as a fake BASIC program:
-//   $0401 load address (2 bytes)
-//   per line: link(2), line#(2), text..., 0
-//   final 00 00 closes the program
-//
-// Each text line has the filename in double-quotes; the line number is the
-// CBM block count (file size in 254-byte blocks). The line-0 header carries
-// the disk name in quotes — we skip it. The "BLOCKS FREE." footer has no
-// quoted name and is also skipped naturally.
-//
-//   clobbers: standard V4'.
+// The drive sends the directory as a BASIC program: a load address, then
+// lines of link (2 bytes; 0 ends the program), line number (2 bytes: the
+// file's blocks), text, 0. A file's line holds its name in quotes. The
+// first line — the disk's name, line number 0 — and the last, "BLOCKS
+// FREE." with no quote in it, are not files.
 // -----------------------------------------------------------------------------
 disk_dir:
-    preamble_args(0, 0)
-
-    jsr disk_open_dir
-
-    // Allocate empty dict, push as RS root for the duration.
-    jsr dict_alloc                     // RV = empty dict
-    rs_push(RV)                        // RS: [dict]
-
-    // Skip 2-byte load address.
-    jsr disk_byte_r
-    jsr disk_byte_r
-
-_ddir_line_loop:
-    // Read link (2 bytes). 00 00 = end of program.
-    jsr disk_byte_r
-    sta B0
-    jsr disk_byte_r
+    jsr dict_alloc
+    jsr rs_push_rv                    // RS: [dict]
+    lda #$24                          // '$'
+    sta DISK_BUF
+    lda #1
+    ldx #0
+    ldy #DISK_SEC_DIR
+    jsr disk_open
+    jsr disk_rd_word                  // the load address
+_ddir_line:
+    jsr disk_rd_word                  // the link
     ora B0
-    bne !+
-    jmp _ddir_done
+    beq _ddir_done
+    jsr disk_rd_word                  // B0:B1 = the blocks
+    ldy #0                            // Y = the name's length
 !:
-    // Read line number (= block count) into B2:B3.
-    jsr disk_byte_r
-    sta B2
-    jsr disk_byte_r
-    sta B3
-
-    // Walk the line text, extract first quoted token into disk_filename_buf.
-    // B4 = name length so far. B5 = parser state: 0 pre-quote, 1 in-name,
-    // 2 post-name (drain remaining bytes until terminator).
-    lda #0
-    sta B4
-    sta B5
-
-_ddir_char_loop:
-    jsr disk_byte_r
-    cmp #0
-    beq _ddir_line_done                // end-of-line terminator
-
-    ldx B5
-    bne _ddir_state_nonzero            // state 1 or 2
-
-    // State 0: pre-quote — look for opening "
-    cmp #$22                           // '"'
-    bne _ddir_char_loop
-    inc B5                             // → state 1
-    jmp _ddir_char_loop
-
-_ddir_state_nonzero:
-    cpx #1
-    bne _ddir_char_loop                // state 2: drain to terminator
-
-    // State 1: in-name — '"' closes, otherwise append (cap at 16)
+    jsr disk_rd                       // up to the quote
+    beq _ddir_eol
     cmp #$22
-    bne _ddir_in_name_byte
-    inc B5                             // → state 2
-    jmp _ddir_char_loop
-
-_ddir_in_name_byte:
-    ldx B4
-    cpx #16
-    bcs _ddir_char_loop                // truncate beyond 16
-    sta disk_filename_buf,x
-    inc B4
-    jmp _ddir_char_loop
-
-_ddir_line_done:
-    // Skip line if no quoted name was found, or if the line number is 0
-    // (header line — disk name, not a file).
-    lda B4
-    beq _ddir_line_loop_jump
-    lda B2
-    ora B3
-    beq _ddir_line_loop_jump
-
-    // Allocate STR(name).
-    lda B4
-    sta ALLOC_SIZE
+    bne !-
+_ddir_name:
+    jsr disk_rd                       // the name, up to the next one
+    beq _ddir_eol
+    cmp #$22
+    beq _ddir_rest
+    cpy #DISK_NAME_MAX
+    bcs _ddir_name
+    sta DISK_BUF,y
+    iny
+    bne _ddir_name                    // (always)
+_ddir_rest:
+    jsr disk_rd                       // the rest of the line
+    bne _ddir_rest
+_ddir_eol:
+    tya
+    beq _ddir_line                    // no name
+    lda B0
+    ora B1
+    beq _ddir_line                    // no blocks: the disk's name
+    sty B4
+    sty ALLOC_SIZE
     lda #0
     sta ALLOC_SIZE+1
-    jsr alloc_str                          // RV = name string handle
-    rs_push(RV)                        // RS: [dict, name_str]
-
-    // Copy name bytes into payload.
-    jsr deref_RV_to_W2                 // W2 = payload start
-    ldy #0
-_ddir_copy:
-    cpy B4
-    beq _ddir_copy_done
-    lda disk_filename_buf,y
+    jsr rs_dup                        // RS: [dict, dict]
+    jsr alloc_str
+    jsr rs_push_rv                    // RS: [dict, dict, name]
+    jsr deref_RV_to_W2
+    ldy B4
+!:
+    dey
+    lda DISK_BUF,y
     sta (W2),y
-    iny
-    bne _ddir_copy
-_ddir_copy_done:
-
-    // Inline int holding block count (16-bit; hi16 = 0).
-    lda B2
-    sta W2
-    lda B3
-    sta W2+1
-    lda #0
-    sta W3
-    sta W3+1
-    jsr alloc_inline_int               // RV = int handle
-    rs_push(RV)                        // RS: [dict, name_str, int_blocks]
-
-    // dict_set(dict, name_str, int_blocks). Push duplicates so the rooted
-    // copies remain after dict_set's 3-arg pop.
-    rs_peek_at(W0, 2)                  // dict
-    rs_push(W0)
-    rs_peek_at(W0, 2)                  // name_str (after the push above)
-    rs_push(W0)
-    rs_peek_at(W0, 2)                  // int_blocks
-    rs_push(W0)
-    jsr dict_set                       // pops 3
-
-    // Drop the locally-rooted name_str and int_blocks — they live in the
-    // dict now (rooted via the dict's payload).
-    rs_pop(W0)                         // int_blocks
-    rs_pop(W0)                         // name_str
-
-_ddir_line_loop_jump:
-    jmp _ddir_line_loop
-
+    tya
+    bne !-
+    lda B0
+    ldx B1
+    jsr alloc_int_ax
+    jsr rs_push_rv                    // RS: [dict, dict, name, blocks]
+    jsr dict_set                      // takes the three
+    jmp _ddir_line
 _ddir_done:
-    // RV = dict; pop our root.
-    rs_peek(W0)
-    lda W0
-    sta RV
-    lda W0+1
-    sta RV+1
-    rs_pop(W0)
-
-    jsr disk_close_data
-    jmp postamble
+    rts
 
 // -----------------------------------------------------------------------------
-// Static DOS command strings.
+// Data.
 // -----------------------------------------------------------------------------
 DOS_CMD_FORMAT:
     .text "N0:ADMIRAL,01"
 .const DOS_CMD_FORMAT_LEN = * - DOS_CMD_FORMAT
 
-// -----------------------------------------------------------------------------
-// disk_filename_buf — 24-byte scratch for the SETNAM string.
-//   Layout examples:
-//     "@0:NAME,S,W"  → 11 bytes for a 4-char name; max 19 for 12-char name
-//     "0:NAME,S,R"   → 10 bytes for a 4-char name; max 18 for 12-char name
-//     "@0:" + 12-char + ",S,W" = 19. 24-byte buffer leaves 5 bytes slack.
-// -----------------------------------------------------------------------------
-disk_filename_buf:
-    .fill 24, 0
+// disk_dev    — the drive's device number (disk_init).
+// disk_status — the DOS status code read last; DISK_NO_DRIVE when the device
+//               did not answer.
+disk_dev:
+    .byte 8
+disk_status:
+    .byte 0

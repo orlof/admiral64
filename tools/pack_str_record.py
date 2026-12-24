@@ -2,13 +2,12 @@
 """Pack a text source file into Admiral's serialization stream as a single
 TYPE_STR record, suitable for `LOAD("name")` to deserialize.
 
-Stream layout (matches src/disk.asm `disk_serialize_w0`):
-    ID    : 2 bytes LE — any non-zero handle pointer (we use 0x0001)
-    TYPE  : 1 byte     — 0x21 = TYPE_STR
-    SIZE  : 2 bytes LE — payload length in bytes (max 65535; STR O_LEN field
-                         is 16-bit but practical alloc-time limit is heap-bound)
-    DATA  : N bytes    — the string payload (PETSCII, $0D-separated lines)
-    TERM  : 2 bytes    — 0x0000 (end-of-stream)
+Stream layout (src/disk.asm, "Object-graph serialization"):
+    REF   : 2 bytes — 0: the object saved is the next (here: the only) record
+    TYPE  : 1 byte  — 0x21 = TYPE_STR
+    LEN   : 2 bytes LE — payload length in bytes
+    DATA  : LEN bytes — the string (PETSCII, $0D-separated lines)
+    END   : 1 byte  — 0
 
 ASCII LF ($0A) is translated to PETSCII CR ($0D) so the C64 lexer sees its
 native line separator, and lower-case letters become upper case: uppercase
@@ -34,11 +33,11 @@ def pack(text: bytes) -> bytes:
     if len(payload) > 0xFFFF:
         sys.exit(f"payload too large: {len(payload)} bytes")
     out = bytearray()
-    out += b"\x01\x00"                                 # ID = 1
-    out += bytes([TYPE_STR])                            # TYPE = STR
-    out += bytes([len(payload) & 0xFF, len(payload) >> 8])  # SIZE LE
+    out += b"\x00\x00"                                 # REF: the next record
+    out += bytes([TYPE_STR])                            # TYPE
+    out += bytes([len(payload) & 0xFF, len(payload) >> 8])  # LEN
     out += payload                                      # DATA
-    out += b"\x00\x00"                                  # terminator ID
+    out += b"\x00"                                      # the end
     return bytes(out)
 
 

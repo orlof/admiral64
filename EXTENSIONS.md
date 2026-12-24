@@ -152,7 +152,8 @@ discard the result — see how the wrappers in `examples/hires.admiral` end with
    (or `$36` for KERNAL) yourself and restore it before returning. The VIC's
    mode registers (`$D011`, `$D016`, `$D018`, `$D021`), the CIA2 bank bits and
    color RAM (`$D800`) are the kernel's: it rewrites them whenever the view
-   changes (see *The view* below). Reads/writes of the bitmap region in
+   changes (see *The view* below) — all but bit 1 of `$D018`, the character
+   set, which it carries over: set or clear that bit and it stays. Reads/writes of the bitmap region in
    graphics mode are plain RAM and need no flip.
 
 ---

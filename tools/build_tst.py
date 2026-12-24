@@ -104,6 +104,7 @@ BUILTINS = [
     ("EXEC",    "builtin_exec"),
     ("SAVE",    "builtin_save"),
     ("DIR",     "builtin_dir"),
+    ("DOS",     "builtin_dos"),
     ("RM",      "builtin_rm"),
     ("SLEEP",   "builtin_sleep"),
     ("SIN",     "builtin_sin"),

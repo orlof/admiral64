@@ -552,8 +552,8 @@ builtin_hex:
 _bhex_abs:
     lda #$30                             // '0'
     jsr out_char
-    lda #$58                             // 'X': upper case, as every
-    jsr out_char                         // letter the C64 screen shows
+    lda #$58                             // 'X': unshifted, as every
+    jsr out_char                         // letter the kernel prints
     ldx #3
 _bhex_top:
     lda B0,x                             // the highest byte that is not 0,
@@ -857,163 +857,73 @@ _bcur_get:
 
 
 // =============================================================================
-// builtin_format() — re-initialize the disk in drive 8 with name "ADMIRAL",
-// id "01". Wipes all files. Returns None.
-//   Raises ERR_DISK if the 1541 reports a non-zero status code.
+// The disk builtins — argument frames around disk.asm.
+//   FORMAT()         a new, empty disk "ADMIRAL", id "01". NONE.
+//   RM(name)         delete a file ("S0:NAME"). NONE.
+//   DOS(cmd)         send a DOS command — a string of up to 40 bytes; "" only
+//                    reads the status — and return the drive's status code
+//                    (0..99) as an INT. A status is never ERR_DISK here.
+//   DOS()            the status code read last, by any disk operation (255:
+//                    the drive did not answer). No disk access.
+//   LOAD(name)       the object saved under name.
+//   SAVE(name, obj)  obj and everything it refers to, replacing a file of
+//                    that name. NONE.
+//   DIR()            [name: blocks] for every file.
+// A name is a string of 1..16 bytes, else ERR_TYPE. ERR_DISK: the drive's
+// status after the operation is an error (20 or more), a file is missing or
+// its stream is cut short or wrong, or no drive answers — `DOS()` tells.
 // =============================================================================
 builtin_format:
     jsr preamble_call_0_0
-
-    lda #<DOS_CMD_FORMAT
-    sta W0
-    lda #>DOS_CMD_FORMAT
-    sta W0+1
+    ldx #DOS_CMD_FORMAT_LEN
+!:
+    lda DOS_CMD_FORMAT - 1,x
+    sta DISK_BUF - 1,x
+    dex
+    bne !-                            // X = 0: the command starts DISK_BUF
     lda #DOS_CMD_FORMAT_LEN
-    sta B0
-    jsr _disk_cmd
+    bne _bdk_cmd                      // (always)
+
+builtin_rm:
+    jsr preamble_call_1_1_w0          // W0 = the name
+    lda #$53                          // 'S'
+    jsr disk_name                     // "S0:NAME"; A = the name's length
+    clc
+    adc #3
+    ldx #0
+_bdk_cmd:
+    jsr disk_cmd                      // A = the status code
+    jsr disk_ok
     jmp postamble_return_none
 
-// _disk_cmd — a DOS command (W0 = its bytes, B0 = their count) and its status.
-// _disk_end — close the data channel and read the status.
-// _disk_ok  — ERR_DISK unless the DOS status code in A is below 20 (00-19
-//             are informational, CBM convention: 01,FILES SCRATCHED).
-_disk_cmd:
-    jsr disk_dos_cmd_check            // A = DOS status code
-    jmp _disk_ok
-_disk_end:
-    jsr disk_close_data
-    jsr disk_status_check             // A = DOS status code
-_disk_ok:
-    cmp #20
-    bcc _disk_rts
-    jmp panic_disk
-
-// _disk_name — a file name: W0 = the handle → W0 = W2 = its bytes, B0 = its
-// length. ERR_TYPE unless it is a string of 1..12 characters.
-//   clobbers: A, X, Y.
-_disk_name:
-    jsr need_str_w0
-    jsr deref_W0_to_W2                // W2 = name bytes, A:X = length
-    sta B0
-    cpx #0
-    bne _disk_name_bad
-    cmp #0
-    beq _disk_name_bad
-    cmp #13
-    bcs _disk_name_bad
-    lda W2
-    sta W0
-    lda W2+1
-    sta W0+1
-_disk_rts:
-    rts
-_disk_name_bad:
-    jmp panic_type
-
-
-// =============================================================================
-// builtin_load(name) — read the file `name` and reconstruct the object graph.
-// Returns the root handle (the first record of the stream).
-//   name : TYPE_STR, 1..12 chars (PETSCII).
-//   Raises ERR_TYPE for bad name; ERR_DISK if the read fails.
-// =============================================================================
-builtin_load:
-    jsr preamble_call_1_1_w0          // W0 = name handle
-    jsr load_w0
+builtin_dos:
+    preamble_call(0, 1)
+    lda B7
+    beq !+
+    arg_get(0, W0)
+    lda #DISK_CMD_MAX + 1
+    jsr disk_text                     // A = the command's length
+    ldx #<DISK_TEXT
+    jsr disk_cmd
+!:
+    lda disk_status
+    jsr alloc_int_a
     jmp postamble
 
-// load_w0 — LOAD's body, shared with IMPORT (stmt_import): W0 = name handle
-// → RV = root handle. Runs in the caller's V4' frame (clobbers W0-W2, B0).
-load_w0:
-    inc PAUSE_BLOCKED                 // suppress NMI banner during disk op
-    jsr _disk_name                    // W0 = the name's bytes, B0 = length
-    jsr disk_open_seq_r               // CHKIN lfn 2
+builtin_load:
+    jsr preamble_call_1_1_w0          // W0 = the name
+    jsr disk_load
+    jmp postamble
 
-    jsr disk_deserialize              // RV = root handle; 0 = empty stream
-
-    rs_push(RV)                       // root via RS so close+status are safe
-    jsr _disk_end
-    jsr rs_pop_rv
-    lda RV+1                          // (no handle lives in page 0)
-    bne !+
-    jmp panic_disk                    // no DOS error, yet not one record
-!:
-    dec PAUSE_BLOCKED                 // happy-path balance
-    rts
-
-
-// =============================================================================
-// builtin_save(name, obj) — serialize `obj` (and everything reachable from it)
-// to disk under `name`. Returns None.
-//   name : TYPE_STR, 1..12 chars (PETSCII).
-//   obj  : any value; container subtypes are walked recursively.
-//   Existing files with this name are silently overwritten (DOS @0:NAME,S,W).
-//
-//   Raises ERR_TYPE for non-string name, oversized/empty name.
-//   Raises ERR_DISK if the 1541 reports a non-zero post-write status (write
-//     protect, disk full, etc.).
-// =============================================================================
 builtin_save:
-    jsr preamble_call_2_2_w0_w1       // W0 = name, W1 = obj
-    inc PAUSE_BLOCKED                 // suppress NMI banner during disk op
-    jsr _disk_name                    // W0 = the name's bytes, B0 = length
-    rs_push(W1)                       // obj: read back after the open call
-    jsr disk_open_seq_w               // CHKOUT lfn 2
-
-    rs_peek(W0)                       // W0 = obj
-    jsr disk_serialize_w0
-    jsr _disk_end
-
-    dec PAUSE_BLOCKED                 // happy-path balance; panic paths reset via error_handler
+    jsr preamble_call_2_2_w0_w1       // W0 = the name; the object is RS top
+    jsr disk_save
     jmp postamble_return_none
 
-
-// =============================================================================
-// builtin_rm(name) — delete a file by name. Returns None.
-//   name : TYPE_STR, 1..12 chars (PETSCII).
-//   Raises ERR_TYPE for non-string args, oversized names, or empty names.
-//   Raises ERR_DISK if the DOS scratch fails (file not found, write-protect,
-//     etc.).
-//
-// Builds "S:NAME" in disk_filename_buf and dispatches via the cmd channel.
-// =============================================================================
-builtin_rm:
-    jsr preamble_call_1_1_w0          // W0 = filename handle
-    jsr _disk_name                    // W2 = the name's bytes, B0 = length
-
-    // "S:" + the name into disk_filename_buf.
-    lda #$53                          // 'S'
-    sta disk_filename_buf
-    lda #$3A                          // ':'
-    sta disk_filename_buf + 1
-    ldy B0
-_brm_copy:
-    dey
-    lda (W2),y
-    sta disk_filename_buf + 2,y
-    tya
-    bne _brm_copy
-
-    lda #<disk_filename_buf
-    sta W0
-    lda #>disk_filename_buf
-    sta W0+1
-    inc B0
-    inc B0                            // + the "S:" prefix
-    jsr _disk_cmd
-    jmp postamble_return_none
-
-
-// =============================================================================
-// builtin_dir() — read directory and return { TYPE_STR name : TYPE_INT blocks }.
-//   Empty disk → empty dict. Header line and "BLOCKS FREE." footer are skipped.
-//   Raises ERR_DISK if the post-read status is non-zero.
-// =============================================================================
 builtin_dir:
     jsr preamble_call_0_0
-    jsr disk_dir                       // RV = dict
-    rs_push(RV)                        // root across close + status
-    jsr _disk_end
+    jsr disk_dir                      // RS: [dict]
+    jsr disk_end
     jmp postamble_pop_rv
 
 
@@ -1168,12 +1078,15 @@ _need_str_bad:
     rts
 
 // --- str.upper() / str.lower() — a copy with the letters of the other case
-// folded ($61-$7A → $41-$5A, or back).
+// folded. The letters are PETSCII's: $41-$5A unshifted, $C1-$DA shifted —
+// lower and upper case in the lower + upper character set (in the other one
+// the shifted letters are graphics). UPPER shifts, LOWER unshifts; the
+// result does not depend on the character set shown.
 builtin_str_upper:
-    lda #$61
+    lda #$41
     .byte $2C
 builtin_str_lower:
-    lda #$41
+    lda #$C1
     sta _bs_case_lo+1
     clc
     adc #26
@@ -1194,7 +1107,7 @@ _bs_case_lo:
 _bs_case_hi:
     cmp #$00                          // (patched) the last one + 1
     bcs _bs_case_out
-    eor #$20
+    eor #$80
 _bs_case_out:
     jsr out_char                      // (the string sinks keep W2)
     jsr inc_w2_w
@@ -1588,7 +1501,7 @@ _bsj_item:
 // --- str.isalpha() / str.isdigit() — TRUE if me is not empty and every byte
 // is a letter (either case) / a digit.
 builtin_str_isalpha:
-    lda #$DF                          // the case bit off
+    lda #$7F                          // the shift bit off: $41-$5A, $C1-$DA
     ldx #$41
     ldy #$5B
     bne _bis_go                       // always

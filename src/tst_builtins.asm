@@ -67,7 +67,7 @@ kw_W:
 kw_end:
 .errorif kw_end - kw_idx > 256, "kw_idx holds 8-bit offsets"
 
-// Builtins: 41 names, 303 bytes. builtin_idx_lo/hi[letter - 'A'] =
+// Builtins: 42 names, 308 bytes. builtin_idx_lo/hi[letter - 'A'] =
 // the bucket's address (high byte 0 = none); builtin_lookup takes the index
 // length from builtin_idx_hi - builtin_idx_lo.
 builtin_idx_lo:
@@ -91,6 +91,7 @@ bi_C:
     .byte 0
 bi_D:
     .byte 3, $49, $52, >builtin_dir, <builtin_dir   // DIR
+    .byte 3, $4F, $53, >builtin_dos, <builtin_dos   // DOS
     .byte 0
 bi_E:
     .byte 4, $58, $45, $43, >builtin_exec, <builtin_exec   // EXEC

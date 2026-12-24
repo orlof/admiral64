@@ -51,13 +51,13 @@ The whole kernel is one `admiral.prg` assembled from `src/admiral.asm`, which `#
 | `$0057-$008F` | BASIC floating-point workspace (FAC1 `$61`, FAC2 `$69`, CHRGET routine `$73-$8A`). The ROM also writes twelve bytes below `$48` that are the kernel's; every ROM FP call saves and restores exactly those (`_basic_zp_tab`, `float.asm`) |
 | `$0090-$00FF` | KERNAL zero page (keyboard, IEC). Untouched |
 | `$0100-$01FF` | 6510 hardware stack — the *running* task's; the other task's is in the rest image |
-| `$0200-$03FF` | KERNAL workspace and vectors, with four areas of ours: `$02A8-$02C7` `OUT_BUF` (the first 32 bytes of a string being built by `STR` & co — scratch, see "The renderer"), `$02D0-$02D7` `KROOTS` (4 GC root slots), `$0300` BASIC's error vector → `fp_rom_error`, `$033C-$03DA` the datasette buffer (below) |
+| `$0200-$03FF` | KERNAL workspace and vectors, with five areas of ours: `$0200-$0258` `DISK_BUF` (BASIC's input buffer: the file name or DOS command a disk operation hands to the KERNAL, which must be able to read it with its ROM banked in), `$02A8-$02C7` `OUT_BUF` (the first 32 bytes of a string being built by `STR` & co — scratch, see "The renderer"), `$02D0-$02D7` `KROOTS` (4 GC root slots), `$0300` BASIC's error vector → `fp_rom_error`, `$033C-$03DA` the datasette buffer (below) |
 | `$0400-$07E7` | VIC-II text screen (screen codes) — the console that is currently shown |
 | `$0801-$080C` | BASIC stub: `10 SYS2233` |
 | `$0810-$081F` | Plugin ABI **data directory**: addresses of `NONE`, `TRUE`, `FALSE`, `INT_0`, `INT_1` |
 | `$0820-$08B8` | Plugin ABI **jump table**: 51 three-byte `jmp` slots (`sys.inc`, `systab.asm`). Append-only |
 | `$08B9 … kernel_end` | Kernel code and its variables. Currently ends at `$5FFA` (22 523 bytes) |
-| `HEAP_BASE … NEXT_DATA` | Heap **data**, growing up. `HEAP_BASE` = `kernel_end` rounded up to a page (currently `$6000`) |
+| `HEAP_BASE … NEXT_DATA` | Heap **data**, growing up. `HEAP_BASE` = `kernel_end` rounded up to a page (currently `$5F00`) |
 | `NEXT_HANDLE … ceiling − $1976` | **Handle table**, growing down |
 | `ceiling − $1976 … ceiling` | The **task area** (6 518 bytes): the stacks of the two tasks, the rest image, the hidden console's cells |
 | `$FFF8` | Handle ceiling in the text configuration |
@@ -389,8 +389,7 @@ Data is bump-allocated upward from `HEAP_BASE`; handles are carved downward from
 | `alloc` | `ALLOC_SIZE` + `ALLOC_TYPE` (zero page, set immediately before the call) → `RV`. Takes a free handle or carves one, bumps `NEXT_DATA`, appends to the reserved list. No frame: A, X, Y, `RV` and the allocator's own zero page only, so W0..W3 / B0..B7 of the caller survive as they did when it had one |
 | `alloc_str` | `alloc` with `TYPE_STR` |
 | `alloc_inline_int`, `alloc_int_b0`, `alloc_int_x` | W2:W3 / B0..B3 / the four zero-page bytes at X → a `TYPE_INT` handle. No data, no frame |
-| `heap_carve_payload` | Bump `NEXT_DATA` without a handle (used when a loaded placeholder becomes a real object) |
-| `heap_realloc` | Resize the object on RS top to `ALLOC_SIZE` bytes. Larger: in place when it is the topmost block, otherwise carve, copy and `_relink_to_tail`; returns A = 0 instead of panicking when there is no room. Smaller: `H_SIZE` alone is lowered — the tail is free at the next compaction, and it cannot fail. List growth and the editor's buffer use it (the editor returns its buffer cut to the text) |
+| `heap_realloc` | Resize the object on RS top to `ALLOC_SIZE` bytes. Larger: in place when it is the topmost block, otherwise carve, copy and `_relink_to_tail`; returns A = 0 instead of panicking when there is no room. Smaller: `H_SIZE` alone is lowered — the tail is free at the next compaction, and it cannot fail. List growth and the editor's buffer use it (the editor returns its buffer cut to the text), and `LOAD` turns a placeholder into an object with it: an inline INT 0 reads as an empty block, so it gets a fresh one |
 | `_relink_to_tail` | Move a handle whose `H_PTR` just became the highest to the tail of the reserved list, keeping the list sorted |
 
 **Room check.** `need = ALLOC_SIZE + O_HEADER (+ SIZEOF_HANDLE when the free list is empty)` must fit in `NEXT_HANDLE − NEXT_DATA`. On failure the allocator runs `gc_collect` once and checks again; a second failure is `ERR_OOM`. Callers never test the result.
@@ -436,7 +435,7 @@ The other task is not involved: its stacks, its console and its shell stay as th
 | `$04` | `ERR_LEX` | The lexer: an illegal character, an unterminated string, a malformed number, indentation too deep |
 | `$05` | `ERR_TYPE` | Wrong operand or argument type, unknown method, text that is not a number in `INT` / `FLOAT` |
 | `$06` | `ERR_ARITY` | Wrong number of arguments |
-| `$07` | `ERR_DISK` | Drive status, bad file name, truncated or malformed stream on `LOAD` |
+| `$07` | `ERR_DISK` | The drive's status is an error, no drive answers, a file is missing, a stream on `LOAD` or the directory is cut short or malformed. `DOS()` returns the drive's own code |
 | `$08` | `ERR_BREAK` | RUN/STOP, taken at `task_brk_check` |
 | `$0A` | `ERR_STACK` | Frame stack under `fs_floor`, root stack under `rs_floor`; expression nesting past the hardware stack |
 | `$0B` | `ERR_NAME` | Unbound name |
@@ -452,7 +451,7 @@ A pull tokenizer over a `TYPE_STR`. One current token lives in zero page as a ki
 **No frames.** The lexer is called once per token, so none of its routines builds a V4' frame and none touches `W0..W3` / `B0..B7`: they work in A, X, Y and the lexer's own cells, with `LEX_TOKEN_END` as scratch while a token is being scanned (the keyword lookup adds `NAME_TAB`, `name_scan`'s cursor). A token costs about 250 cycles; a frame alone would cost 760. `lexer_get_token_as_string` makes its one allocation first and then only copies, so it needs no frame and no rooting either.
 
 - **Reading.** `_lex_cur` returns the byte at `LEX_PTR`, or 0 at `LEX_END`; `_lex_next_char` steps first. Every scanner is written against those two, so "end of source" is just a char that matches nothing — and a NUL byte in the text ends the source the same way.
-- **Dispatch.** One 128-byte table, `lex_class`, holds per character two flag bits (identifier char, hex digit) and a 6-bit code. A code below `LEX_NH` indexes nine handlers (end, newline, comment, string, letter, digit, `.`, `!`, illegal). Any other code *is* a token kind: punctuation is emitted straight from the table, and one routine, `_lh_op`, derives every operator form from the kind of the bare operator — `op=` is the kind plus a constant, `<=` `>=` the kind plus one, and `**` `//` `<<` `>>` come from a four-entry table. `.errorif`s pin the token numbering this relies on.
+- **Dispatch.** One 128-byte table, `lex_class`, holds per character two flag bits (identifier char, hex digit) and a 6-bit code. A code below `LEX_NH` indexes eight handlers (end, newline, comment, string, letter, digit, `.`, illegal). Any other code *is* a token kind: punctuation is emitted straight from the table, and one routine, `_lh_op`, derives every operator form from the kind of the bare operator — `op=` is the kind plus a constant, `<=` `>=` the kind plus one, `<>` (not equal) is the one pair of two different chars, and `**` `//` `<<` `>>` come from a four-entry table. The operators are the chars a C64 keyboard has: bitwise OR is `!` (so `!=` is the OR-assignment, not a comparison), and `^` is XOR as an infix and NOT as a prefix — the parser tells the two apart by position (`nud_caret` / `led_caret`), as it does for `-`. `|` and `~` are no tokens. `.errorif`s pin the token numbering this relies on.
 - **Escapes.** `\n` `\r` `\t` `\\` `\"` `\'` `\0` `\xNN`, the letter in either case (`_lex_esc_find` folds it): `\N` and `\X4A` are what an unshifted C64 keyboard types, and what the pack tools store on the disk.
 - **Keywords.** A generated table bucketed by first letter (`kw_idx` / `kw_tab`, see "Static name tables" below). A one-char name, and a name whose first letter starts no keyword, are settled by the index alone; any other identifier is compared against that letter's records — one to four, most of them rejected by their length byte — by `name_scan1`. The check costs about 150 cycles per identifier of two letters or more (it was about 360 when the table was grouped by length and a record was skipped char by char).
 - **Lines.** A line end (LF or CR) is `TK_NEWLINE`; `_lex_next_line` then runs on to the first line with content, blank and comment-only lines being transparent, and `_lex_set_indent_target` turns that line's column into a depth through `indent_stack`. `lexer_next` emits one `TK_INDENT` / `TK_DEDENT` per call until the current depth meets it. The end of the source counts as a line at column 0. **Inside brackets a line end is white space**: while `lex_pdepth` (the `(` and `[` open at the current token) is non-zero, `_lh_newline` consumes the line end, the blank and comment lines after it and the next line's indentation, and goes on to the next token — no `TK_NEWLINE`, no change of depth. The parser therefore knows nothing about layout inside a literal or a call, and every bracket of the language is one the lexer counts — the reason a dict literal is written in `[ ]`.
@@ -480,7 +479,7 @@ A Pratt parser with no tree: `nud_*` (prefix) and `led_*` (infix) handlers take 
 - **List and dict literals** share `[` (`nud_lbrack`): `[]` and `[a, b]` are lists, `[:]` and `[k: v, ...]` dicts. The first item is parsed before anything is allocated; a `:` after it makes it the first key. Each container then has its own loop (`list_append` / `dict_set` per item, the container rooted on RS), so `[1, 2: 3]` and `[1: 2, 3]` are `ERR_SYNTAX` at the token that does not fit. `<`, `>`, `<<`, `>>` are operators and nothing else — `_lbp_cur` is a table read. (Until 2026-12 a dict was written `<k: v>`: the parser had to tell a closing `>` from a comparison by nesting depth, split `>>` in two, and tell the lexer that a line end inside one was white space. All of that is gone.)
 - **Slices** are `led_lbrack`'s: `c[a:b]` pushes `[container, start, stop]` for `array_slice`. An end that is left out is a static INT — `INT_0` for the start, `INT_MAX` for the stop, which `array_slice` clips to the length like any bound past the end — so `c[a:]`, `c[:b]` and `c[:]` allocate the slice and nothing else. In NUD position `[:]` is the empty dict; the two never meet.
 - `X NOT IN C` is an operator of its own (`led_not`, the comparison level); `NOT X IN C` still works.
-- Nothing of the comparison level chains: after its right operand a comparison (`<` `<=` `>` `>=` `==` `!=`), `IN` / `NOT IN` and `IS` / `IS NOT` check the next token (`_cmp_end`), and another operator of the level is `ERR_SYNTAX` — `A < B < C` would otherwise compare the truth value of `A < B` with `C`, and `X IN L == TRUE` would be no clearer.
+- Nothing of the comparison level chains: after its right operand a comparison (`<` `<=` `>` `>=` `==` `<>`), `IN` / `NOT IN` and `IS` / `IS NOT` check the next token (`_cmp_end`), and another operator of the level is `ERR_SYNTAX` — `A < B < C` would otherwise compare the truth value of `A < B` with `C`, and `X IN L == TRUE` would be no clearer.
 - After a `.` any keyword is an attribute name (`O.IN`, `O.PRINT`).
 - `TRY`, `EXCEPT`, `FINALLY` and `RAISE` are lexed as keywords but have no statement behind them (reserved: `ERR_SYNTAX`).
 
@@ -547,8 +546,8 @@ Exactly two tasks, and both are shells: task 0 and task 1, each with its own con
 
 ### Interrupts (`admiral.asm`)
 
-- **IRQ** (jiffy, ~60 Hz): poll RUN/STOP directly from the CIA, detect the CTRL+C= chord (`con_next`), run KERNAL's `SCNKEY`, take F8 out of the key buffer (`GFX_VIS ^= 1` in the graphics configuration), count the time slice and the `SLEEP` timers down. It only writes bytes — no allocation, no screen copy.
-- **NMI** (RESTORE): pause everything with a red border until pressed again; ignored while a disk operation is in flight (`PAUSE_BLOCKED`).
+- **IRQ** (jiffy, ~60 Hz): poll RUN/STOP directly from the CIA, detect the CTRL+C= chord (`con_next`), run KERNAL's `SCNKEY` (which also flips the character-set bit of `$D018` on SHIFT+C=), take F8 out of the key buffer (`GFX_VIS ^= 1` in the graphics configuration), count the time slice and the `SLEEP` timers down. It only writes bytes — no allocation, no screen copy.
+- **NMI** (RESTORE): pause everything with a red border until pressed again; ignored while a disk channel is open (`PAUSE_BLOCKED`, set by `disk_open` and cleared by `disk_close_*`).
 
 ## Consoles (`console.asm`, `screen.asm`)
 
@@ -558,20 +557,39 @@ One fullscreen 40×25 text console per task; console N belongs to task N, for go
 - `screen.asm` writes through `scr_row_offset_to_w2`, which picks `$0400` or the hidden cells *on every row access* (`ts_cur == CON_ON`). No pointer is cached, and the hidden cells are not a heap object, so neither the GC nor a switch leaves anything to refresh.
 - Keyboard: `kbd_getchar` serves a pending switch itself (`con_service`) and gives way until `ts_cur == CON_ON` — so a task that got a key from it has its cells in `$0400` (the one case in which a plugin may write the screen directly; `EDIT` itself goes through the row slot). `KEY()` goes by `CON_VIS` and returns `NONE` on the hidden console.
 - **The view.** In the graphics configuration the VIC shows either the text screen or the bitmap. There is one bitmap and it belongs to neither task: both draw into it. `GFX_VIS` is the view wanted, `VIC_ON` the view applied; `con_service` compares them after the cell swap and calls `view_apply` (screen.asm), the only code that writes the VIC mode registers, the CIA2 bank bits and colour RAM. Text: bank 0, `$D018` = `$15`, `COLOR_BG`, colour RAM = `COLOR_FG`. Bitmap: bank 3, `$D018` = `$78`, `$D016` = `GFX_MODE`, `$D021` = `GFX_BG`, colour RAM = `GFX_INK3`. Colour RAM cannot be moved and both views need it, so it is refilled on every change — which is why multicolor ink 3 is one colour, not one per cell.
+- **The character set** is bit 1 of `$D018` and nothing else: 0 = upper case + graphics, 1 = lower + upper case. The kernel keeps no copy and never reads it to decide anything — a byte is the same byte in both sets (`petscii_to_screen_code` has one mapping), and `UPPER` / `LOWER` / `ISALPHA` go by PETSCII's letters (`$41-$5A` unshifted, `$C1-$DA` shifted) whichever set is shown. Three writers: the KERNAL's `SCNKEY` on SHIFT+C= (its own edge detection, in the IRQ), `screen_put_char` on `CHR(14)` / `CHR(142)` (no cell written), and `view_apply`, which carries the bit over in both views — `$15 | bit`, `$78 | bit`; the bitmap view ignores it — so a console or view switch keeps the set. The line editor takes `$20-$7E` and `$A0-$FF`; the lexer refuses a byte above `$7F` outside a string (`ERR_LEX`).
 - Who changes `GFX_VIS`: F8 (IRQ; toggles, over whichever console), the chord (clears: it always shows a console), `error_handler` (clears, when the failing task is the one with the keyboard — the message is on its console), and the graphics libraries' `SHOW` (sets / clears, only when the calling task has the keyboard). A library that changes `GFX_MODE` or `GFX_INK3` stores `VIEW_STALE` in `VIC_ON`, and the view is applied again.
 - Under the bitmap nothing else changes: both tasks print on their consoles, `CON_VIS` still names the task that reads keys and that RUN/STOP breaks, and that task's cells are in `$0400`.
 
 ## Disk (`disk.asm`)
 
-KERNAL calls to device 8, each bracketed by the bank flip: sequential files on logical file 2, the command channel on 15, `DIR` by reading `$`. `error_handler` closes both channels, so a panic in mid-transfer leaves nothing open.
+KERNAL calls to one device (`disk_dev`: the one the program was loaded from, `disk_init`; 8 otherwise), each bracketed by the bank flip. One channel is open at a time: a sequential file or the directory (`$`) on logical file 2, the command channel on 15.
+
+- **One way in, one way out.** `disk_open` (name length and offset in `DISK_BUF`, secondary address) does SETNAM / SETLFS / OPEN / CHKIN-or-CHKOUT in a single bank bracket; `disk_close_data` / `disk_close_cmd` do CLOSE + CLRCHN. `PAUSE_BLOCKED` is theirs, so every operation has it. `error_handler` closes both channels after every panic.
+- **Names** are built in `DISK_BUF` by `disk_file` (`@0:NAME,S,W`; a read starts one byte in, at `0:NAME,S,R`) and `disk_name` (`S0:NAME` for `RM`) — the KERNAL reads the name with its ROM over the heap.
+- **Errors.** The KERNAL reports "device not present" in the carry of OPEN / CHKIN / CHKOUT and would otherwise go on with the keyboard as input and the screen as output: `disk_open` panics (`disk_status` = 255). A stream is read with `disk_rd`, which looks at the KERNAL's status byte first: once the last byte is read, or the drive has sent nothing, the KERNAL answers `$0D` for ever, so reading on is `ERR_DISK` (`disk_fail`: close, fetch the drive's status, panic). After a transfer `disk_end` reads the status; 20 or more is `ERR_DISK`. The code read last stays in `disk_status` for `DOS()`.
+- **Commands.** `disk_cmd` opens the command channel with the command as its name, decodes the two status digits and drains the line. `RM`, `FORMAT`, `DOS(cmd)` and the status read are that one routine.
 
 `SAVE` / `LOAD` serialize an object graph, cycles and shared references included:
 
 ```
-{ ID (2), TYPE (1), SIZE (2), DATA[SIZE] } …  terminated by ID = 0
+REF                       the object saved
+{ TYPE, body } …          one record per object, in the order of the first REFs
+0                         the end
+
+body:  INT    4 bytes               FLOAT   5 bytes
+       STR, CODE   LEN (2), LEN bytes
+       TUPLE, LIST, DICT   LEN (2), LEN REFs — the children, last to first
+
+REF (2 bytes):  0 = the object of the next record nothing has referred to yet
+                1, 2, 3 = NONE, FALSE, TRUE
+                n = the object of record n - 3, which a 0 has introduced before
 ```
 
-`ID` is the object's handle address at save time; a container's data is its children's IDs; the first record is the root. Everything is 16-bit, bounded only by the heap. Loading keeps two parallel lists — IDs (typed as a string so the collector does not trace it) and handles — creating a placeholder the first time an ID is seen and filling it in when its record arrives. `NONE`, `TRUE` and `FALSE` map back to the static singletons. A stream that ends early or carries an unknown type is `ERR_DISK`. Both directions search the ID list linearly: O(N²) in the number of objects.
+Both sides keep the same list — `NONE`, `FALSE`, `TRUE`, then every object in the order of its first REF — and a REF `n` is entry `n - 1` of it. Records carry no number, the singletons need no record and come back as the statics, and no REF can point forward.
+
+- **`LOAD`** indexes the list. A REF 0 appends an inline-INT placeholder; the object's record later gives that same handle its value, or a payload and its type (`_dld_morph`, through `heap_realloc`), so earlier references hold. O(N). A record nothing refers to, a REF past the list, a REF 0 whose record never comes, an unknown type or a stream that ends early is `ERR_DISK`.
+- **`SAVE`** runs two passes, because the file is opened save-and-replace and a panic in mid-stream would leave half a file in place of the old one. `_dsv_collect` builds the list — the only allocation — looking every child up by its handle (`_dk_find`, linear: O(N²) compares, about 16 s of CPU for 1000 objects). `_dsv_emit` then writes the stream holding raw pointers into the list; a first REF is recognised without a search (it is the list's next unreferenced entry), so only a second or later REF to an object is looked up.
 
 `examples/*.admiral` are packed into this format at build time by `tools/pack_str_record.py` (one string each) and `tools/pack_object.py` (dicts with embedded code).
 
@@ -586,7 +604,7 @@ A plugin is a `TYPE_CODE` object: machine code loaded from disk (`EDIT`, `SORT`,
 
 ## Deferred work and known limits
 
-- **No drive.** With no device 8 on the bus the disk routines are expected to hang rather than fail with `ERR_DISK` (found by reading the code; not reproduced on hardware, and py65 cannot show it).
+- **Disk speed.** `SAVE` searches its work list linearly (see "Disk"); a mark bit per object would make it O(N). Transfers go through the KERNAL's serial routines, about 400 bytes a second.
 - **Exceptions.** `TRY` / `EXCEPT` / `FINALLY` / `RAISE` are tokens without statements.
 - **Skipped blocks are not lexed.** An illegal character or an unterminated string in an untaken `IF` arm is reported only when the arm runs (unbalanced brackets are reported: `ERR_LEX` from a skipped block, `ERR_SYNTAX` from a skipped expression).
 - **Indentation** that returns to a column between two open levels opens a new level instead of being an error.

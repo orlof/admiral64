@@ -324,8 +324,7 @@ _ht_tail:
 
 // -----------------------------------------------------------------------------
 // _heap_carve_try — try to bump NEXT_DATA by ALLOC_SIZE + O_HEADER without
-// carving a handle. Shared by heap_carve_payload (which panics on OOM) and
-// heap_realloc (which reports it).
+// carving a handle. heap_realloc's slow path.
 //
 //   in:  ALLOC_SIZE (word)
 //   out: C=1: RV = new object base, O_LEN = ALLOC_SIZE written there,
@@ -391,42 +390,6 @@ _hct_fail:
     rts
 
 // -----------------------------------------------------------------------------
-// heap_carve_payload — bump NEXT_DATA by ALLOC_SIZE + O_HEADER without carving
-// a handle. Used by disk_morph_w0 to give an existing handle a fresh payload
-// area of a new type/size. The old payload bytes become orphaned and are
-// squeezed out by the next gc_compact.
-//
-//   in:  ALLOC_SIZE (word) preset by caller
-//   out: RV = new object base address (where O_LEN is written; payload starts
-//        at RV + O_HEADER). On OOM: gc_collect retry once, then panic.
-//
-// Side effects:
-//   - Writes O_LEN = ALLOC_SIZE at the new object base (caller may overwrite).
-//   - Bumps NEXT_DATA by ALLOC_SIZE + O_HEADER.
-//   - Does NOT touch the reserved or free handle lists.
-//
-// Note: callers that root a handle that points at the current heap data must
-// re-read its H_PTR after this call — gc_collect during the retry path may
-// have moved live payloads via compact.
-// -----------------------------------------------------------------------------
-heap_carve_payload:
-    preamble_args(0, 0)
-    lda #0
-    sta ALLOC_GC_TRIED
-hcp_try:
-    jsr _heap_carve_try
-    bcs hcp_done
-    lda ALLOC_GC_TRIED
-    bne hcp_really_oom
-    inc ALLOC_GC_TRIED
-    jsr gc_collect
-    jmp hcp_try
-hcp_really_oom:
-    jmp panic_oom
-hcp_done:
-    jmp postamble
-
-// -----------------------------------------------------------------------------
 // heap_realloc — resize a boxed object's payload to ALLOC_SIZE bytes, keeping
 // the handle address, O_LEN and the payload bytes that still fit.
 //
@@ -452,6 +415,12 @@ hcp_done:
 // If neither fits, gc_collect once and try both again: compaction may have
 // made the object topmost, so the retry can succeed on the fast path with
 // only the delta's worth of room.
+//
+// An inline INT 0 is a legal "object" here: its H_PTR / H_SIZE read as an
+// empty block at address 0, so it takes the slow path, nothing is copied and
+// the handle comes back pointing at a fresh block whose O_LEN is ALLOC_SIZE
+// (_heap_carve_try writes it) — LOAD turns its placeholders into objects
+// that way (_dld_morph, disk.asm) and sets H_TYPE itself.
 //
 // May run the GC → GATE slot (SYS_HEAP_REALLOC): plugins call it via scall()
 // and must re-derive every payload pointer afterwards.
@@ -573,7 +542,7 @@ hr_fail:
 // -----------------------------------------------------------------------------
 // _relink_to_tail — move handle at W0 to the tail of RESERVED.
 //
-// Used by `heap_realloc` (slow path) and `disk_morph_w0` after a fresh
+// Used by `heap_realloc` (slow path) after a fresh
 // carve reassigns a handle's H_PTR to a higher address: gc_compact walks
 // RESERVED in list order and relies on H_PTR being ascending. A carve always
 // lands at NEXT_DATA (the highest address), so the regrown handle belongs at
