@@ -27,17 +27,16 @@ Admiral64 is a self-hosted environment that boots from a `.PRG` on disk and give
 
  - an interactive shell that is itself an Admiral program on the disk (`sh`, imported at boot — edit it to change the prompt or add startup commands); the kernel supplies the line editor and history recall (`INPUT(prompt [, hist])`), the shell does the rest (auto-printing of expressions, `_`, `HIST`; BASIC-style `PRINT X,` suppresses the newline),
  - a Python-inspired language with dynamic typing, first-class strings-as-functions, and `me`-bound methods inside dicts,
- - a gap-buffer text editor (`IMPORT "EDIT"`, then `EDIT(s)` from any task) for writing programs without leaving Admiral,
+ - a gap-buffer text editor (`IMPORT "EDIT"`, then `EDIT(s)` in either shell) for writing programs without leaving Admiral,
  - a 1541 floppy filesystem with object-graph `save()` / `load()`,
  - 32-bit signed integers (two's-complement, wraparound on overflow), 48-bit floats, lists, tuples, dicts, booleans, and `None`,
  - string escapes `\n` `\r` `\t` `\\` `\"` `\'` `\0` `\xNN`, the letter in either case — `\N` and `\X4A` are what the unshifted keyboard types; `HEX(255)` gives `0XFF`, upper case like everything else on the screen and readable back as a literal,
  - a mark-and-sweep garbage collector for the dynamic heap,
  - native 6510 extensions via `call()` — drop to machine code for inner loops (see [EXTENSIONS.md](EXTENSIONS.md)),
  - hi-res (320×200) and multicolor (160×200) bitmap graphics via a `BITMAP()` memory-mode switch plus on-disk drawing libraries (`hires`, `mc`, `text`) loaded as ready-to-use dicts,
- - preemptive multitasking (up to four tasks) with `SPAWN()` and list-backed channels (`SEND` / `RECV` / `SLEEP`) — see below,
- - consoles: fullscreen text screens, one per task (like Linux virtual consoles), switched with CTRL+C= — see below.
+ - two shells, each on a fullscreen console of its own (like two Linux virtual consoles), switched with CTRL+C= and time-sliced preemptively — see below.
 
-Everything is written in 6510 assembly and assembles into one ~26 KB `admiral.prg`. There is no operating system underneath — Admiral *is* the operating system once it loads.
+Everything is written in 6510 assembly and assembles into one ~23 KB `admiral.prg`. There is no operating system underneath — Admiral *is* the operating system once it loads.
 
 <h6>The shell</h6>
 
@@ -46,13 +45,12 @@ There is no kernel prompt: at boot the kernel does the equivalent of `IMPORT "SH
  - `INPUT(prompt [, hist])` — the line editor, as any program uses it. The optional `hist` is a list of strings that UP/DOWN recall (newest last); without it the keys do nothing. The shell appends each line to the global `HIST` itself, so the history is a plain list you can print, clear or save, and it survives an error.
  - `EXEC(src)` — runs `src` in the global scope and returns the last value (`NONE` for statements). The shell prints a non-`NONE` result and binds it to `_`, an ordinary global name.
  - `NONE` is a value like any other: `X = NONE` binds `X` (and shadows an outer `X` inside a function); `DEL X` unbinds it. Reading an unbound name is `?ERR 0B`. A missing dict key or attribute still reads as `NONE`.
- - After an error (`?ERR XX`) the kernel runs the shell again: task 0 takes `SH` from its global scope first (so `SH = LOAD("MYSH")` switches shells for the session), then from `SYS`. A spawned task is restarted only if it bound `SH` in its own scope. A shell that crashes before it reads a key is not retried; task 0 then prints `?SH`, waits for a key and reboots — which is also what happens when the disk in the drive has no `sh` (`BITMAP()` re-imports from whatever disk is in).
- - `EXIT()` in task 0 ends the running shell and starts it afresh, silently; globals are kept.
+ - After an error (`?ERR XX`) the kernel runs the shell again — as it does when the shell's program ends: it takes `SH` from the shell's own global scope first (so `SH = LOAD("MYSH")` switches shells for the session, on that console only), then from `SYS`. A shell that crashes or ends before it reads a key is not run again: `?SH` is printed, and after a key the kernel drops that console's own `SH`, loads `sh` from the disk afresh and runs it. That is also what happens at boot when the disk in the drive has no `sh`: put the right disk in and press a key. The other console is not disturbed by any of this.
  - Don't use `SH` as a variable name in the global scope: the restart would try to call it.
 
 <h6>The language, briefly</h6>
 
-Python's shape with PETSCII upper case: indented blocks, `IF` / `ELIF` / `ELSE`, `WHILE`, `FOR X IN seq`, `BREAK`, `CONTINUE`, `RETURN`, `PASS`, `DEL`, `PRINT`. A function is a string, called with keyword arguments: `F = "RETURN X * 2"`, then `F(X=21)`.
+Python's shape with PETSCII upper case: indented blocks, `IF` / `ELIF` / `ELSE`, `WHILE`, `FOR X IN seq`, `FOR I = 1 TO 10`, `BREAK`, `CONTINUE`, `RETURN`, `PASS`, `DEL`, `PRINT`. A function is a string, called with keyword arguments: `F = "RETURN X * 2"`, then `F(X=21)`.
 
  - One statement per line, or several with `;` between them — `A = 1; B = 2`. After a `:` the rest of the line is the body, `;` included: `IF X: A = 1; B = 2`. Anything else left on the line after a statement is a syntax error.
  - Assignments chain (`A = B = 0`, `O.X = L[0] = 5`) and unpack (`A, B = B, A`); `+=` and the other `op=` forms work on names, attributes and elements. `=` is not allowed in a condition: `IF A = 1:` is a syntax error (write `==`).
@@ -62,57 +60,34 @@ Python's shape with PETSCII upper case: indented blocks, `IF` / `ELIF` / `ELSE`,
  - Dicts are written `<"A": 1, "B": 2>` and double as objects: `O.A` reads the entry `"A"` — from `O`, or failing that along the prototype chain (the dicts linked under the key `"^"`: `P.CREATE()` makes an object whose prototype is `P`, and `<"^": P, ...>` writes one out) — while `O["A"]`, `IN`, `KEYS()` and `LEN` see `O`'s own entries only. Any word may follow the dot (`O.IN`, `O.PRINT`), and a string called as `O.F()` gets the dict as `ME`. A key or attribute that is not there reads as `NONE`. `FOR K, V IN D` walks the entries as (key, value) pairs.
  - Builtins come first and cannot be shadowed: `LEN(X)` is the builtin even when a variable is called `LEN`, and `O.KEYS()` is the dict method even when `O` has an entry `"KEYS"` (`LEN` and `O.KEYS` without the call read the variable and the entry).
  - A string function has no parameter list: an argument that is not passed is looked up like any other name, so a global of the same name is used if there is one. An assignment inside a function always makes a local — `G += 1` reads the global `G` and binds a local one.
+ - Two loops. `FOR X IN C` walks a list, a tuple, a string (its characters) or a dict (its entries: `FOR K, V IN D`). `FOR I = A TO B` counts from `A` up to and including `B`; `STEP S` sets the step, a negative one counts down (`FOR I = 10 TO 1 STEP -1`), and a start already past the end runs nothing. `A`, `B` and `S` are integers, each evaluated once. The counter is an ordinary variable (or `O.A`, `L[0]`): the body may assign to it, which moves the loop, and after the loop it holds the first value past the end. There is no `RANGE`: a list of numbers is built with a loop and `APPEND`, a list of N equal values with `[0]*N`. `TO` and `STEP` are reserved words. The step wraps at 32 bits like all integer arithmetic, so a loop whose end is within one step of the largest (or smallest) integer does not end by itself.
  - A tuple of one element is written and shown with a comma: `(9,)`.
  - `STR(X)` is the text `PRINT` shows; `REPR(X)` quotes a string, the way a container shows its items: `['A',1]`. A container that contains itself, or one nested more than about 25 levels deep, shows as `[...]`.
  - Methods. Strings: `S.UPPER()`, `S.LOWER()`, `S.FIND(SUB [, START [, END]])` (the position, or `-1`), `S.SPLIT()` (the words: the runs between spaces and line ends — `\r` or `\n`) and `S.SPLIT(SEP)`, `S.REPLACE(OLD, NEW)`, `SEP.JOIN(LIST)` (a list or tuple of strings), `S.STARTSWITH(P)`, `S.ENDSWITH(P)`, `S.ISALPHA()`, `S.ISDIGIT()`. Lists: `L.APPEND(X)`, `L.POP()`, `L.INSERT(I, X)`. Dicts: `D.KEYS()`, `D.VALUES()`, `P.CREATE()`.
  - `RETURN` outside a function ends the program; `BREAK` and `CONTINUE` outside a loop are syntax errors. `RETURN` takes a value, not an assignment (`RETURN A = 5` is a syntax error). `TRY`, `EXCEPT`, `FINALLY` and `RAISE` are reserved words with nothing behind them yet.
 
-<h6>Multitasking and channels</h6>
+<h6>Two shells, two consoles</h6>
 
-`SPAWN(F)` starts the callable string `F` as a new task and returns at once. Up to four tasks run round-robin: the jiffy IRQ asks for a switch about ten times a second and the interpreter honours it at the next statement boundary, and a task blocked on the keyboard yields to the others. Each task has its own scope, stacks and cursor; the heap is shared.
+Admiral always runs exactly two tasks, and both are shells: each has a fullscreen text console of its own (like two Linux virtual consoles), its own global scope, its own stacks and cursor. They are equals — the second one is started at boot, on the hidden console, and nothing starts or ends a task later. The heap, the disk and the system dict `SYS` are shared.
 
-Scopes are isolated, so values are passed explicitly — except for the system dict `SYS`, which every task sees:
+ - CTRL+C= shows the other console. The hidden one keeps receiving its shell's output and comes back exactly as it was left.
+ - Only the shell of the shown console reads the keyboard: on the hidden one `INPUT`, `GETC()` and `EDIT` wait (without using any CPU time), `KEY()` returns `NONE`.
+ - RUN/STOP breaks what runs on the shown console (error 8), and that shell starts again; the other one runs on.
+ - The two are time-sliced: the jiffy IRQ asks for a switch about ten times a second and the interpreter honours it at the next statement boundary. A shell that waits at its prompt on the hidden console, or sleeps, costs the other one nothing.
+ - `SLEEP(N)` — waits `N` jiffies (1/60 s) without consuming time slices. `SLEEP(0)` just lets the other shell have a turn.
+ - `IMPORT "NAME"` loads the disk library `NAME` into `SYS` unless it is already there. A name not found in a shell's own scopes is looked up in `SYS` last, so after `IMPORT "EDIT"` both shells can call `EDIT(...)` and they share one copy. Assigning `EDIT = ...` only shadows it in that shell; `DEL SYS["EDIT"]` drops the shared copy. Share stateless services this way and `LOAD()` private copies of anything with mutable state. `SYS` is also the one place where the two shells can hand each other a value (`SYS["BOX"] = L`).
+ - `EDIT` draws on the console of the shell that called it and leaves a blank screen behind; the other shell keeps running while you edit.
+ - `BITMAP()` is a machine-wide restart: it wipes the workspace of both shells.
 
- - `IMPORT "NAME"` loads the disk library `NAME` into `SYS` unless it is already there. A name not found in a task's own scopes is looked up in `SYS` last, so after `IMPORT "EDIT"` every task can call `EDIT(...)`, and all of them share one copy. Assigning `EDIT = ...` in a task only shadows it there; `DEL SYS["EDIT"]` drops the shared copy. Share stateless services this way and `LOAD()` private copies of anything with mutable state.
-
- - `SPAWN(F, ENV)` — the dict `ENV` becomes the task's global scope as is. The parent keeps its reference, so everything in it is shared with the task.
- - `SEND(Q, X)` — appends `X` to the list `Q`.
- - `RECV(Q)` — removes and returns the first element of `Q`, blocking (without consuming time slices) while it is empty. RUN/STOP (or `KILL`) breaks a wait that nobody will ever satisfy.
- - `SPAWN()` returns a result channel: the value of the task's last statement, or of its `RETURN`, is sent there when the body ends, so `RECV(T)` joins the task. A task that dies with an error sends the negated error code instead (`-2` for a division by zero), so a join never hangs.
- - `SLEEP(N)` — blocks for `N` jiffies (1/60 s) without consuming time slices.
- - `YIELD()` — gives the rest of the current slice away.
- - `KILL(T)` — asks the task whose result channel is `T` to stop: it breaks (error 8, `BREAK`) at its next statement, even out of a `RECV`, a `SLEEP` or a key wait on a hidden console, and `RECV(T)` then returns `-8`. The task ends even if it runs a shell (see the `SH` restart above). A `T` of a task that already ended is ignored.
- - `TASKS()` — a list with one entry per task slot: the result channel of each active spawned task, `NONE` for a free slot and for task 0 (which has no channel). `KILL(TASKS()[2])` ends task 2.
- - `EXIT(V)` — ends the running task at once, from any depth: `V` (default `NONE`) is sent to its result channel as if the body had returned it, and its console closes. In task 0, `EXIT()` ends the running shell and starts it afresh, silently. Unlike an error, `EXIT` in a spawned task never restarts `SH`.
+Start a long job on one console, press CTRL+C= and go on working on the other:
 
 ```
-Q = []
-D = []
-SPAWN("WHILE 1:\n  SEND(D, RECV(Q) * 2)", <"Q": Q, "D": D>)
-SEND(Q, 21)
-RECV(D)                    # 42
+] LOAD("WTEST")()          # counts for ever; CTRL+C= — the other prompt
+] 2 + 2                    # ...the counter goes on, hidden
+4
 ```
 
-<h6>Consoles</h6>
-
-A console is a fullscreen text screen of its own, like a Linux virtual console. Every task prints on one: at boot there is only console 0, the shell's, and a spawned task prints on its parent's console until it opens its own.
-
- - `CONSOLE()` — gives the running task a console of its own and shows it, blank, with the cursor at the top left (a no-op in a task that already has one). The console is the task: a task has at most one, and it goes away when the task ends.
- - CTRL+C= shows the next console (in task order, wrapping). A hidden console keeps receiving its owner's output in a buffer and comes back exactly as it was left; the screen you leave is kept the same way.
- - Only the owner of the shown console reads the keyboard: elsewhere `INPUT`, `GETC()` and `EDIT` wait, `KEY()` returns `NONE`.
- - RUN/STOP breaks the owner of the shown console only (one press, one task); a task on another console runs on until you switch to it — or `KILL` it from where you are. A task that bound `SH` (like SHWIN) restarts its shell after the break, as task 0 does: RUN/STOP interrupts the running command, `EXIT()` closes the shell.
- - `EDIT` runs on the task's own console (it opens one if needed) and leaves a blank screen behind; the other tasks keep running while you edit.
- - When the shown console's task ends, the next console is shown. Tasks that printed on it move to console 0.
-
-```
-T = SPAWN("CONSOLE()\nWHILE 1:\n  PRINT \"TICK\"\n  SLEEP(60)")
-                           # the ticker's console shows; CTRL+C= brings this one back
-KILL(T)                    # from here, once you are back
-```
-
-`T = SPAWN(LOAD("SHWIN"))` opens a second shell on a console of its own; type `EXIT()` there to close it (or `KILL(T)` from the main shell). `BITMAP(TRUE)` is still a machine-wide mode, not a console.
-
-**Atomicity guarantee.** A task switch only happens between statements, never inside one, so every builtin and method call — `SEND`, `RECV`, `APPEND`, `POP`, a subscript assignment — is atomic with respect to other tasks. No locks exist and none are needed for a single statement; an invariant that spans several statements (read, modify, write) is not protected. `FOR X IN Q` while another task appends is safe: the loop re-reads the length every iteration and may see the new items. Channels are plain lists, so an unread channel grows without bound.
+**Atomicity guarantee.** A switch only happens between statements, never inside one, so every builtin and method call — `APPEND`, `POP`, a subscript assignment — is atomic with respect to the other shell. No locks exist and none are needed for a single statement; an invariant on a shared object that spans several statements (read, modify, write) is not protected.
 
 <h6>Implementation Principles</h6>
 
@@ -121,7 +96,7 @@ KILL(T)                    # from here, once you are back
  - Everything written in pure 6510 assembly (KickAssembler syntax).
  - Memory split, rounded:
    - ~50% heap (data + handles, ~33 KB across the upper-RAM gaps)
-   - 1 KB software root stack (RS) + 1 KB software frame stack (FS)
+   - per shell a 2 KB software frame stack (FS) + a 512-byte software root stack (RS)
    - the rest is interpreter code under $8000
  - Direct one-pass Pratt-parser interpreter — no bytecode, no AST cache. Slow, but compact and obvious.
  - Mark-and-sweep GC handles reference cycles.
@@ -135,7 +110,7 @@ The C64 hands you 64 KB of address space and then immediately covers most half o
  - Floating point is borrowed from BASIC.
  - Disk I/O and keyboard reads are borrowed from KERNAL.
  - I/O page only when we actually need it.
- - The 256-byte 6502 stack carries almost no payload. Admiral has two private software stacks — RS (handle root stack, scanned by GC) and FS (frame stack for calling convention) — living in a per-task block carved from the top of the heap (2 KB + 1 KB for the shell task). The hardware stack only carries 6502 return addresses and the occasional `pha` scratch.
+ - The 256-byte 6502 stack carries almost no payload. Admiral has two private software stacks — RS (handle root stack, scanned by GC) and FS (frame stack for calling convention) — living in a per-task block carved from the top of the heap (2 KB + 512 bytes for each of the two shells). Both are guarded: a recursion that runs too deep, or a comma tuple of more than about 200 items written out in the source, ends in `?ERR 0A`, not in the neighbour's memory. The hardware stack only carries 6502 return addresses and the occasional `pha` scratch.
 
 None of this is novel — every C64 demo coder reaches for the same toolbox. The fun is in stacking the tricks together to mimic Python-like language with limited resources.
 
@@ -145,7 +120,7 @@ This is a personal-fun project, not a polished product:
 
  - The interpreter is one-pass and could be a lot faster.
  - Integers are fixed 32-bit and wrap on overflow (no arbitrary precision); only division by zero traps.
- - Error reporting is minimal. You get a one-byte error code (`?ERR XX`) and a recovery to the prompt; there are no exceptions to catch. In a program of more than one line the line is named too — `?ERR 0B IN 12` is line 12 of the function body (or `EXEC` string) that was running. The codes: `01` out of memory, `02` division by zero, `03` overflow (a float result out of range, `LOG`/`SQRT` of a negative number, `CHR` outside 0..255), `04` lexical (an illegal character, an unterminated string, a malformed number), `05` type (an operand or argument of the wrong type, an unknown method, text that is not a number in `INT`/`FLOAT`), `06` wrong number of arguments, `07` disk, `08` break (RUN/STOP, `KILL`), `09` no free task, `0A` stack overflow, `0B` unbound name, `0C` index (a subscript outside the list/tuple/string, `POP` from an empty list, `DEL` of a key that is not there), `0D` syntax (an unexpected or missing token, two statements on a line without `;`, a positional argument to a string function).
+ - Error reporting is minimal. You get a one-byte error code (`?ERR XX`) and a recovery to the prompt; there are no exceptions to catch. In a program of more than one line the line is named too — `?ERR 0B IN 12` is line 12 of the function body (or `EXEC` string) that was running. The codes: `01` out of memory, `02` division by zero, `03` overflow (a float result out of range, `LOG`/`SQRT` of a negative number, `CHR` outside 0..255), `04` lexical (an illegal character, an unterminated string, a malformed number), `05` type (an operand or argument of the wrong type, an unknown method, text that is not a number in `INT`/`FLOAT`), `06` wrong number of arguments, `07` disk, `08` break (RUN/STOP), `0A` stack overflow, `0B` unbound name, `0C` index (a subscript outside the list/tuple/string, `POP` from an empty list, `DEL` of a key that is not there), `0D` syntax (an unexpected or missing token, two statements on a line without `;`, a positional argument to a string function).
  - Subscripts are checked: `L[I]`, `S[I]` and `L[I] = X` take an integer from `-LEN` to `LEN-1` (negative counts from the end), anything else is error `0C`; slices clip like Python's. `L.INSERT(I, X)` clips too. `TRUE` and `FALSE` count as 1 and 0 in arithmetic. Tuples are immutable and have no methods.
  - A dict literal closes at the first `>` on its own level, so a comparison inside one goes in parentheses (`<"OK": (A > B)>`), and a literal directly followed by `==` needs a space (`<1: 2> == D`).
  - RESTORE pauses everything (red border) until pressed again; that is the only debugger.

@@ -186,7 +186,7 @@ _iab_done:
 
 // -----------------------------------------------------------------------------
 // int_add_f / int_sub_f / int_mul_f / int_mod_f — the binary operation in a
-// V4' frame of its own: W0..W3 / B0..B7 of the caller survive (RANGE, RND and
+// V4' frame of its own: W0..W3 / B0..B7 of the caller survive (RND and
 // int_pow keep state there). Same RS contract: a, b consumed; RV = result.
 // -----------------------------------------------------------------------------
 int_add_f:

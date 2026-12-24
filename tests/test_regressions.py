@@ -102,7 +102,6 @@ def test_float_rom_scratch_misses_console_state(hfp, src):
     from conftest import CON_ON_ZP, CON_VIS_ZP
     m[CON_ON_ZP] = 2
     m[CON_VIS_ZP] = 2
-    m[hfp.sym["t_out"] + 0] = 0          # task 0 keeps printing on console 0
     run_src(hfp, src)
     assert (m[CON_VIS_ZP], m[CON_ON_ZP]) == (2, 2)
 
@@ -113,7 +112,7 @@ def test_float_rom_scratch_misses_console_state(hfp, src):
 def test_dict_keys_values_any_size(h, n):
     """KEYS()/VALUES() used to allocate the list with an 8-bit length: 128
     entries and up wrote past the allocation."""
-    assert out(h, f"D=<>\nFOR I IN RANGE({n}):\n D[I]=I+1\n"
+    assert out(h, f"D=<>\nFOR I=0 TO {n}-1:\n D[I]=I+1\n"
                   "K=D.KEYS()\nV=D.VALUES()\n"
                   f"PRINT LEN(K),\nPRINT K[{n - 1}],\nPRINT V[{n - 1}],\nPRINT V[0]\n",
                max_steps=60_000_000) == [f"{n}{n - 1}{n}1"]
@@ -202,7 +201,7 @@ def test_elif_side_effects_only_until_taken(h):
 
 
 def test_break_in_if_arm_survives_skipped_elif(h):
-    assert out(h, 'FOR I IN RANGE(5):\n IF I==2:\n  BREAK\n ELIF <"A":1>:\n'
+    assert out(h, 'FOR I=0 TO 4:\n IF I==2:\n  BREAK\n ELIF <"A":1>:\n'
                   '  PRINT "X",\n ELSE:\n  PRINT I,\nPRINT "DONE"\n'
                ) == ["XXDONE"]
 
@@ -223,7 +222,7 @@ def test_save_load_long_list(hd, n):
 def test_save_load_many_objects(hd):
     """More than 255 objects: the work list and the id-map were walked with
     8-bit indices (and the id-map with index*2 in Y: 128 was the real limit)."""
-    assert out(hd, 'D=<>\nFOR I IN RANGE(150):\n D[I]=[I,STR(I)]\n'
+    assert out(hd, 'D=<>\nFOR I=0 TO 149:\n D[I]=[I,STR(I)]\n'
                    'SAVE("T",D)\nE=LOAD("T")\n'
                    'PRINT LEN(E),\nPRINT E[149],\nPRINT E[0],\nPRINT E[77][1]\n',
                max_steps=400_000_000) == ["150[149,'149'][0,'0']77"]
@@ -264,39 +263,6 @@ def test_load_unknown_type_is_disk_error(hd):
     data[2] = 0x2B                       # TYPE_SUB: never written by SAVE
     hd.kernal_mock.files[b"T"] = bytes(data)
     assert err(hd, 'X=LOAD("T")\n') == ERR_DISK
-
-
-# --- scheduler -----------------------------------------------------------------
-
-def test_exiting_task_is_not_rerun_while_everyone_else_sleeps(h):
-    """task_exit used to switch to "the next runnable task or ts_cur": with
-    the only other task asleep it re-entered the dead task from its stale
-    stack image, over and over, until the heap ran out."""
-    from test_str import place_str
-    m = h.mpu
-    src = 'SPAWN("CURSOR(0,7)\\nPRINT \\"Z\\"")\nSLEEP(50)\nPRINT "M"\n'
-    h.rs_push(place_str(h, h.scratch, list(src.encode("ascii"))))
-    sentinel = 0xFFFE
-    for b in (sentinel >> 8, sentinel & 0xFF):
-        m.memory[0x0100 + m.sp] = b
-        m.sp = (m.sp - 1) & 0xFF
-    m.pc = h.sym["parser_eval"]
-    boots = 0
-    for i in range(3_000_000):
-        if m.pc == sentinel + 1:
-            break
-        assert m.pc != h.sym["error_handler"], f"panic ${m.memory[ERROR_CODE_ZP]:02X}"
-        if m.pc == h.sym["task_bootstrap"]:
-            boots += 1
-        if i == 600_000:                 # no IRQ in py65: end the SLEEP by hand
-            assert boots == 1 and m.memory[h.sym["t_state"] + 1] == 0
-            m.memory[h.sym["t_wake_lo"]] = 0
-            m.memory[h.sym["t_wake_hi"]] = 0
-        m.step()
-    else:
-        raise AssertionError("did not finish")
-    assert boots == 1
-    assert [t for t in map(_text, screen_rows(h)) if t] == ["M", "Z"]
 
 
 # --- operand and argument types -------------------------------------------------
@@ -445,38 +411,6 @@ def test_float_of_text(hfp):
                     'PRINT FLOAT(" 7"),\nPRINT 1.+.5\n') == ["2.5-250.07.01.5"]
 
 
-def test_spawn_that_runs_out_of_memory_keeps_its_block(h):
-    """SPAWN took the block first and allocated the channel and the scope
-    after: an ERR_OOM in between lost the block for good."""
-    from test_str import place_str
-    m = h.mpu.memory
-    NEXT_HANDLE = 0x20
-    src = place_str(h, h.scratch, list(b'T=SPAWN("X=1")'))
-    h.rs_push(src)
-    h.mpu.pc = h.sym["parser_eval"]
-    stop = h.sym["_bsp_have_blk"]
-    for _ in range(3_000_000):
-        if h.mpu.pc == stop:
-            break
-        h.mpu.step()
-    else:
-        raise TimeoutError("SPAWN never got its block")
-    carved = h.read_word(NEXT_HANDLE)
-    assert h.read_word(h.sym["tb_free"]) == carved      # still on the list
-    # ... the channel allocation fails here: the panic abandons the SPAWN.
-    h.mpu.pc = h.sym["panic_oom"]
-    panic = h.sym["error_handler"]
-    for _ in range(1000):
-        if h.mpu.pc == panic:
-            break
-        h.mpu.step()
-    assert h.read_word(h.sym["tb_free"]) == carved
-    # The next SPAWN uses that block instead of carving another one.
-    assert out(h, 'T=SPAWN("X=1")\nPRINT RECV(T)\n') == ["NONE"]
-    assert h.read_word(NEXT_HANDLE) <= carved
-    assert carved - h.read_word(NEXT_HANDLE) < 0x400    # handles only, no block
-
-
 # --- lexer rewrite: block skip, loop snapshots ---------------------------------
 
 @pytest.mark.parametrize("src,want", [
@@ -486,7 +420,7 @@ def test_spawn_that_runs_out_of_memory_keeps_its_block(h):
     # the first taken arm ends the chain: later arms are skipped too
     ('IF 1:\n    PRINT "A"\nELIF 1:\n    PRINT "B"\nELSE:\n    PRINT "C"\nPRINT "D"\n', ["A", "D"]),
     # a skipped block that closes two levels at once
-    ('FOR I IN RANGE(2):\n    IF I==9:\n        PRINT "NO"\nPRINT "END"\n', ["END"]),
+    ('FOR I=0 TO 1:\n    IF I==9:\n        PRINT "NO"\nPRINT "END"\n', ["END"]),
     # ... and one that runs to the end of the source, with and without a line end
     ('IF 1:\n    PRINT "A"\n    IF 0:\n        PRINT "B"\n', ["A"]),
     ('IF 1:\n    PRINT "A"\n    IF 0:\n        PRINT "B" ', ["A"]),
@@ -513,10 +447,10 @@ def test_skipped_block_is_not_lexed(h):
     ('N=0\nI=0\nWHILE I<4:\n    I+=1\n    IF I==2:\n        CONTINUE\n    J=0\n'
      '    WHILE J<3:\n        J+=1\n        IF J==2:\n            BREAK\n        N+=10\n    N+=1\nPRINT N, I\n',
      ["33 4"]),
-    ('S=0\nFOR A IN RANGE(4):\n    FOR B IN RANGE(3):\n        IF B==1:\n            CONTINUE\n'
+    ('S=0\nFOR A=0 TO 3:\n    FOR B=0 TO 2:\n        IF B==1:\n            CONTINUE\n'
      '        S+=A*B\n    IF A==2:\n        BREAK\nPRINT S\n', ["6"]),
     # a function body with a loop that returns from inside it
-    ('F="FOR K IN RANGE(9):\\n    IF K==N:\\n        RETURN K*2\\nRETURN -1"\n'
+    ('F="FOR K=0 TO 8:\\n    IF K==N:\\n        RETURN K*2\\nRETURN -1"\n'
      'PRINT F(N=3), F(N=20)\n', ["6 -1"]),
 ])
 def test_loop_snapshots(h, src, want):

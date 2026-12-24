@@ -18,7 +18,7 @@
 //     accessed with the lds/sts/ldws/stws/cmpws/cmpss/movss/incws/decws
 //     macros (all clobber Y — re-load Y after them where it was live);
 //   - kernel calls ONLY through sys.inc SYS_* slots; the allocating ones
-//     (GATE: SYS_STR_ALLOC, SYS_HEAP_REALLOC, SYS_KBD_GETCHAR, SYS_CONSOLE)
+//     (GATE: SYS_STR_ALLOC, SYS_HEAP_REALLOC, SYS_KBD_GETCHAR)
 //     through scall(), since their GC may move this very payload under us.
 //
 // CODE ABI (parser.asm _llp_code_call): B6 = argc (0..1), W1 = seed STR,
@@ -74,10 +74,8 @@ entry:
     locals_alloc(EDIT_STATE_SIZE)     // SB = our state block (on this task's FS)
     lda B6
     sts(edit_argc)
-    // The editor takes the whole screen: the task's own console (a no-op in
-    // a task that already owns one, e.g. the REPL's). Other consoles stay
-    // reachable with CTRL+C= while we wait for keys.
-    scall(SYS_CONSOLE)
+    // The editor takes the whole screen — the task's own console. The other
+    // console stays reachable with CTRL+C= while we wait for keys.
     lds(edit_argc)
     tax                               // Z := (argc == 0)
     beq _bedit_no_arg
@@ -175,9 +173,9 @@ _bedit_loop:
     jsr SYS_SCREEN_SHOW_CURSOR
 
 _bedit_poll:
-    // The kernel's key wait: other tasks run (and may GC — hence scall)
-    // while we wait, and only the shown console's owner gets keys. While
-    // ours is hidden every draw lands in its buffer, so nothing is
+    // The kernel's key wait: the other task runs (and may GC — hence scall)
+    // while we wait, and only the shown console's task gets keys. While
+    // ours is hidden every draw lands in its hidden cells, so nothing is
     // repainted when it comes back.
     scall(SYS_KBD_GETCHAR)
     pha

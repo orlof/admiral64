@@ -118,7 +118,7 @@ ERR_NAME = 0x0B
 # scratch objects tests hand-place (place_str & co. at `h.scratch + off`) and
 # pins HEAP_BASE just above it; place_* assert both bounds. Read the live
 # values from the harness (h.heap_base, h.handle_top, h.fs_end, h.rs_end)
-# rather than from constants — the task-0 block is carved below the ceiling
+# rather than from constants — the task area is carved below the ceiling
 # at boot, so the first handle is NOT at HEAP_HANDLE_START.
 HEAP_HANDLE_START = 0xFFF8
 TEST_SCRATCH_SIZE = 0x1100
@@ -701,7 +701,7 @@ class Harness:
     sym: dict[str, int]
     kernal_mock: KernalDiskMock | None = None
     # Boot-time layout, recorded by _boot(): data floor, first-handle
-    # ceiling (below task 0's block), and task 0's empty FSP / RSP.
+    # ceiling (below the task area), and task 0's empty FSP / RSP.
     heap_base: int = 0
     handle_top: int = 0
     fs_end: int = 0
@@ -888,8 +888,9 @@ class Harness:
 def _boot(harness: Harness, heap_base: int | None = -1) -> None:
     """Run the kernel's boot-time memory setup (same order as admiral.asm):
     _heap_apply -> [relocate HEAP_BASE] -> alloc_init -> task_boot0 (carve
-    task 0's block, set FSP/FP/RSP) -> rnd_init -> task_init. Records the
-    resulting layout on the harness."""
+    the task area, set FSP/FP/RSP) -> rnd_init -> task_init. Records the
+    resulting layout on the harness. Task 1 is NOT created (shell_main does
+    that on the machine): a test that wants the second task calls boot1()."""
     harness.call("_heap_apply")  # HEAP_BASE/HEAP_TOP from GFX_CONFIG
     if heap_base == -1:
         heap_base = harness.scratch + TEST_SCRATCH_SIZE
@@ -1169,9 +1170,16 @@ def seed_gfx(h: "Harness", records: dict[bytes, bytes]) -> "Harness":
 # Shared helpers for the task / console / keyboard tests.
 #
 # py65 caveats: no IRQ runs (tests poke CON_VIS / t_brk / TASK_SWITCH_PENDING
-# by hand, or run irq_handler once with test_task._irq); $D800 colour RAM is
-# plain RAM here (only the fill is checked; the handle table must stay
-# outside $D800-$DBFF, see the py65-colour-ram-overlap note).
+# by hand, run irq_handler once with irq(), or use run_preempted); $D800
+# colour RAM is plain RAM here (only the fill is checked; the handle table
+# must stay outside $D800-$DBFF, see the py65-colour-ram-overlap note).
+#
+# The second task: _boot() leaves task 0 alone, as the kernel is until
+# shell_main runs. boot1(h, src) creates task 1 and makes src its shell (SH
+# in its own root scope), so its first turn runs src once: a body that ends
+# — or panics — without reading a key trips the shell-retry guard, and the
+# task then parks in shell_run's "?SH" key wait, which on the hidden console
+# is not runnable. turn(h) gives task 1 the CPU until it next gives way.
 # =============================================================================
 
 SCREEN = 0x0400
@@ -1180,6 +1188,10 @@ CON = "CON"
 CON_VIS_ZP = 0x4B                # defs.asm (.const: not in the symbol file)
 CON_ON_ZP = 0x4C
 _ZP_NAMES = {"CON_VIS": CON_VIS_ZP, "CON_ON": CON_ON_ZP}
+TASK_BLOCK_SIZE = 0x0A00         # defs.asm: FS 2 KB + RS 512
+TB_FS_SIZE = 0x0800
+IMG_ZPSAVE = 0x100               # the context image inside the rest image
+TASK1_SRC_OFF = 0x0A00           # boot1's source, inside the scratch window
 
 
 def sym(h, name):
@@ -1203,23 +1215,131 @@ def poke(h, name, value, i=0):
     h.mpu.memory[sym(h, name) + i] = value
 
 
-def con_buf(h, task):
-    """Payload address of task's console buffer (t_scr), or None."""
-    hnd = mem(h, "t_scr_lo", task) | (mem(h, "t_scr_hi", task) << 8)
-    if not hnd:
-        return None
-    return h.read_word(hnd) + 2          # H_PTR + O_HEADER
+def task_blk(h, task):
+    """Base of task's stack block (= its FS floor)."""
+    return mem(h, "t_blk_lo", task) | (mem(h, "t_blk_hi", task) << 8)
+
+
+def rest_image(h):
+    """The rest image: HW stack (256) then context of the task not running."""
+    return mem(h, "ts_img_lo") | (mem(h, "ts_img_hi") << 8)
+
+
+def hidden_cells(h):
+    """Address of the hidden console's 1000 cells."""
+    return (mem(h, "con_base_lo") | (mem(h, "con_base_hi") << 8)) + 2
 
 
 def con_rows(h, task):
     """The 25 rows of task's console as it is stored: $0400 while shown,
-    else its buffer."""
+    else the hidden cells."""
     if mem(h, "CON_ON") == task:
         return screen_rows(h)
-    base = con_buf(h, task)
-    assert base is not None, f"task {task} has no console buffer"
+    base = hidden_cells(h)
     m = h.mpu.memory
     return [bytes(m[base + r * 40:base + r * 40 + 40]) for r in range(25)]
+
+
+def root_scope(h, task):
+    """The task's root scope: the handle it keeps at the bottom of its RS."""
+    return h.read_word(task_blk(h, task) + TASK_BLOCK_SIZE - 2)
+
+
+def boot1(h, src=None):
+    """Create task 1 (task_boot1). With src, bind it as SH in task 1's root
+    scope: its first turn runs src as its shell."""
+    from test_str import place_str
+    h.call("task_boot1", max_steps=200_000)
+    assert mem(h, "ts_two") == 1
+    if src is not None:
+        assert len(src) < 0xF80 - TASK1_SRC_OFF - 16     # below the Keys stub
+        handle = place_str(h, h.scratch + TASK1_SRC_OFF, list(src.encode("ascii")))
+        h.rs_push(root_scope(h, 1))
+        h.rs_push(h.sym["STR_SH_NAME"])
+        h.rs_push(handle)
+        h.call("dict_set", max_steps=200_000)
+
+
+def turn(h, max_steps=15_000_000, panics=False):
+    """task_switch from task 0: the other task runs until it gives way (or
+    not at all when it cannot run). Also serves a pending console switch.
+    panics=True lets task 1 go through error_handler on the way (needs a
+    fixture with the KERNAL mock: error_handler closes disk channels)."""
+    assert mem(h, "ts_cur") == 0
+    if not panics:
+        h.call("task_switch", max_steps=max_steps)
+    else:
+        m = h.mpu
+        for b in (0xFF, 0xFE):
+            m.memory[0x0100 + m.sp] = b
+            m.sp = (m.sp - 1) & 0xFF
+        m.pc = h.sym["task_switch"]
+        for _ in range(max_steps):
+            if m.pc == 0xFFFF:
+                break
+            if h.kernal_mock is not None and h.kernal_mock.step_hook():
+                continue
+            m.step()
+        else:
+            raise TimeoutError(f"pc=${m.pc:04X}")
+    assert mem(h, "ts_cur") == 0
+
+
+def irq(h):
+    """Run irq_handler once as the hardware would (RTI frame), with KERNAL
+    SCNKEY stubbed to RTS (py65 has no keyboard)."""
+    h.mpu.memory[0xEA87] = 0x60                       # KERNAL_SCNKEY -> rts
+    sentinel = 0xFFFE
+    for b in ((sentinel >> 8) & 0xFF, sentinel & 0xFF, 0x00):   # PC hi, PC lo, P
+        h.mpu.memory[0x0100 + h.mpu.sp] = b
+        h.mpu.sp = (h.mpu.sp - 1) & 0xFF
+    h.mpu.pc = h.sym["irq_handler"]
+    for _ in range(5_000):
+        if h.mpu.pc == sentinel:
+            return
+        h.mpu.step()
+    raise TimeoutError
+
+
+def keys_row7(h, pressed_bits):
+    """What irq_handler reads from keyboard row 7 (bit 7 RUN/STOP, bit 5 C=,
+    bit 2 CTRL): it selects the row, reads PRB and inverts — a pressed key
+    is a 0 bit."""
+    h.mpu.memory[0xDC01] = (~pressed_bits) & 0xFF
+
+
+def run_preempted(h, src, every=5_000, max_steps=60_000_000, ticks=False):
+    """run_through_panics with a stand-in for the time-slice IRQ: every
+    `every` steps TASK_SWITCH_PENDING is set, so a busy loop gets preempted
+    at its next statement boundary as it would on the C64. ticks=True also
+    counts the SLEEP timers down, one jiffy per `every` steps."""
+    from test_str import place_str
+    handle = place_str(h, h.scratch, list(src.encode("ascii")))
+    h.rs_push(handle)
+    sentinel = 0xFFFE
+    h.mpu.memory[0x0100 + h.mpu.sp] = (sentinel >> 8) & 0xFF
+    h.mpu.sp = (h.mpu.sp - 1) & 0xFF
+    h.mpu.memory[0x0100 + h.mpu.sp] = sentinel & 0xFF
+    h.mpu.sp = (h.mpu.sp - 1) & 0xFF
+    h.mpu.pc = h.sym["parser_eval"]
+    pend = h.sym["TASK_SWITCH_PENDING"]
+    lo, hi = h.sym["t_wake_lo"], h.sym["t_wake_hi"]
+    m = h.mpu.memory
+    for i in range(max_steps):
+        if h.mpu.pc == sentinel + 1:
+            return
+        if i % every == 0:
+            m[pend] = 1
+            if ticks:
+                for t in (0, 1):
+                    w = m[lo + t] | (m[hi + t] << 8)
+                    if w:
+                        w -= 1
+                        m[lo + t], m[hi + t] = w & 0xFF, w >> 8
+        if h.kernal_mock is not None and h.kernal_mock.step_hook():
+            continue
+        h.mpu.step()
+    raise TimeoutError(f"pc=${h.mpu.pc:04X}")
 
 
 def run_src(h, src, max_steps=15_000_000):
@@ -1269,7 +1389,7 @@ def q(src: str) -> str:
 
 class Spin:
     """Keys script entry: run fn at the next key-wait loop entry (whichever
-    task's; also one that is not the shown console's owner)."""
+    task's; also the hidden console's)."""
 
     def __init__(self, fn=lambda: None):
         self.fn = fn

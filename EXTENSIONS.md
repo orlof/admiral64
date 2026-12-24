@@ -125,8 +125,8 @@ discard the result — see how the wrappers in `examples/hires.admiral` end with
    collector, and compaction moves heap payloads — the one you are editing,
    and **your own code's**. Nothing is pinned. Two consequences:
    - Slots marked `GATE` in `src/sys.inc` (`SYS_STR_ALLOC`,
-     `SYS_ARRAY_REPEAT`, `SYS_HEAP_REALLOC`, `SYS_CONSOLE`,
-     `SYS_KBD_GETCHAR` (other tasks run, and may collect, while it waits), the
+     `SYS_ARRAY_REPEAT`, `SYS_HEAP_REALLOC`,
+     `SYS_KBD_GETCHAR` (the other task runs, and may collect, while it waits), the
      `SYS_DICT_*`/`SYS_LIST_*`/`SYS_ALLOC*` services) may
      allocate and must be
      called with `scall(SYS_X)` (= `jsr SYS_GATE ; .word SYS_X`), never a
@@ -299,10 +299,10 @@ M.TEXT(COL=5, ROW=3, S="HI", INK=2, BG=0)  -- ink/bg 0..3; 3-MC-px-wide glyphs
 Everything above describes `CODE()`-framed blobs you write by hand. Larger
 extensions are assembled from source with KickAssembler and shipped as
 **plugin images** by `tools/build_plugin.py` (`SORT = LOAD("SORT")`,
-`IMPORT "EDIT"` to share one copy between tasks). They use the exact same frame and dispatch path,
+`IMPORT "EDIT"` to share one copy between the two tasks). They use the exact same frame and dispatch path,
 and the same rule: the payload is **position-independent and read-only**.
 No fixups, no relocation, no self-modification — one copy may be executing
-in several tasks at once.
+in both tasks at once.
 
 ### Payload layout
 
@@ -355,14 +355,14 @@ are free for plugins.
 ### The screen
 
 Text output goes to the running task's console: the screen while that
-console is the shown one, else a buffer in the heap. A plugin must therefore
+console is the shown one, else the hidden console's cells. A plugin must therefore
 write text through the `SYS_SCREEN_*` slots and `SYS_SCR_ROW_W2_A` (W2 = the
 row's base wherever it lives) rather than into `$0400` directly — unless it
 has just received a key from `SYS_KBD_GETCHAR`, which only the shown
-console's owner gets (`plugins/edit.asm` scrolls `$0400` in place that way).
-A whole-screen plugin opens a console of its own with `scall(SYS_CONSOLE)`
-(blank, shown; a no-op when the task already owns one) and may simply leave
-it: the console belongs to the task and ends with it.
+console's task gets (`plugins/edit.asm` scrolls `$0400` in place that way).
+A whole-screen plugin simply draws: each of the two tasks has a console of
+its own, always. (`SYS_CONSOLE`, the slot a task once asked for a console
+with, is kept in the table and does nothing.)
 
 ### Calling convention (one ABI for everything)
 
@@ -400,10 +400,10 @@ Build: `python3 tools/build_plugin.py plugins/foo.asm build/plugin_foo.bin`
 
 `EDIT` is a plugin: a gap-buffer editor whose whole state (103 bytes,
 clipboard included) lives in an FS-locals block, whose text buffer is an
-RS-rooted string grown with `SYS_HEAP_REALLOC`, and which takes the screen
-with `scall(SYS_CONSOLE)`. It waits for keys through `SYS_KBD_GETCHAR`, so
-the other tasks run — and may collect — while it waits; it re-derives its
-buffer pointers from the handle after every key. `IMPORT "EDIT"` makes it
-available to every task through `SYS`.
+RS-rooted string grown with `SYS_HEAP_REALLOC`, and which draws on the
+console of the task that called it. It waits for keys through
+`SYS_KBD_GETCHAR`, so the other task runs — and may collect — while it
+waits; it re-derives its buffer pointers from the handle after every key.
+`IMPORT "EDIT"` makes it available to both tasks through `SYS`.
 (`make` does this for every `plugins/*.asm` and writes each record to the
 disk image as a SEQ file named after the source).

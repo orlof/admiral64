@@ -198,3 +198,83 @@ Where savings might still come from (seen while reading, not measured): merging
 `_bstr_list` / `_bstr_tuple` into one table-driven opener and the hand-rolled
 element fetch in `_bstr_render_seq` (builtins.asm); the `lda / jsr
 screen_put_char` pairs that print `?ERR ` and ` IN ` (admiral.asm).
+
+## Open: integer overflow — the counting loop, and the language (2026-12-24)
+
+Recorded on the day `FOR T = A TO B [STEP S]` replaced `RANGE` (kernel 23 130
+bytes, top `$6259`, heap from `$6300`, 167 bytes to the page end). **Not fixed,
+by the user's decision: the fix depends on a question about the whole
+language, below.**
+
+### The problem (observed in py65)
+
+The loop's step is an ordinary integer addition, and integers wrap at 32 bits
+(`fixed-32-integers.md`, "Confirmed semantics"). When `counter + STEP` does not
+fit, the counter wraps to the other end of the range, is on the near side of
+`END` again, and the loop goes on:
+
+| Source | Result |
+|---|---|
+| `FOR T = 2147483646 TO 2147483647: ...` | never ends by itself: after `2147483647` the counter is `-2147483648` |
+| `FOR T = 2147483000 TO 2147483600 STEP 500: ...` | the same (`2147483500 + 500` wraps) |
+| `FOR T = -2147483647 TO -2147483648 STEP -1: ...` | the same, downwards |
+
+So does any loop whose `END` is less than one `STEP` away from the end of the
+INT range, and a body that assigns such a value to the counter. RUN/STOP breaks
+it. The removed `RANGE` ended its list at that point instead.
+`tests/test_builtin_round.py` (`test_for_to`, the case with `N==4: BREAK`)
+pins the wrap as it is now: a fix changes that test.
+
+### Fixing the loop alone
+
+One test covers both directions: the 6510's V flag after the last `adc` of the
+sum. `int_add` loses it today — it goes straight on to `alloc_int_b0`. Two
+ways to get at it (estimates from reading the code, not assembled):
+
+| Way | Bytes (est.) | Cost elsewhere |
+|---|---|---|
+| The 4-byte add becomes a subroutine that `int_add` and the loop both call; the loop looks at V before it allocates | 25–30 | every integer addition in the language: +12 cycles (about 2 %) |
+| The loop gets its own copy of the add (`int_enter2`, 25 bytes of `adc`, `bvs`, `alloc_int_b0`) | about 40 | none |
+
+Either fits the page; the loop's iteration grows by less than 20 cycles.
+
+What should happen on overflow — the recommendation given was **end the
+loop**, not raise an error:
+
+- The true next value is past `END` in the step's direction whenever the sum
+  does not fit, so the loop has visited all of its values: `FOR T = X TO
+  2147483647` is a well-defined loop, and an error would kill it only after
+  all the work is done.
+- It matches the rest of the language as it stands (integers wrap, only
+  division by zero traps): an `ERR_OVERFLOW` here would be the only integer
+  overflow error there is.
+- It is what `RANGE` did.
+
+Its one wart: after such a loop the counter cannot be "the first value past
+`END`" (there is none) — it would keep its last value.
+
+### The question this waits for (user, 2026-12-24)
+
+**Should every integer operation in the language be overflow-checked?** The
+answer decides the fix:
+
+- **No — integers keep wrapping** (the decision recorded in
+  `fixed-32-integers.md`: smallest, hardware-native, bit and hash idioms
+  work). Then the loop is the special case: fix it alone, as above, and end
+  the loop quietly.
+- **Yes — overflow becomes `ERR_OVERFLOW` everywhere.** Then the loop needs
+  nothing of its own: its step goes through the checked `int_add` and the
+  only decision left is whether the loop turns that error into its normal end
+  (reasons above) or lets it through. What "everywhere" covers — the first
+  plan for 32-bit integers already listed it, per routine
+  (`fixed-32-integers.md`, the implementation table): `+` and `-` (V after
+  the chain), unary minus and `ABS` of `-2147483648`, `*` (the high 32 bits
+  of the product), `**` (each multiply), `<<` (bits shifted out), `INT(float)`
+  out of range, and literals that do not fit (`0xFFFFFFFF` is `-1` today).
+  Not estimated. It also changes visible behaviour that is documented and
+  tested as wrapping (README "Status & Caveats", `INT(1E10)`, the hash-style
+  uses of `*` and `<<`), and it would settle the finding above that
+  `2147483647 + 1 == 2147483647 + 1.0` is `FALSE`.
+
+Nothing is decided and nothing is implemented.
+

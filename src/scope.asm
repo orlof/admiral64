@@ -48,8 +48,8 @@ _sd_have:
 // -----------------------------------------------------------------------------
 // scope_new_root — a fresh empty root scope: CURRENT_SCOPE = ROOT_SCOPE = new
 // dict, pushed on RS (the caller's GC root for it), METHOD_RECEIVER cleared.
-// Used by shell_main and the test harness (SPAWN builds its scope into the new
-// task's saved registers instead). Clobbers A, X, Y, RV.
+// Used by shell_main and the test harness (task_boot1 builds task 1's scope
+// into the rest image instead). Clobbers A, X, Y, RV.
 // -----------------------------------------------------------------------------
 scope_new_root:
     jsr dict_alloc                   // RV = empty dict

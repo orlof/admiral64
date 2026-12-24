@@ -70,6 +70,6 @@ jmp alloc_inline_int                // 46 SYS_ALLOC_INLINE_INT
 jmp _fs_push_ax                     // 47 SYS_FS_PUSH_AX
 jmp kbd_getchar                     // 48 SYS_KBD_GETCHAR
 jmp sys_task_cur                    // 49 SYS_TASK_CUR
-jmp con_open                        // 50 SYS_CONSOLE
+jmp con_open                        // 50 SYS_CONSOLE (an rts)
 
 .if (* != SYS_TAB_END) .error "systab size drifted — table must end at SYS_TAB_END"

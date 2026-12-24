@@ -66,12 +66,13 @@ KEYWORDS = [
     ("EXCEPT",   "TK_EXCEPT"),
     ("FINALLY",  "TK_FINALLY"),
     ("RAISE",    "TK_RAISE"),
+    ("TO",       "TK_TO"),
+    ("STEP",     "TK_STEP"),
 ]
 
 # (admiral-source name, kickass impl label).
 BUILTINS = [
     ("LEN",     "builtin_len"),
-    ("RANGE",   "builtin_range"),
     ("CHR",     "builtin_chr"),
     ("ORD",     "builtin_ord"),
     ("STR",     "builtin_str"),
@@ -104,15 +105,7 @@ BUILTINS = [
     ("SAVE",    "builtin_save"),
     ("DIR",     "builtin_dir"),
     ("RM",      "builtin_rm"),
-    ("SPAWN",   "builtin_spawn"),
-    ("YIELD",   "builtin_yield"),
-    ("SEND",    "builtin_send"),
-    ("RECV",    "builtin_recv"),
     ("SLEEP",   "builtin_sleep"),
-    ("KILL",    "builtin_kill"),
-    ("TASKS",   "builtin_tasks"),
-    ("EXIT",    "builtin_exit"),
-    ("CONSOLE", "builtin_console"),
     ("SIN",     "builtin_sin"),
     ("COS",     "builtin_cos"),
     ("SQRT",    "builtin_sqrt"),

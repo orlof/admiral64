@@ -4,22 +4,22 @@ from __future__ import annotations
 
 from conftest import W0, W1, FSP_ZP, RSP_ZP, NEXT_HANDLE_ZP
 
-# Task 0's stacks live in its task block, carved from the handle end at boot
-# (task_boot0): FS first, RS on top of it, RS end = block end = the handle
-# ceiling before the carve.
-TASK0_BLOCK_SIZE = 0xD9C
-TB_STACKS = 0x19C
-TASK0_FS_SIZE = 0x800
+# Task 0's stacks are its block in the task area, carved from the handle end
+# at boot (task_boot0): FS first, RS on top of it, RS end = block end = the
+# handle ceiling before the carve. (The rest of the area: test_task.py.)
+TASK_BLOCK_SIZE = 0xA00
+TB_FS_SIZE = 0x800
+
 
 
 # --- Init --------------------------------------------------------------------
 
-def test_boot_carves_task0_block_below_handle_ceiling(h):
+def test_boot_puts_task0s_stacks_at_the_top_of_the_task_area(h):
     blk = h.mpu.memory[h.sym["t_blk_lo"]] | (h.mpu.memory[h.sym["t_blk_hi"]] << 8)
-    assert blk == 0xFFF8 - TASK0_BLOCK_SIZE
-    assert h.read_word(NEXT_HANDLE_ZP) == blk          # handles start below it
-    assert h.rs_end == blk + TASK0_BLOCK_SIZE
-    assert h.fs_end == blk + TB_STACKS + TASK0_FS_SIZE
+    assert blk == 0xFFF8 - TASK_BLOCK_SIZE
+    assert h.read_word(NEXT_HANDLE_ZP) < blk           # the other parts sit below it
+    assert h.rs_end == blk + TASK_BLOCK_SIZE
+    assert h.fs_end == blk + TB_FS_SIZE
 
 
 def test_boot_sets_rsp_to_rs_end(h):
@@ -107,10 +107,10 @@ def test_python_rs_push_is_visible_to_asm_pop(h):
 
 def test_preamble_panics_when_fs_runs_below_the_block_floor(h):
     """A V4' call whose frame would land under this task's FS floor (the
-    switch images and the handle table live there) panics ERR_STACK."""
+    other task's stacks, or the handle table, live there) panics ERR_STACK."""
     from conftest import ERROR_CODE_ZP
     floor = h.read_word(h.sym["fs_floor"])
-    assert floor == h.fs_end - TASK0_FS_SIZE
+    assert floor == h.fs_end - TB_FS_SIZE
     h.write_word(FSP_ZP, floor + 200)                            # room for a few frames
     h.call("dict_alloc")                                        # fits
     h.write_word(FSP_ZP, floor + 10)

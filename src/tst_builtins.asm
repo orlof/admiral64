@@ -3,11 +3,11 @@
 //     .byte len, chars 1 .. len-1, payload
 // in the bucket of its first letter; a 0 ends a bucket.
 
-// Keywords: 25 names, 165 bytes. kw_idx[letter - 'A'] = the bucket's
+// Keywords: 27 names, 174 bytes. kw_idx[letter - 'A'] = the bucket's
 // offset from kw_idx (0 = none); the lexer takes the index length from
 // kw_tab - kw_idx.
 kw_idx:
-    .byte kw_A - kw_idx, kw_B - kw_idx, kw_C - kw_idx, kw_D - kw_idx, kw_E - kw_idx, kw_F - kw_idx, 0, 0, kw_I - kw_idx, 0, 0, 0, 0, kw_N - kw_idx, kw_O - kw_idx, kw_P - kw_idx, 0, kw_R - kw_idx, 0, kw_T - kw_idx, 0, 0, kw_W - kw_idx
+    .byte kw_A - kw_idx, kw_B - kw_idx, kw_C - kw_idx, kw_D - kw_idx, kw_E - kw_idx, kw_F - kw_idx, 0, 0, kw_I - kw_idx, 0, 0, 0, 0, kw_N - kw_idx, kw_O - kw_idx, kw_P - kw_idx, 0, kw_R - kw_idx, kw_S - kw_idx, kw_T - kw_idx, 0, 0, kw_W - kw_idx
 kw_tab:
 kw_A:
     .byte 3, $4E, $44, TK_AND   // AND
@@ -53,9 +53,13 @@ kw_R:
     .byte 6, $45, $54, $55, $52, $4E, TK_RETURN   // RETURN
     .byte 5, $41, $49, $53, $45, TK_RAISE   // RAISE
     .byte 0
+kw_S:
+    .byte 4, $54, $45, $50, TK_STEP   // STEP
+    .byte 0
 kw_T:
     .byte 4, $52, $55, $45, TK_TRUE   // TRUE
     .byte 3, $52, $59, TK_TRY   // TRY
+    .byte 2, $4F, TK_TO   // TO
     .byte 0
 kw_W:
     .byte 5, $48, $49, $4C, $45, TK_WHILE   // WHILE
@@ -63,13 +67,13 @@ kw_W:
 kw_end:
 .errorif kw_end - kw_idx > 256, "kw_idx holds 8-bit offsets"
 
-// Builtins: 50 names, 369 bytes. builtin_idx_lo/hi[letter - 'A'] =
+// Builtins: 41 names, 303 bytes. builtin_idx_lo/hi[letter - 'A'] =
 // the bucket's address (high byte 0 = none); builtin_lookup takes the index
 // length from builtin_idx_hi - builtin_idx_lo.
 builtin_idx_lo:
-    .byte <bi_A, <bi_B, <bi_C, <bi_D, <bi_E, <bi_F, <bi_G, <bi_H, <bi_I, 0, <bi_K, <bi_L, <bi_M, 0, <bi_O, <bi_P, 0, <bi_R, <bi_S, <bi_T, 0, 0, <bi_W, 0, <bi_Y
+    .byte <bi_A, <bi_B, <bi_C, <bi_D, <bi_E, <bi_F, <bi_G, <bi_H, <bi_I, 0, <bi_K, <bi_L, <bi_M, 0, <bi_O, <bi_P, 0, <bi_R, <bi_S, <bi_T, 0, 0, <bi_W
 builtin_idx_hi:
-    .byte >bi_A, >bi_B, >bi_C, >bi_D, >bi_E, >bi_F, >bi_G, >bi_H, >bi_I, 0, >bi_K, >bi_L, >bi_M, 0, >bi_O, >bi_P, 0, >bi_R, >bi_S, >bi_T, 0, 0, >bi_W, 0, >bi_Y
+    .byte >bi_A, >bi_B, >bi_C, >bi_D, >bi_E, >bi_F, >bi_G, >bi_H, >bi_I, 0, >bi_K, >bi_L, >bi_M, 0, >bi_O, >bi_P, 0, >bi_R, >bi_S, >bi_T, 0, 0, >bi_W
 bi_A:
     .byte 3, $42, $53, >builtin_abs, <builtin_abs   // ABS
     .byte 4, $54, $41, $4E, >builtin_atan, <builtin_atan   // ATAN
@@ -83,7 +87,6 @@ bi_C:
     .byte 3, $4D, $50, >builtin_cmp, <builtin_cmp   // CMP
     .byte 4, $4F, $44, $45, >builtin_code, <builtin_code   // CODE
     .byte 6, $55, $52, $53, $4F, $52, >builtin_cursor, <builtin_cursor   // CURSOR
-    .byte 7, $4F, $4E, $53, $4F, $4C, $45, >builtin_console, <builtin_console   // CONSOLE
     .byte 3, $4F, $53, >builtin_cos, <builtin_cos   // COS
     .byte 0
 bi_D:
@@ -91,7 +94,6 @@ bi_D:
     .byte 0
 bi_E:
     .byte 4, $58, $45, $43, >builtin_exec, <builtin_exec   // EXEC
-    .byte 4, $58, $49, $54, >builtin_exit, <builtin_exit   // EXIT
     .byte 3, $58, $50, >builtin_exp, <builtin_exp   // EXP
     .byte 0
 bi_F:
@@ -112,7 +114,6 @@ bi_I:
     .byte 0
 bi_K:
     .byte 3, $45, $59, >builtin_key, <builtin_key   // KEY
-    .byte 4, $49, $4C, $4C, >builtin_kill, <builtin_kill   // KILL
     .byte 0
 bi_L:
     .byte 3, $45, $4E, >builtin_len, <builtin_len   // LEN
@@ -131,32 +132,24 @@ bi_P:
     .byte 4, $4F, $4B, $45, >builtin_poke, <builtin_poke   // POKE
     .byte 0
 bi_R:
-    .byte 5, $41, $4E, $47, $45, >builtin_range, <builtin_range   // RANGE
     .byte 3, $4E, $44, >builtin_rnd, <builtin_rnd   // RND
     .byte 4, $45, $50, $52, >builtin_repr, <builtin_repr   // REPR
     .byte 2, $4D, >builtin_rm, <builtin_rm   // RM
-    .byte 4, $45, $43, $56, >builtin_recv, <builtin_recv   // RECV
     .byte 0
 bi_S:
     .byte 3, $54, $52, >builtin_str, <builtin_str   // STR
     .byte 4, $41, $56, $45, >builtin_save, <builtin_save   // SAVE
-    .byte 5, $50, $41, $57, $4E, >builtin_spawn, <builtin_spawn   // SPAWN
-    .byte 4, $45, $4E, $44, >builtin_send, <builtin_send   // SEND
     .byte 5, $4C, $45, $45, $50, >builtin_sleep, <builtin_sleep   // SLEEP
     .byte 3, $49, $4E, >builtin_sin, <builtin_sin   // SIN
     .byte 4, $51, $52, $54, >builtin_sqrt, <builtin_sqrt   // SQRT
     .byte 0
 bi_T:
     .byte 4, $59, $50, $45, >builtin_type, <builtin_type   // TYPE
-    .byte 5, $41, $53, $4B, $53, >builtin_tasks, <builtin_tasks   // TASKS
     .byte 3, $41, $4E, >builtin_tan, <builtin_tan   // TAN
     .byte 0
 bi_W:
     .byte 4, $53, $45, $54, >builtin_wset, <builtin_wset   // WSET
     .byte 4, $47, $45, $54, >builtin_wget, <builtin_wget   // WGET
-    .byte 0
-bi_Y:
-    .byte 5, $49, $45, $4C, $44, >builtin_yield, <builtin_yield   // YIELD
     .byte 0
 
 // 10 names, 93 bytes: one bucket, whole names, length byte = len + 1.

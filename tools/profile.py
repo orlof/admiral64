@@ -34,9 +34,9 @@ from test_str import place_str  # noqa: E402
 FRAME_CYCLES = 760          # measured 2026-12: preamble 417 + postamble 343
 
 PROGS = {
-    "loop": 'S=0\nFOR I IN RANGE(150):\n    IF I%3==0:\n        S=S+I*2\n    ELSE:\n        S=S-1\nPRINT S\n',
+    "loop": 'S=0\nFOR I=0 TO 149:\n    IF I%3==0:\n        S=S+I*2\n    ELSE:\n        S=S-1\nPRINT S\n',
     "vars": 'A=1\nB=2\nC=3\nD=4\nE=5\nG=6\nH=7\nK=8\nM=9\nP=10\nQ=11\nR=12\nT=0\nI=0\nWHILE I<120:\n    T=T+A*B+C-D+E*G-H+K\n    R=M+P*Q\n    I=I+1\nPRINT T,R\n',
-    "func": 'K=3\nB=7\nF="Y=X*K+B\\nRETURN Y-K"\nG="RETURN F(X=N)+F(X=N+1)"\nT=0\nFOR I IN RANGE(40):\n    T=T+G(N=I)\nPRINT T\n',
+    "func": 'K=3\nB=7\nF="Y=X*K+B\\nRETURN Y-K"\nG="RETURN F(X=N)+F(X=N+1)"\nT=0\nFOR I=0 TO 39:\n    T=T+G(N=I)\nPRINT T\n',
     "attr": 'O=<"V":1,"W":2,"N":0>\nS=0\nI=0\nWHILE I<100:\n    S=S+O.V+O.W\n    O.N=I\n    I+=1\nPRINT S,O.N\n',
     "sub": 'L=[1,2,3,4]\nD=<"A":1,"B":2>\nS=0\nI=0\nWHILE I<100:\n    S=S+L[1]+D["A"]\n    L[2]=I\n    I+=1\nPRINT S,L\n',
     "call0": 'F="RETURN 1"\nT=0\nI=0\nWHILE I<100:\n    T=T+F()\n    I+=1\nPRINT T\n',
@@ -47,13 +47,13 @@ PROGS = {
              '    IF COUNT%3==0:\n        TOTAL=ADDER(LEFT=TOTAL,RIGHT=LEN(TEXT))\n'
              '    ELSE:\n        TOTAL=TOTAL+ORD(TEXT[0])-COUNT\n    COUNT=COUNT+1\nPRINT TOTAL\n',
     # The builtins themselves: what the programs above hardly touch.
-    # RANGE and the FOR target's binding.
-    "range": 'X=0\nFOR I IN RANGE(200):\n    X=I\nFOR J IN RANGE(10,0,-2):\n    X=X+J\nPRINT X\n',
+    # The counting loop, and FOR over a list: the target's binding.
+    "count": 'X=0\nFOR I=0 TO 199:\n    X=I\nFOR J=10 TO 2 STEP -2:\n    X=X+J\nL=[0]*200\nFOR K IN L:\n    X=K\nPRINT X\n',
     # STR / PRINT of containers.
-    "render": 'L=RANGE(40)\nD=<"A":1,"B":[1,2],"C":(3,"X")>\nI=0\nWHILE I<4:\n    S=STR(L)\n    T=STR(D)\n    I+=1\n'
+    "render": 'L=[]\nFOR I=0 TO 39: L.APPEND(I)\nD=<"A":1,"B":[1,2],"C":(3,"X")>\nI=0\nWHILE I<4:\n    S=STR(L)\n    T=STR(D)\n    I+=1\n'
               'PRINT L\nPRINT D,LEN(S),LEN(T)\n',
     # Membership: a list of numbers, a list of strings, a dict, a string.
-    "member": 'L=RANGE(40)\nW=["AB","CD","EF","GH"]\nD=<"A":1,"B":2>\nN=0\nI=0\nWHILE I<40:\n'
+    "member": 'L=[]\nFOR I=0 TO 39: L.APPEND(I)\nW=["AB","CD","EF","GH"]\nD=<"A":1,"B":2>\nN=0\nI=0\nWHILE I<40:\n'
               '    IF I IN L:\n        N+=1\n    IF "GH" IN W:\n        N+=1\n    IF "B" IN D:\n        N+=1\n'
               '    IF "LL" IN "HELLO":\n        N+=1\n    I+=1\nPRINT N\n',
     # Calls of the small builtins and the list methods.

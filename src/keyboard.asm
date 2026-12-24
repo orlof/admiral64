@@ -6,10 +6,10 @@
 // GETIN pops the next byte (0 if empty). KERNAL is normally banked OUT
 // ($01=$34), so we briefly flip it in around each GETIN call.
 //
-// Only the owner of the shown console (CON_VIS, console.asm) reads keys; any
-// other task waits by yielding — and polls its break request while it does,
-// so KILL ends a task parked in INPUT/GETC/EDIT on a hidden console (there
-// is no statement boundary to reach otherwise). Neither routine allocates.
+// Only the task of the shown console (CON_VIS, console.asm) reads keys. A
+// task waiting for one gives way on every empty poll, marked t_kwait
+// (task.asm): on the hidden console it is then not runnable at all, so an
+// idle shell takes no time from the other task. Neither routine allocates.
 // -----------------------------------------------------------------------------
 
 #importonce
@@ -29,15 +29,18 @@ kbd_getchar:
                                      // shell restart (if any) succeeded
     preamble_args(0, 0)
 kbd_getchar_spin:
-    // A break request ends the wait (ERR_BREAK): KILL for a hidden task,
-    // RUN/STOP for the visible one. Left unpolled here, a RUN/STOP pressed
-    // at an idle prompt stayed latched and broke the NEXT command instead.
-    jsr task_brk_check
-    lda ts_cur
-    cmp CON_VIS
+    // A break request ends the wait (ERR_BREAK). Left unpolled here, a
+    // RUN/STOP pressed at an idle prompt stayed latched and broke the NEXT
+    // command instead.
+    jsr task_brk_check               // X = ts_cur
+    cpx CON_VIS
     beq _kgc_read
 _kgc_yield:
+    ldx ts_cur
+    inc t_kwait,x                    // waiting for a key: runnable only while shown
     jsr task_switch                  // (also serves a pending console switch)
+    ldx ts_cur
+    dec t_kwait,x
     jmp kbd_getchar_spin
 _kgc_read:
     jsr kbd_getin

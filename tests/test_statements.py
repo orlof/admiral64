@@ -211,7 +211,7 @@ def test_return_allocates_nothing(h, built):
     ("O=<>\nFOR O.X IN [1,2]: PRINT O.X\n", ["1", "2"]),
     ("L=[0]\nFOR L[0] IN (5,6): PRINT L\n", ["[5]", "[6]"]),
     ("L=[1,2,3]\nFOR X IN L:\n  IF X==1: L.APPEND(9)\n  PRINT X\n", ["1", "2", "3", "9"]),
-    ("FOR I IN RANGE(3):\n  FOR J IN RANGE(2):\n    PRINT I,J\n",
+    ("FOR I=0 TO 2:\n  FOR J=0 TO 1:\n    PRINT I,J\n",
      ["0 0", "0 1", "1 0", "1 1", "2 0", "2 1"]),
 ])
 def test_for(h, src, want):
@@ -445,12 +445,11 @@ def test_call_errors(h, src, code):
 
 @pytest.mark.parametrize("src, want", [
     ('PRINT LEN("ABC"),LEN([1,2]),ABS(-3),STR(12)+"!",HEX(255)\n', ["3 2 3 12! 0XFF"]),
-    ("PRINT RANGE(3),RANGE(1,4),RANGE(6,0,-2)\n", ["[0,1,2] [1,2,3] [6,4,2]"]),
     ('S="A,B,C"\nPRINT S.SPLIT(","),S.FIND("B"),S.FIND("B",3),S.REPLACE(",","-")\n',
      ["['A','B','C'] 2 -1 A-B-C"]),
     ("L=[3,1]\nL.APPEND(2)\nL.INSERT(0,9)\nPRINT L,L.POP(),L\n", ["[9,3,1,2] 2 [9,3,1]"]),
     ('D=<"A":1,"B":2>\nPRINT D.KEYS(),D.VALUES()\n', ["['A','B'] [1,2]"]),
-    ("PRINT LEN(RANGE(LEN([1,2,3])))\n", ["3"]),             # a call in an argument
+    ("PRINT LEN(STR(LEN([1,2,3])))\n", ["1"]),               # a call in an argument
     ('PRINT REPR("A"),REPR(1),STR([1,"A"])\n', ["'A' 1 [1,'A']"]),
     ("PRINT CMP(1,2),CMP(2,1),CMP(1,1)\n", ["-1 1 0"]),
 ])
@@ -458,7 +457,7 @@ def test_builtin_calls_take_their_arguments_from_rs(h, src, want):
     assert out(h, src) == want
 
 
-@pytest.mark.parametrize("src", ["LEN()\n", "LEN(1,2)\n", "RANGE()\n", "RANGE(1,2,3,4)\n",
+@pytest.mark.parametrize("src", ["LEN()\n", "LEN(1,2)\n", "CMP(1)\n", "CMP(1,2,3)\n",
                                  'S="A"\nS.UPPER(1)\n', "L=[]\nL.APPEND()\n"])
 def test_builtin_arity(h, src):
     assert err(h, src) == ERR_ARITY
@@ -478,7 +477,7 @@ def test_rs_is_balanced_after_calls(h):
     """Every builtin leaves RS as it found it, whatever its arity."""
     from conftest import RSP_ZP
     before = h.read_word(RSP_ZP)
-    out(h, 'S="A B"\nL=S.SPLIT(" ")\nL.APPEND(LEN(S))\nX=RANGE(1,5,2)\nY=S.FIND("B",0,3)\nPRINT L,X,Y\n')
+    out(h, 'S="A B"\nL=S.SPLIT(" ")\nL.APPEND(LEN(S))\nX=CMP(1,5)\nY=S.FIND("B",0,3)\nPRINT L,X,Y\n')
     assert h.read_word(RSP_ZP) == before
 
 

@@ -618,161 +618,81 @@ def test_dict_in_membership_long(h):
     assert tp._eval(h, src, max_steps=200_000_000) == 1
 
 
-# --- range with values past the signed-byte boundary ----------------------
+# --- the counting loop: values and counts past the byte boundaries ---------
 
-def test_range_200_value_past_127_is_positive(h):
-    """range(200)[150] must be 150, not -106 (1-byte payload sign-extends)."""
-    assert tp._eval(h, "RANGE(200)[150]", max_steps=10_000_000) == 150
-
-
-def test_range_200_value_at_128_is_positive(h):
-    """range(200)[128] = 128 (was reading as -128 with 1-byte payload)."""
-    assert tp._eval(h, "RANGE(200)[128]", max_steps=10_000_000) == 128
+def _counted(h, header, expr, max_steps=200_000_000):
+    """The list of the values `FOR i = <header>` goes through, then expr."""
+    return tp._eval(h, "L = []\nFOR i = %s:\n    L.APPEND(i)\n%s" % (header, expr), max_steps=max_steps)
 
 
-def test_range_200_sum(h):
-    """sum(range(200)) = 0+1+...+199 = 19900 — wraps detect any negatives."""
+def test_count_value_past_127_is_positive(h):
+    """The 150th value must be 150, not -106 (a 1-byte payload sign-extends)."""
+    assert _counted(h, "0 TO 199", "L[150]") == 150
+    assert _counted(h, "0 TO 199", "L[128]") == 128
+    assert _counted(h, "0 TO 199", "LEN(L)") == 200
+
+
+def test_count_200_sum(h):
+    """0+1+...+199 = 19900 — a wrap would show any negative."""
     src = (
         's = 0\n'
-        'FOR i IN RANGE(200):\n'
+        'FOR i=0 TO 199:\n'
         '    s = s + i\n'
         's'
     )
     assert tp._eval(h, src, max_steps=200_000_000) == 199 * 200 // 2
 
 
-# --- range(start, end) and range(start, end, step) -------------------------
-
-def test_range_two_arg_basic(h):
-    """range(3, 7) → [3, 4, 5, 6]"""
-    assert tp._eval(h, "LEN(RANGE(3, 7))") == 4
-    assert tp._eval(h, "RANGE(3, 7)[0]") == 3
-    assert tp._eval(h, "RANGE(3, 7)[3]") == 6
-
-
-def test_range_two_arg_empty_when_start_ge_end(h):
-    """range(5, 5) and range(7, 5) → empty."""
-    assert tp._eval(h, "LEN(RANGE(5, 5))") == 0
-    assert tp._eval(h, "LEN(RANGE(7, 5))") == 0
+def test_count_from_to(h):
+    """3 TO 6 → 3, 4, 5, 6: the end is in."""
+    assert _counted(h, "3 TO 6", "LEN(L)") == 4
+    assert _counted(h, "3 TO 6", "L[0]") == 3
+    assert _counted(h, "3 TO 6", "L[3]") == 6
+    assert _counted(h, "5 TO 5", "LEN(L)") == 1
 
 
-def test_range_three_arg_step_2(h):
-    """range(0, 10, 2) → [0, 2, 4, 6, 8]"""
-    assert tp._eval(h, "LEN(RANGE(0, 10, 2))") == 5
-    assert tp._eval(h, "RANGE(0, 10, 2)[3]") == 6
+def test_count_empty(h):
+    """A start already past the end: the body never runs."""
+    assert _counted(h, "5 TO 4", "LEN(L)") == 0
+    assert _counted(h, "7 TO 5", "LEN(L)") == 0
+    assert _counted(h, "0 TO 10 STEP -1", "LEN(L)") == 0
 
 
-def test_range_three_arg_descending(h):
-    """range(10, 0, -1) → [10, 9, ..., 1]"""
-    assert tp._eval(h, "LEN(RANGE(10, 0, -1))") == 10
-    assert tp._eval(h, "RANGE(10, 0, -1)[0]") == 10
-    assert tp._eval(h, "RANGE(10, 0, -1)[9]") == 1
+def test_count_step(h):
+    assert _counted(h, "0 TO 8 STEP 2", "LEN(L)") == 5
+    assert _counted(h, "0 TO 8 STEP 2", "L[3]") == 6
+    assert _counted(h, "0 TO 9 STEP 2", "L[4]") == 8        # the end is not hit
+    assert _counted(h, "0 TO 9 STEP 2", "LEN(L)") == 5
 
 
-def test_range_three_arg_descending_step_negative_2(h):
-    """range(10, 0, -2) → [10, 8, 6, 4, 2]"""
-    assert tp._eval(h, "LEN(RANGE(10, 0, -2))") == 5
-    assert tp._eval(h, "RANGE(10, 0, -2)[2]") == 6
+def test_count_down(h):
+    assert _counted(h, "10 TO 1 STEP -1", "LEN(L)") == 10
+    assert _counted(h, "10 TO 1 STEP -1", "L[0]") == 10
+    assert _counted(h, "10 TO 1 STEP -1", "L[9]") == 1
+    assert _counted(h, "10 TO 1 STEP -2", "LEN(L)") == 5
+    assert _counted(h, "10 TO 1 STEP -2", "L[2]") == 6
+    assert _counted(h, "5 TO 1 STEP -1", "L[0]+L[1]+L[2]+L[3]+L[4]") == 15
 
 
-def test_range_step_zero_returns_empty(h):
-    """range(0, 5, 0) → empty list, no infinite loop."""
-    assert tp._eval(h, "LEN(RANGE(0, 5, 0))", max_steps=10_000_000) == 0
+def test_count_values_past_a_byte(h):
+    assert _counted(h, "300 TO 304", "LEN(L)") == 5
+    assert _counted(h, "300 TO 304", "L[0]") == 300
+    assert _counted(h, "300 TO 304", "L[4]") == 304
+    assert _counted(h, "0 TO 900 STEP 100", "LEN(L)") == 10
+    assert _counted(h, "0 TO 900 STEP 100", "L[5]") == 500
 
 
-def test_range_descending_when_start_less_than_end(h):
-    """range(0, 10, -1) → empty (sgn(step) wrong direction)."""
-    assert tp._eval(h, "LEN(RANGE(0, 10, -1))") == 0
+def test_count_negative_values(h):
+    assert _counted(h, "-3 TO 2", "LEN(L)") == 6
+    assert _counted(h, "-3 TO 2", "L[0]") == -3
+    assert _counted(h, "-3 TO 2", "L[5]") == 2
+    assert _counted(h, "-4 TO 4 STEP 2", "LEN(L)") == 5
+    assert _counted(h, "-4 TO 4 STEP 2", "L[2]") == 0
 
 
-def test_range_ascending_when_start_greater_than_end(h):
-    """range(10, 0, 1) → empty."""
-    assert tp._eval(h, "LEN(RANGE(10, 0, 1))") == 0
-
-
-def test_range_bignum_values_2arg(h):
-    """range(300, 305) — values past byte boundary in start/end."""
-    assert tp._eval(h, "LEN(RANGE(300, 305))") == 5
-    assert tp._eval(h, "RANGE(300, 305)[0]") == 300
-    assert tp._eval(h, "RANGE(300, 305)[4]") == 304
-
-
-def test_range_bignum_step(h):
-    """range(0, 1000, 100) — step > 255."""
-    assert tp._eval(h, "LEN(RANGE(0, 1000, 100))") == 10
-    assert tp._eval(h, "RANGE(0, 1000, 100)[5]") == 500
-
-
-def test_range_two_arg_negative_start(h):
-    """range(-3, 3) → [-3, -2, -1, 0, 1, 2]"""
-    assert tp._eval(h, "LEN(RANGE(-3, 3))") == 6
-    assert tp._eval(h, "RANGE(-3, 3)[0]") == -3
-    assert tp._eval(h, "RANGE(-3, 3)[5]") == 2
-
-
-def test_range_negative_to_positive_step_2(h):
-    """range(-4, 5, 2) → [-4, -2, 0, 2, 4]"""
-    assert tp._eval(h, "LEN(RANGE(-4, 5, 2))") == 5
-    assert tp._eval(h, "RANGE(-4, 5, 2)[2]") == 0
-
-
-def test_range_for_loop_descending(h):
-    """`for i in range(5, 0, -1)` accumulates 5+4+3+2+1 = 15."""
-    src = (
-        's = 0\n'
-        'FOR i IN RANGE(5, 0, -1):\n'
-        '    s = s + i\n'
-        's'
-    )
-    assert tp._eval(h, src) == 15
-
-
-def test_range_no_args_is_arity_error(h):
-    """range() panics ERR_ARITY."""
-    h.rs_push(tp.place_str(h, h.scratch, list(b"RANGE()")))
-    h.call("parser_eval", expect_panic=True, max_steps=2_000_000)
-    assert h.mpu.memory[0x27] == 0x06   # ERR_ARITY
-
-
-def test_range_four_args_is_arity_error(h):
-    """range(0, 1, 2, 3) panics ERR_ARITY."""
-    h.rs_push(tp.place_str(h, h.scratch, list(b"RANGE(0, 1, 2, 3)")))
-    h.call("parser_eval", expect_panic=True, max_steps=2_000_000)
-    assert h.mpu.memory[0x27] == 0x06   # ERR_ARITY
-
-
-def test_range_string_arg_is_type_error(h):
-    """range('hi') panics ERR_TYPE."""
-    h.rs_push(tp.place_str(h, h.scratch, list(b'RANGE("hi")')))
-    h.call("parser_eval", expect_panic=True, max_steps=2_000_000)
-    assert h.mpu.memory[0x27] == 0x05   # ERR_TYPE
-
-
-def test_range_huge_bignum_two_steps(h):
-    """range(12345678901234567890, 12345678901234567892) has length 2.
-
-    Stresses bignum start/end handling — neither fits in 32 bits, let
-    alone a byte. The asked-for case from the previous conversation."""
-    src = (
-        'r = RANGE(12345678901234567890, 12345678901234567892)\n'
-        'LEN(r)'
-    )
-    assert tp._eval(h, src, max_steps=20_000_000) == 2
-
-
-def test_range_huge_bignum_first_element(h):
-    """range(12345678901234567890, ...)[0] returns the start value back."""
-    src = (
-        'r = RANGE(12345678901234567890, 12345678901234567892)\n'
-        'r[0] - 12345678901234567890'
-    )
-    assert tp._eval(h, src, max_steps=20_000_000) == 0
-
-
-def test_range_huge_bignum_second_element(h):
-    """range(N, N+2)[1] = N+1."""
-    src = (
-        'r = RANGE(12345678901234567890, 12345678901234567892)\n'
-        'r[1] - 12345678901234567891'
-    )
-    assert tp._eval(h, src, max_steps=20_000_000) == 0
+def test_count_32_bit_values(h):
+    """Start and end are full 32-bit INTs."""
+    assert _counted(h, "2147480000 TO 2147480001", "LEN(L)") == 2
+    assert _counted(h, "2147480000 TO 2147480001", "L[1] - 2147480000") == 1
+    assert _counted(h, "-2147480001 TO -2147480000", "L[0] + 2147480000") == -1
+    assert _counted(h, "70000 TO 10 STEP -30000", "L[2]") == 10000

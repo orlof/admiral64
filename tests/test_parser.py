@@ -1695,24 +1695,11 @@ def test_len_via_variable(h):
     assert _eval(h, src) == 4
 
 
-def test_range_builtin_simple(h):
-    """range(N) returns a list — len(range(5)) = 5."""
-    src = "LEN(RANGE(5))"
-    assert _eval(h, src) == 5
-
-
-def test_range_elements(h):
-    """range(5)[2] should be 2."""
-    assert _eval(h, "RANGE(5)[0]") == 0
-    assert _eval(h, "RANGE(5)[2]") == 2
-    assert _eval(h, "RANGE(5)[4]") == 4
-
-
-def test_range_in_for(h):
-    """The canonical `for i in range(N):` loop."""
+def test_counting_for(h):
+    """The canonical counting loop."""
     src = (
         "s = 0\n"
-        "FOR i IN RANGE(10):\n"
+        "FOR i=0 TO 9:\n"
         "    s = s + i\n"
         "s"
     )
@@ -1720,18 +1707,13 @@ def test_range_in_for(h):
     assert _eval(h, src) == 45
 
 
-def test_range_zero(h):
-    """range(0) is an empty list."""
-    assert _eval(h, "LEN(RANGE(0))") == 0
-
-
 def test_nested_calls(h):
-    """`len(range(N))` — calls inside calls."""
-    assert _eval(h, "LEN(RANGE(7))") == 7
+    """`len(str(N))` — calls inside calls."""
+    assert _eval(h, "LEN(STR(1234567))") == 7
 
 
 def test_call_with_arithmetic_arg(h):
-    assert _eval(h, "LEN(RANGE(2 + 3))") == 5
+    assert _eval(h, "ABS(2 - 7)") == 5
 
 
 # --- string-as-function (Admiral pattern) ----------------------------------
@@ -1928,12 +1910,12 @@ def test_function_call_within_function(h):
 
 
 def test_function_can_call_builtin(h):
-    """Function bodies can use range() and len() — they're in global scope."""
+    """Function bodies can use the builtins — they are found from any scope."""
     src = (
-        'count_to = "RETURN LEN(RANGE(n))"\n'
-        'count_to(n=7)'
+        'count_to = "RETURN LEN(STR(n)) + ABS(n)"\n'
+        'count_to(n=-6)'
     )
-    assert _eval(h, src) == 7
+    assert _eval(h, src) == 8
 
 
 def test_nested_function_access_grandparent(h):

@@ -1,12 +1,11 @@
 // -----------------------------------------------------------------------------
-// screen.asm — text output onto the running task's output console.
+// screen.asm — text output onto the running task's console.
 //
 // A console is a 25x40 cell image: the VIC text screen ($0400) while it is
-// the one shown (CON_ON), else the owner's 1000-byte TYPE_STR in the heap
-// (t_scr, console.asm). Every routine here goes through scr_row_offset_to_w2,
-// which picks the image for the running task's output console (t_out) on
-// each call — no cached raw pointer, so the GC, a console switch or a task
-// exit never leave anything stale to refresh.
+// the one shown (CON_ON), else the hidden cells in the task area (con_base,
+// console.asm). Every routine here goes through scr_row_offset_to_w2, which
+// picks the image for the running task on each call — no cached pointer, so
+// a console switch leaves nothing stale to refresh.
 //
 // Cursor state: SCREEN_ROW / SCREEN_COL (per task: part of the saved ZP
 // file). Bypasses KERNAL CHROUT entirely — we own the PETSCII →
@@ -39,7 +38,7 @@ screen_color_fill:
 
 // -----------------------------------------------------------------------------
 // screen_init — set border/bg/charset, fill colour RAM, then clear the
-// screen (task 0's console 0 is the shown one at boot: task_init ran first).
+// screen (console 0 is the shown one at boot: task_init ran first).
 // Leaf helper: no preamble, no alloc.
 //   clobbers: A, X, Y, W2.
 // -----------------------------------------------------------------------------
@@ -62,9 +61,9 @@ screen_init:
     // Fall into screen_clear (fills the console with $20 + resets cursor).
 
 // -----------------------------------------------------------------------------
-// screen_clear — fill the output console with screen-code space ($20),
-// cursor → 0,0. Leaves color RAM and VIC registers alone. Row by row through
-// scr_row_offset_to_w2, so a hidden console clears in its buffer.
+// screen_clear — fill the running task's console with screen-code space
+// ($20), cursor → 0,0. Leaves color RAM and VIC registers alone. Row by row
+// through scr_row_offset_to_w2, so the hidden console clears where it is.
 //   clobbers: A, X, Y, W2.
 // -----------------------------------------------------------------------------
 screen_clear:
@@ -151,21 +150,19 @@ scr_done:
 
 // -----------------------------------------------------------------------------
 // scr_row_offset_to_w2 — W2 = base of row SCREEN_ROW on the running task's
-// output console (t_out[ts_cur]): the screen itself when that console is
-// the shown one (CON_ON), else the owner's buffer (t_scr; it exists:
-// hidden ⇒ buffered, console.asm). The row tables are payload-relative
-// (row*40 + O_HEADER) so the screen case adds them to $0400 - O_HEADER.
+// console (console N is task N's): the screen itself when that console is
+// the shown one (CON_ON), else the hidden cells. The row tables are
+// payload-relative (row*40 + O_HEADER) so the screen case adds them to
+// $0400 - O_HEADER and con_base (task.asm) is kept the same way.
 // scr_row_offset_to_w2_a — same for an arbitrary row in A.
-//   clobbers: A, X, Y. W2 written.
+//   clobbers: A, X. W2 written.
 // -----------------------------------------------------------------------------
 scr_row_offset_to_w2:
     lda SCREEN_ROW
     // fall through
 scr_row_offset_to_w2_a:
-    pha
-    ldx ts_cur
-    lda t_out,x
-    tax                              // X = output console
+    tax                              // X = row
+    lda ts_cur
     cmp CON_ON
     bne _sro_hidden
     lda #<(SCREEN_BASE - O_HEADER)
@@ -173,20 +170,11 @@ scr_row_offset_to_w2_a:
     lda #>(SCREEN_BASE - O_HEADER)
     bne _sro_add                     // (always: $03)
 _sro_hidden:
-    lda t_scr_lo,x
+    lda con_base_lo
     sta W2
-    lda t_scr_hi,x
-    sta W2+1
-    ldy #H_PTR
-    lda (W2),y
-    tax
-    iny
-    lda (W2),y
-    stx W2
+    lda con_base_hi
 _sro_add:
     sta W2+1
-    pla
-    tax                              // X = row
     clc
     lda screen_row_lo,x
     adc W2

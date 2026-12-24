@@ -28,14 +28,14 @@ def test_return_breaks_while(h):
 
 
 def test_return_breaks_for(h):
-    src = ('F = "FOR I IN RANGE(10):\\n  RETURN I\\n"\n'
+    src = ('F = "FOR I=0 TO 9:\\n  RETURN I\\n"\n'
            'F()')
     assert _eval_int(h, src) == 0
 
 
 def test_return_breaks_for_with_value(h):
     # RETURN should fire on iteration where I == 3.
-    src = ('F = "FOR I IN RANGE(10):\\n  IF I == 3:\\n    RETURN I*100\\n"\n'
+    src = ('F = "FOR I=0 TO 9:\\n  IF I == 3:\\n    RETURN I*100\\n"\n'
            'F()')
     assert _eval_int(h, src) == 300
 
@@ -56,7 +56,7 @@ def test_break_still_works(h):
 
 def test_continue_still_works(h):
     # CONTINUE should still re-iterate, not propagate.
-    src = ('F = "S = 0\\nFOR I IN RANGE(10):\\n  IF I == 3:\\n    CONTINUE\\n  S = S + I\\nRETURN S"\n'
+    src = ('F = "S = 0\\nFOR I=0 TO 9:\\n  IF I == 3:\\n    CONTINUE\\n  S = S + I\\nRETURN S"\n'
            'F()')
     # sum(0..9) - 3 = 45 - 3 = 42
     assert _eval_int(h, src) == 42

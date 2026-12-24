@@ -43,7 +43,7 @@
 //   _array_alloc_init:   in: A = N (0..255), X = type tag. Leaves B0 = N.
 //   _array_alloc_init_w: in: B0:B1 = N (0..32767), X = type tag.
 //   _aai_ay:             in: A:Y = N (lo:hi), X = type tag. No B register
-//                        (builtin_range); ALLOC_SIZE is left = 2 * N.
+//                        ; ALLOC_SIZE is left = 2 * N.
 //   out: RV = new handle. Object's O_LEN = N. Payload zeroed.
 //   clobbers: A, X, Y, W2. (B1..B7 and W0, W1, W3 are untouched.)
 //

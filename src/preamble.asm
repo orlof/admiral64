@@ -235,14 +235,24 @@ _pre_overflow:
 
 // fs_check — ERR_STACK if FSP has gone below fs_floor. For the few places
 // that take more than a frame's worth of FS without a preamble (the HW-stack
-// spill of a function call). Clobbers A.
+// spill of a function call).
+// rs_check — the same for RSP and rs_floor (task.asm: RS_MARGIN above the
+// real end of RS, so the pushes between two checks have room). RS has no
+// guard in its push primitives; the checks sit where it grows without a
+// bound of its own — an item of a sequence being collected (_item_push) and
+// a call (_llp_str_call).
+// One routine: rs_floor follows fs_floor as RSP follows FSP. Clobbers A, Y.
+rs_check:
+    ldy #2
+    .byte $2C                 // BIT abs — skips the ldy below
 fs_check:
-    lda FSP+1
-    cmp fs_floor+1
+    ldy #0
+    lda FSP+1,y
+    cmp fs_floor+1,y
     bcc _pre_overflow
     bne !+
-    lda FSP
-    cmp fs_floor
+    lda FSP,y
+    cmp fs_floor,y
     bcc _pre_overflow
 !:
     rts

@@ -132,8 +132,8 @@ _rst_stray:
 // WHILE, FOR) end with their suite.
 // -----------------------------------------------------------------------------
 parser_stmt:
-    // Break requests (RUN/STOP on this task's console, KILL) are polled at
-    // every statement boundary: t_brk[ts_cur] set → ERR_BREAK.
+    // Break requests (RUN/STOP on this task's console) are polled at every
+    // statement boundary: t_brk[ts_cur] set → ERR_BREAK.
     jsr task_brk_check
     // Preemption: the IRQ sets TASK_SWITCH_PENDING; switch here, at a
     // statement boundary, where live state is on FS/RS (GC-safe) and the
@@ -489,7 +489,11 @@ _swh_return:
     jmp lexer_drop                  // RV = the value, FLOW stays
 
 // -----------------------------------------------------------------------------
-// stmt_for — `for TARGET in EXPR: body`. EXPR is a LIST / TUPLE / DICT / STR:
+// stmt_for — two loops:
+//   `for TARGET in EXPR: body`                       over a container
+//   `for TARGET = START to END [step STEP]: body`    counting (_sft, below)
+//
+// EXPR is a LIST / TUPLE / DICT / STR:
 // a list or tuple gives its elements, a dict its (key, value) entries — so
 // `for k, v in d` unpacks —, a string its characters as 1-char strings.
 // TARGET is anything `assign` takes: a name, `o.a`, `c[i]`, or a tuple of
@@ -504,6 +508,11 @@ stmt_for:
     jsr lexer_next                  // consume `for`
     jsr parse_for_target            // RV = the target(s), lazy
     jsr rs_push_rv                  // RS: [target]
+    lda LEX_TOKEN_KIND
+    cmp #TK_ASSIGN
+    bne !+
+    jmp _sft                        // `for T = A to B`
+!:
     lda #TK_IN
     jsr lexer_advance               // consume `in`
     jsr expr_value_0                // RV = the container
@@ -588,6 +597,145 @@ _sfor_return:
     jmp rs_drop2                    // RV = the value, FLOW stays
 
 // -----------------------------------------------------------------------------
+// `for TARGET = START to END [step STEP]: body` — the counting loop.
+//
+//   TARGET = START
+//   while TARGET has not passed END (which is itself in):   up for a STEP
+//       body                                                >= 0, down for a
+//       TARGET = TARGET + STEP                              negative one
+//
+// The target is the counter: it is read back after the body, so a body that
+// assigns to it moves the loop, and after the loop it holds the first value
+// past END. START, END and STEP are INTs (BOOL counts as 1 / 0), each
+// evaluated once, in that order — START is assigned before END is parsed.
+// STEP 0 does not move by itself. The sum wraps at 32 bits like any other.
+// TARGET is one target (a name, `o.a`, `c[i]`); a tuple is ERR_TYPE in the
+// first assignment.
+//
+// RS: [target, end, step] for the whole loop; nothing waits on the HW stack.
+// Statement context, no frame.
+// -----------------------------------------------------------------------------
+_sft:
+    jsr lexer_next                  // consume `=`
+    jsr _sft_int                    // RV = START
+    jsr rs_dup                      // RS: [target, target]
+    jsr rs_push_rv
+    jsr assign_x                    // RS: [target]
+    lda #TK_TO
+    jsr lexer_advance
+    jsr _sft_int                    // RV = END
+    jsr rs_push_rv                  // RS: [target, end]
+    lda LEX_TOKEN_KIND
+    cmp #TK_STEP
+    beq _sft_step
+    lda #<INT_1
+    ldx #>INT_1
+    jsr _rv_set_ax
+    bne _sft_have                   // always: a static's high byte
+_sft_step:
+    jsr lexer_next
+    jsr _sft_int                    // RV = STEP
+_sft_have:
+    jsr rs_push_rv                  // RS: [target, end, step]
+    jsr _colon
+    jsr lexer_save                  // the body's place
+    jsr _sft_cur                    // RV = the target's value: START
+
+// RV = the target's value. Past END, in the direction of STEP?
+_sft_test:
+    jsr rs_push_rv
+_sft_test_rs:                       // ... or that value on RS top
+    jsr _sft_pick4                  // RS: [target, end, step, value, end]
+    jsr val_cmp                     // A = $FF / 0 / 1: value < / == / > END
+    tax
+    beq _sft_body                   // END itself is in
+    jsr rs_peek_w0                  // the step: an inline INT, its sign in the
+    ldy #H_SIZE + 1                 // top byte (a BOOL static has a 0 there)
+    txa
+    eor (W0),y
+    bpl _sft_out                    // above END going up / below going down
+                                    // (N = 0: taken as a BREAK — the end)
+_sft_body:
+    jsr lexer_reload                // back to the body
+    jsr parser_suite
+    jsr _loop_flow
+    bne _sft_out                    // BREAK, or RETURN (N = 1)
+
+    // TARGET = TARGET + STEP. A name bound in the current scope — the usual
+    // counter — is read from its entry and the sum goes back into the same
+    // entry: one search, no frame. The sum allocates, so the scope's block
+    // is looked up again after it; the entry's index stays what it was.
+    ldy #4
+    jsr rs_peek_at_w0               // W0 = the target
+    ldy #H_TYPE
+    lda (W0),y
+    cmp #TYPE_NAME
+    bne _sft_any
+    jsr name_find                   // RV = its entry, W1 = the scope's block
+    beq _sft_any                    // not bound here: eval says what it is
+    lda RV
+    pha
+    lda RV+1
+    pha
+    jsr dict_pair_val               // RV = the counter now: the body may have
+    jsr rs_push_rv                  //   assigned it
+    jsr rs_over                     // RS: [target, end, step, value, step]
+    jsr int_add                     // RV = the next value (ERR_TYPE unless INT)
+    jsr rs_push_rv
+    jsr rs_dup                      // RS: [target, end, step, next, next]
+    pla
+    sta RV+1
+    pla
+    sta RV
+    ldy #H_PTR
+    lda (CURRENT_SCOPE),y
+    sta W1
+    iny
+    lda (CURRENT_SCOPE),y
+    sta W1+1
+    jsr pair_put_rs                 // the entry's value = next
+    jmp _sft_test_rs
+
+    // Any other target (`o.a`, `c[i]`, a name of an outer scope): eval reads
+    // it, assign_x writes it.
+_sft_any:
+    jsr _sft_cur                    // RV = the target's value
+    jsr rs_push_rv
+    jsr rs_over                     // RS: [target, end, step, value, step]
+    jsr int_add
+    jsr rs_push_rv
+    ldy #6
+    jsr rs_peek_at_w0
+    jsr rs_push_w0
+    jsr rs_over                     // RS: [target, end, step, next, target, next]
+    jsr assign_x                    // RS: [target, end, step, next]
+    jmp _sft_test_rs
+
+// The loop is over; the flags are _loop_flow's. The IN loop's exits do the
+// rest once the step is off RS.
+_sft_out:
+    php
+    jsr _rs_inc_rsp                 // RS: [target, end]
+    plp
+    jmp _sfor_stop
+
+// _sft_int — one expression of the header: RV = its value, an INT (or BOOL).
+_sft_int:
+    jsr expr_value_0
+    jsr rv_to_w0
+    jmp int_load_a                  // the type check; keeps RV
+
+// _sft_cur — RV = the value of the target, RS[2].
+// _sft_pick4 — push RS[2]. W0 = it.
+_sft_cur:
+    jsr _sft_pick4
+    jmp eval
+_sft_pick4:
+    ldy #4
+    jsr rs_peek_at_w0
+    jmp rs_push_w0
+
+// -----------------------------------------------------------------------------
 // parse_for_target — a `for` loop's target: comma-separated assignable
 // expressions, each parsed at LBP_CMP so that `in` ends it (`in` binds at
 // LBP_CMP as the membership operator) and left lazy.
@@ -639,11 +787,15 @@ stmt_import:
 // -----------------------------------------------------------------------------
 // import_rs — IMPORT's body, shared with the boot path (shell_main): load the
 // library named by the TYPE_STR on RS into SYS unless it is there already.
+// import_force_rs — load it even then (shell_run: a shell that will not run).
 //   in:  1 handle on RS = name (consumed).  out: RV = NONE. May GC.
 // V4' wrapper.
 // -----------------------------------------------------------------------------
 import_rs:
+    lda #0
+_ir_in:
     preamble_args(1, 0)             // RS: [name] (rooted across sys_dict)
+    sta B7                          // != 0: load whatever SYS holds
     jsr sys_dict                    // W0 = SYS
     rs_pop(RV)                      // RV = name
     rs_push(W0)                     // RS: [SYS]
@@ -651,18 +803,24 @@ import_rs:
     rs_push(W0)
     jsr rs_push_rv                  // RS: [SYS, name, SYS, name]
     jsr dict_get                    // consumes 2; RV = value or MISSING
+    lda B7
+    bne _ir_load
     lda RV
     cmp #<MISSING
     bne _ir_done
     lda RV+1
     cmp #>MISSING
     bne _ir_done                    // already imported
+_ir_load:
     rs_peek(W0)                     // W0 = name
     jsr load_w0                     // RV = the library (may GC; all rooted)
     jsr rs_push_rv                  // RS: [SYS, name, lib]
     jsr dict_set                    // consumes 3
 _ir_done:
     jmp postamble_return_none
+import_force_rs:
+    lda #1
+    bne _ir_in                      // (always)
 
 // -----------------------------------------------------------------------------
 // stmt_print — `print [expr [, expr]*]`. Evaluates each comma-separated
@@ -1423,14 +1581,15 @@ _nlp_close:
     jmp _tuple_lazy               // RV = the tuple of the B7 items
 
 // _item_push — RV is one more item of a sequence being collected on RS:
-// push it and count it in B7 (ERR_STACK at 256).
+// push it and count it in B7 (ERR_STACK at 256, or when RS runs out: this
+// is where it grows by the item, so this is where it is guarded).
 _item_push:
     jsr rs_push_rv
     inc B7
     bne !+
     jmp panic_stack
 !:
-    rts
+    jmp rs_check                    // ERR_STACK when RS is nearly full
 
 // -----------------------------------------------------------------------------
 // nud_dict_lt — dict literal `<key: value, ...>`.  `<>` is an empty dict.
@@ -1919,7 +2078,7 @@ _llp_code_call:
     // `obj.method`; _llp_str_prefix snapshots+clears it for STR lambdas and
     // _call_dispatch does the same for free/method builtins, but the
     // TYPE_CODE path used to leak the stale value forward. Without this
-    // clear, a subsequent `_call_dispatch` (e.g. a `RANGE(...)` call after a
+    // clear, a subsequent `_call_dispatch` (e.g. a `LEN(...)` call after a
     // wrapper-method body that ended with `ME._XXX(...)`) reads stale
     // METHOD_RECEIVER, prepends a phantom `me` arg, and the target builtin
     // panics ERR_ARITY one over its real arg count.
@@ -2080,7 +2239,7 @@ _llcc_wrap_int:
 // No tuple, no copy.
 //
 // Nesting safety: the impl address waits on FS, so a nested call in an
-// argument (`len(range(n))`) does not disturb this one.
+// argument (`len(str(n))`) does not disturb this one.
 // =============================================================================
 _call_dispatch:
     fs_push(W3)                     // survive nested arg-eval
@@ -2222,6 +2381,8 @@ _llp_s_no_me:
     // soon gone in a recursion. Once the stack is past HW_SPILL its contents
     // move to FS for the time of the body, which starts on an empty stack:
     // the depth of a recursion is bounded by FS alone. FS: [.., bytes, n].
+    // (RS takes a few words per level too: its guard is polled here.)
+    jsr rs_check
     lda #0
     tsx
     cpx #HW_SPILL

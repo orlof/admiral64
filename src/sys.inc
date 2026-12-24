@@ -108,8 +108,8 @@
 .const SYS_ALLOC_INLINE_INT     = SYS_TAB + 3*46  // GATE: W2:W3 (32-bit) → RV
 .const SYS_FS_PUSH_AX           = SYS_TAB + 3*47  // push word A (lo) X (hi) on FS
 .const SYS_KBD_GETCHAR          = SYS_TAB + 3*48  // GATE: → A = key; yields until the task's
-                                                  //  console is shown (others run and may GC)
-.const SYS_TASK_CUR             = SYS_TAB + 3*49  // → A = the running task's index (leaf)
-.const SYS_CONSOLE              = SYS_TAB + 3*50  // GATE: console.asm con_open: the task gets its
-                                                  //  own console, shown blank (no-op if it has one)
+                                                  //  console is shown (the other runs and may GC)
+.const SYS_TASK_CUR             = SYS_TAB + 3*49  // → A = the running task's index, 0 or 1 (leaf)
+.const SYS_CONSOLE              = SYS_TAB + 3*50  // does nothing: every task has its console (a
+                                                  //  plugin once asked for one here). Slot kept.
 .const SYS_TAB_END              = SYS_TAB + 3*51  // = $08B9 (kernel code start)

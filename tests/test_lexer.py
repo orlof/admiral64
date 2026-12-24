@@ -80,21 +80,23 @@ TK_RSHIFTEQ = 0x31
 TK_AMPEQ = 0x32
 TK_PIPEEQ = 0x33
 TK_CARETEQ = 0x34
-TK_IF = 0x43
+TK_IF = 0x45
 TK_ELIF = 0x3D
 TK_ELSE = 0x3E
-TK_WHILE = 0x44
-TK_FOR = 0x45
+TK_WHILE = 0x46
+TK_FOR = 0x47
 TK_IN = 0x35
-TK_BREAK = 0x46
-TK_CONTINUE = 0x47
-TK_PASS = 0x48
-TK_RETURN = 0x49
+TK_BREAK = 0x48
+TK_CONTINUE = 0x49
+TK_PASS = 0x4A
+TK_RETURN = 0x4B
 TK_TRY = 0x3F
 TK_EXCEPT = 0x40
 TK_FINALLY = 0x41
 TK_RAISE = 0x42
-TK_DEL = 0x4A
+TK_TO = 0x43
+TK_STEP = 0x44
+TK_DEL = 0x4C
 TK_AND = 0x36
 TK_OR = 0x37
 TK_NOT = 0x39
@@ -495,11 +497,11 @@ def test_function_call_like(h):
     ]
 
 
-def test_for_in_range(h):
-    src = "FOR i IN RANGE(10):\n    PASS\n"
+def test_for_to_step(h):
+    src = "FOR i=0 TO 9 STEP 3:\n    PASS\n"
     toks = _drive(h, src)
     assert _kinds(toks) == [
-        TK_FOR, TK_NAME, TK_IN, TK_NAME, TK_LPAREN, TK_INT, TK_RPAREN,
+        TK_FOR, TK_NAME, TK_ASSIGN, TK_INT, TK_TO, TK_INT, TK_STEP, TK_INT,
         TK_COLON, TK_NEWLINE,
         TK_INDENT, TK_PASS, TK_NEWLINE,
         TK_DEDENT, TK_EOF,

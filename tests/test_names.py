@@ -94,8 +94,8 @@ def test_string_keys_longer_than_a_page(h):
 
 def test_many_keys_binary_search(h):
     """More than 255 entries: the 16-bit lo / hi / mid of dict_find."""
-    assert out(h, 'D=<>\nFOR I IN RANGE(300):\n    D["K"+STR(I)]=I\n'
-                  'S=0\nFOR I IN RANGE(300):\n    S=S+D["K"+STR(I)]\n'
+    assert out(h, 'D=<>\nFOR I=0 TO 299:\n    D["K"+STR(I)]=I\n'
+                  'S=0\nFOR I=0 TO 299:\n    S=S+D["K"+STR(I)]\n'
                   'PRINT S,LEN(D),D["K299"],D["K0"],D["K300"]\n', max_steps=60_000_000) == \
         ["44850 300 299 0 NONE"]
 

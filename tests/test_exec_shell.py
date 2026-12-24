@@ -245,9 +245,118 @@ def test_boot_imports_sh_from_disk_and_runs_it(hd, shell_record):
     assert 0x35 in flat                       # '5': the line ran
 
 
-def test_boot_without_sh_asks_for_a_key_and_reboots(hd):
+def _requeue(h, keys: bytes):
+    """New keys for a GETIN stub that is already installed (the stub cannot
+    be installed twice: it re-carves the task area)."""
+    from conftest import GETIN_QUEUE_OFF
+    queue = h.scratch + GETIN_QUEUE_OFF
+    m = h.mpu.memory
+    assert m[0xFFE4 + 8] == 0xE0                # the stub's cpx #queue_len
+    for i, b in enumerate(keys):
+        m[queue + i] = b
+    m[0xFFE4 + 9] = len(keys)
+    m[queue - 1] = 0                            # cursor
+
+
+def _one_key(h, key: int):
+    """Exactly one key press: `key` for the next GETIN, nothing after it
+    (the stub's queue wraps, so a key left in it comes round again)."""
+    _requeue(h, bytes([key]))
+    for _ in range(2_000_000):
+        if h.mpu.pc == 0xFFE4:
+            break
+        if not h.kernal_mock.step_hook():
+            h.mpu.step()
+    else:
+        raise TimeoutError("nobody asked for a key")
+    while h.mpu.pc >= 0xFFE4:                   # through the stub's rts
+        h.mpu.step()
+    _requeue(h, b"\x00")
+
+
+def _go(h, steps, until=None):
+    """Step on from wherever the machine is; never through `boot`. Stops
+    early (True) once the screen holds the screen-code bytes `until`."""
+    boot = h.sym["boot"]
+    for i in range(steps):
+        if h.kernal_mock.step_hook():
+            continue
+        assert h.mpu.pc != boot, "rebooted"
+        if until is not None and i % 20_000 == 0 and until in _all_text(h):
+            return True
+        h.mpu.step()
+    return False
+
+
+def _all_text(h):
+    return bytes(h.mpu.memory[SCREEN:SCREEN + 1000])
+
+
+SH_MARK = b"\x3f\x13\x08"                       # "?SH" in screen codes
+
+
+def test_boot_without_sh_asks_for_a_key_and_tries_the_disk_again(hd, shell_record):
     # No "sh" on the disk: IMPORT panics (?ERR), shell_run prints ?SH and
-    # waits for a key; the key reboots (the user may have swapped disks).
-    assert _run_boot(hd, b"\r", stop_at="boot")
+    # waits for a key. The key makes it load SH again — the user may have
+    # swapped disks — and run it. Nothing reboots: the other shell's session
+    # must survive this one's trouble.
+    _stub_getin_queue(hd, b"\x00")
+    hd.mpu.pc = hd.sym["shell_main"]
+    _go(hd, 3_000_000)
+    assert SH_MARK in _all_text(hd)
+    assert b"\x1d\x20" not in _all_text(hd)     # no prompt yet
+    hd.kernal_mock.files[b"SH"] = shell_record   # the right disk goes in
+    _requeue(hd, b"\rPRINT 5\r\x00")            # any key, then a command
+    _go(hd, 40_000_000)
+    flat = _all_text(hd)
+    assert b"\x1d\x20" in flat                 # "] ": the shell runs
+    assert 0x35 in flat                         # '5'
+
+
+def test_without_sh_a_key_on_the_wrong_disk_asks_again(hd):
+    # Still no "sh" after the key: the load panics, and the panic comes back
+    # to "?SH" and the key wait — not to a reboot, not to a tight loop.
+    _stub_getin_queue(hd, b"\x00")
+    hd.mpu.pc = hd.sym["shell_main"]
+    _go(hd, 3_000_000)
+    assert _all_text(hd).count(SH_MARK) == 1
+    _one_key(hd, 0x0D)
+    _go(hd, 6_000_000)
+    assert _all_text(hd).count(SH_MARK) == 2     # asked again, once
+
+
+def test_a_broken_shell_of_the_tasks_own_is_dropped_for_the_system_one(hd, shell_record):
+    # SH bound in the task's root scope to something that panics before it
+    # reads a key: after the next panic the restart runs that — once — then
+    # "?SH". The key unbinds it and the disk's shell is loaded and run.
+    hd.kernal_mock.files[b"SH"] = shell_record
+    _stub_getin_queue(hd, b'GLOBALS()["SH"]="FOO"\rBAR\r' + b"\x00" * 40)
+    hd.mpu.pc = hd.sym["shell_main"]
+    assert _go(hd, 60_000_000, until=SH_MARK)
+    _requeue(hd, b"\rPRINT 3+4\rBAR\rPRINT 4+5\r" + b"\x00" * 40)
+    assert _go(hd, 40_000_000, until=b"\x37")   # '7': a shell is running again
+    # ...and the broken one is gone for good: the next panic restarts the
+    # system shell, which gets to the 9 without another "?SH".
+    assert _go(hd, 40_000_000, until=b"\x39")
+    assert _all_text(hd).count(SH_MARK) == 1
+
+
+def test_boot_starts_a_shell_on_each_console(hd, shell_record):
+    from conftest import con_rows, mem
+    _run_shell(hd, shell_record, b"PRINT 5\r\x00")
+    assert mem(hd, "ts_two") == 1
+    assert bytes(con_rows(hd, 1)[0][:2]) == b"\x1d\x20"      # "] " on the hidden console
+    assert all(b == 0x20 for r in con_rows(hd, 1)[1:] for b in r)
+    assert mem(hd, "t_kwait", 1) == 1           # ...waiting there, not runnable
+
+
+def test_the_second_shell_takes_the_keys_when_its_console_is_shown(hd, shell_record):
+    from conftest import con_rows, mem, poke
+    poke(hd, "CON_VIS", 1)                      # as after CTRL+C=
+    _run_shell(hd, shell_record, b"V = 7\rPRINT V\r\x00")
+    assert mem(hd, "CON_ON") == 1
     flat = bytes(h for r in range(8) for h in _screen_text(hd, r))
-    assert b"\x3f\x13\x08" in flat            # "?SH"
+    assert 0x37 in flat                         # '7', printed by task 1 on the screen
+    rows0 = con_rows(hd, 0)
+    assert not any(0x37 in r for r in rows0)    # console 0 saw none of it
+    assert any(bytes(r[:2]) == b"\x1d\x20" for r in rows0)   # its shell sits at a prompt

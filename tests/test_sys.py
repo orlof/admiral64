@@ -50,8 +50,13 @@ def test_sys_visible_in_function(hde):
     assert ev(hde, 'IMPORT "EDIT"\nF = "RETURN ID(EDIT)"\nF() == ID(EDIT)') == 1
 
 
-def test_sys_visible_in_spawned_task(hde):
-    assert ev(hde, 'IMPORT "EDIT"\nT = SPAWN("RETURN ID(EDIT)")\nRECV(T) == ID(EDIT)') == 1
+def test_sys_is_shared_by_the_two_tasks(hde):
+    """What one task imports the other sees: one SYS, one copy."""
+    from conftest import boot1, con_rows
+    boot1(hde, 'CURSOR(0, 5)\nPRINT ID(EDIT)\n')
+    mine = ev(hde, 'IMPORT "EDIT"\nSLEEP(0)\nID(EDIT)')      # task 1 runs in the SLEEP
+    row = bytes(con_rows(hde, 1)[5]).rstrip(b" ").decode("ascii")
+    assert row == str(mine)
 
 
 def test_local_binding_shadows_sys(hde):

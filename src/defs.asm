@@ -178,14 +178,15 @@
 .const NMI_PAUSED = $4A         // byte: 0 = idle, !0 = banner showing
 
 // --- Consoles (console.asm) -------------------------------------------------
-// CON_VIS = the console (task index) the user wants shown; its owner is the
-// only task that reads keys. The IRQ's CTRL+C= chord moves it (con_next).
-// CON_ON = the console whose cells are in $0400 right now. CON_VIS !=
-// CON_ON means a switch is pending: con_service, at the next task_switch,
-// copies the images. Both zeroed by task_init (py65 RAM default 0 = task 0's
-// console, so tests never see a pending switch). $4D-$50: task.asm's block
-// pointers (transient; outside the saved ZP file, trampoline-safe since
-// preemption only fires at parser_stmt boundaries). $51-$54: PIC scratch.
+// Console N is task N's. CON_VIS = the console the user wants shown; its
+// task is the only one that reads keys. The IRQ's CTRL+C= chord flips it
+// (con_next). CON_ON = the console whose cells are in $0400 right now.
+// CON_VIS != CON_ON means a switch is pending: con_service, at the next
+// task_switch, swaps $0400 with the hidden console's cells. Both zeroed by
+// task_init (py65 RAM default 0 = console 0, so tests never see a pending
+// switch). $4D-$50: task.asm's pointers (transient; outside the saved ZP
+// file, trampoline-safe since preemption only fires at parser_stmt
+// boundaries). $51-$54: PIC scratch.
 //
 // BASIC ROM scratch reaches down to $4E: FPWRT (`**`, and SQR through it)
 // parks its exponent at $4E-$52 (TEMPF3). Nothing that must survive a
@@ -194,8 +195,8 @@
 // restores: the IRQ writes CON_VIS, and a restore would undo that.
 .const CON_VIS    = $4B   // byte: console to show (= the keyboard owner)
 .const CON_ON     = $4C   // byte: console whose cells are in $0400
-.const TB_PTR     = $4D   // word: task block pointer (task.asm _tb_ptr)
-.const TB_PTR2    = $4F   // word: second block pointer (switch / exit)
+.const TB_PTR     = $4D   // word: task.asm's pointer (rest image; con_service: $0400)
+.const TB_PTR2    = $4F   // word: con_service's second pointer (the hidden cells)
 
 // PIC trampoline scratch (plugin_rt.asm): transient target pointer and the
 // current payload base (re-derived from LH on every trampoline). Not
@@ -223,7 +224,7 @@
 .const ERR_ARITY    = $06  // Wrong number of arguments to a builtin or user function
 .const ERR_DISK     = $07  // 1541/IEC error — DOS error channel reported a non-zero code
 .const ERR_BREAK    = $08  // User pressed Run/Stop — interpreter aborted at a parser_stmt boundary
-.const ERR_TASK     = $09  // SPAWN: no free task slot
+                           // ($09 is free: it was ERR_TASK, "no free task slot")
 .const ERR_STACK    = $0A  // Frame stack overflow — FP ran below the task block's FS floor (preamble guard)
 .const ERR_INDEX    = $0C  // Subscript out of range — L[i] / S[i] / DEL L[i] with i outside -len..len-1;
                            // POP from an empty list; DEL D[k] with no such key
@@ -231,20 +232,14 @@
 .const ERR_SYNTAX   = $0D  // Syntax error — the tokens are fine but do not form a statement:
                            // an unexpected or missing token, junk after a statement,
                            // BREAK / CONTINUE outside a loop
-// error_handler entry modes (eh_mode, admiral.asm). EH_KILL is also KILL's
-// extra bit in t_brk ($80 | EH_KILL): the break ends the task, shell or not.
-.const EH_EXIT      = $01  // EXIT(): leave silently, no shell restart
-.const EH_KILL      = $40  // KILL(T): report ERR_BREAK, no shell restart
-
 // --- Multitasking ------------------------------------------------------------
 // Preemption time slice in jiffy-IRQ ticks (~60 Hz): the IRQ requests a
 // task switch every TASK_SLICE_TICKS ticks. A switch copies the ZP file, the
 // line-editor state and the HW-stack image (several thousand cycles, plus
-// 2 KB of screen copies on a console switch), so switching on every tick would spend a large
-// share of the CPU switching when two tasks are busy.
+// 1 KB of screen swap on a console switch), so switching on every tick would spend a large
+// share of the CPU switching when both tasks are busy.
 .const TASK_SLICE_TICKS = 6      // ~10 switches/s
-.const MAX_TASKS = 4             // task slots (0 = the REPL) = consoles
-.const CON_BUF_SIZE = 1000      // a hidden console's cell buffer (25*40)
+.const MAX_TASKS = 2             // the two shell tasks = the two consoles
 
 // --- Handle struct -----------------------------------------------------------
 .const H_PTR         = 0   // 2 bytes — pointer to heap object (header + payload)
@@ -398,7 +393,8 @@
 //   TK_IN .. TK_NOT       the keyword operators: the LED tables end at TK_NOT
 //   .. TK_NONE_KW         what an expression can start with: the NUD tables
 //                         end here
-//   TK_ELIF .. TK_RAISE   no handler of their own (TRY .. RAISE are reserved)
+//   TK_ELIF .. TK_STEP    no handler of their own (TRY .. RAISE are reserved,
+//                         TO and STEP belong to FOR's header)
 //   TK_IF .. TK_IMPORT    the statements (std table): the compound ones
 //                         (IF WHILE FOR) first, then the simple ones
 .const TK_IN            = $35
@@ -415,52 +411,64 @@
 .const TK_EXCEPT        = $40
 .const TK_FINALLY       = $41
 .const TK_RAISE         = $42
-.const TK_IF            = $43
-.const TK_WHILE         = $44
-.const TK_FOR           = $45
-.const TK_BREAK         = $46
-.const TK_CONTINUE      = $47
-.const TK_PASS          = $48
-.const TK_RETURN        = $49
-.const TK_DEL           = $4A
-.const TK_PRINT         = $4B   // print statement
-.const TK_CLS           = $4C   // cls statement — clears the screen
-.const TK_IMPORT        = $4D   // import statement — load a library into SYS once
+.const TK_TO            = $43   // `FOR T = A TO B STEP S`: only stmt_for reads them
+.const TK_STEP          = $44
+.const TK_IF            = $45
+.const TK_WHILE         = $46
+.const TK_FOR           = $47
+.const TK_BREAK         = $48
+.const TK_CONTINUE      = $49
+.const TK_PASS          = $4A
+.const TK_RETURN        = $4B
+.const TK_DEL           = $4C
+.const TK_PRINT         = $4D   // print statement
+.const TK_CLS           = $4E   // cls statement — clears the screen
+.const TK_IMPORT        = $4F   // import statement — load a library into SYS once
 .const TK_TABLE_LAST = TK_IMPORT   // the last token kind: the size of a full table
 
 // Dict pair-tuple slots. Each dict element is a 2-tuple of [key, value].
 .const DICT_KEY   = 0
 .const DICT_VAL   = 1
 
-// --- Task blocks -------------------------------------------------------------
-// Every task owns one block carved from the handle end of the heap
-// (NEXT_HANDLE -= size): the compactor never touches anything above
-// NEXT_HANDLE, so a block is invisible to GC and needs no handle. Task 0's
-// block is carved once at boot (task_boot0); runtime blocks are carved by
-// SPAWN and recycled through a free list (link in the block's first two
-// bytes) by task_exit. Switch images come first so their offsets are the
-// same for every block; the two stacks follow and only their sizes differ
-// between task 0 and the runtime blocks. See PLANS/multitasking.md §1.
-.const TB_HWBUF    = $000   // 256: HW-stack image (index = stack address lo)
-// The context image ($100-$18E) is ONE contiguous area, copied segment by
-// segment in the order of `_ts_ctx_tab` (task.asm); the offsets below are
-// where each segment lands and are checked against that table.
-.const TB_ZPSAVE   = $100   // 53: ZP register file $02-$1F, $31-$47
-.const TB_INDENT   = $135   // 19: lexer indent_stack, indent_depth, lex_pdepth, lex_dict_lvl
-.const TB_LEDIT    = $148   // 71: repl_line_buf (64) + 7 editor scalars
-.const TB_STACKS   = $19C   // FS (grows down to here) then RS
-// Stack sizes, from measured use (PLANS/multitasking.md §11, 2026-11-01):
-// the in-language assembler (examples/asm.admiral) needs ~1.45 KB of FS
-// (nested V4' frames + 30-byte lexer snapshots per loop level) and 256 B of
-// RS; the HW-stack image peaks at ~125 B. The preamble guards the FS floor
-// (ERR_STACK) so an overflow can no longer run into the switch images and
-// the handle table below the block.
-.const TB_FS_SIZE  = $600   // runtime task FS (1.5 KB)
-.const TB_RS_SIZE  = $200   // runtime task RS (256 handles)
-.const TASK_BLOCK_SIZE  = TB_STACKS + TB_FS_SIZE + TB_RS_SIZE       // $99C
-.const TASK0_FS_SIZE = $800 // task 0 (shell): 2 KB
-.const TASK0_RS_SIZE = $400 // 1 KB (512 handles)
-.const TASK0_BLOCK_SIZE = TB_STACKS + TASK0_FS_SIZE + TASK0_RS_SIZE // $D9C
+// --- The task area -----------------------------------------------------------
+// There are exactly two tasks, both shells, and everything they need outside
+// the heap is one area carved from the handle end at boot (task_boot0:
+// NEXT_HANDLE -= TASK_AREA_SIZE). The compactor never touches anything above
+// NEXT_HANDLE, so the area is invisible to GC and needs no handle. From its
+// base upwards:
+//
+//   TA_IMG   the rest image: HW stack and context of the task that is NOT
+//            running. One is enough — of two tasks exactly one rests — so a
+//            task switch SWAPS the live state with it (task.asm).
+//   TA_CON   the cells of the console that is NOT on screen (25x40). Same
+//            idea: a console switch swaps it with $0400 (console.asm).
+//   TA_BLK1  task 1's stacks        TA_BLK0  task 0's stacks
+//
+// A stack block is FS (grows down to the block base = fs_floor) then RS.
+.const IMG_HWBUF   = $000   // 256: HW-stack image (index = stack address lo)
+// The context image is ONE contiguous area, swapped segment by segment in
+// the order of `_ts_ctx_tab` (task.asm); the offsets below are where each
+// segment lands and are checked against that table.
+.const IMG_ZPSAVE  = $100   // 53: ZP register file $02-$1F, $31-$47
+.const IMG_INDENT  = $135   // 19: lexer indent_stack, indent_depth, lex_pdepth, lex_dict_lvl
+.const IMG_LEDIT   = $148   // 71: repl_line_buf (64) + 7 editor scalars
+.const IMG_SIZE    = $18F   // 399
+.const CON_BUF_SIZE = 1000  // the hidden console's cells (25*40)
+// Stack sizes, from measured use (2026-12-23, ADMIRAL_FS_PROFILE): the
+// in-language assembler (examples/asm.admiral) peaks at 740 B of FS and 96 B
+// of RS; a recursion takes 70-170 B of FS and 10-18 B of RS per level, so FS
+// is what bounds it. Both stacks are guarded (ERR_STACK): FS by the preamble
+// (fs_floor), RS where it can grow without bound (rs_check: a sequence being
+// collected, a call), RS_MARGIN bytes before its end.
+.const TB_FS_SIZE  = $800   // 2 KB
+.const TB_RS_SIZE  = $200   // 256 handles
+.const RS_MARGIN   = $40
+.const TASK_BLOCK_SIZE = TB_FS_SIZE + TB_RS_SIZE                    // $A00
+.const TA_IMG      = 0
+.const TA_CON      = TA_IMG + IMG_SIZE
+.const TA_BLK1     = TA_CON + CON_BUF_SIZE
+.const TA_BLK0     = TA_BLK1 + TASK_BLOCK_SIZE
+.const TASK_AREA_SIZE = TA_BLK0 + TASK_BLOCK_SIZE                   // $1977 = 6519
 
 // --- Heap region layout (bump allocator) -------------------------------------
 // With MEM_NORMAL ($34) the entire upper RAM is ours: $A000-$BFFF (under
@@ -469,8 +477,9 @@
 // Data grows UP from HEAP_BASE — the first page boundary above the kernel
 // (`kernel_end`, admiral.asm; _heap_apply computes it, so every byte saved
 // in the kernel is heap in the next build). Handles grow DOWN from $FFF8 —
-// one byte below the NMI vector at $FFFA — with the task blocks (above)
-// carved from the same end. Net usable heap: ~27 KB in the text config.
+// one byte below the NMI vector at $FFFA — less the task area (above)
+// carved from the same end. What is left for handles + data must be at least
+// 32 KB in the text config (the .errorif in admiral.asm).
 // alloc_init and gc_compact read the data base from the HEAP_BASE static so
 // the test harness can relocate it.
 .const HEAP_HANDLE_START = $FFF8   // text-config handle ceiling: grows DOWN

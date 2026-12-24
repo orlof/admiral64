@@ -108,7 +108,7 @@ _boot_vec_end:
 
     jsr _heap_apply              // set HEAP_BASE/HEAP_TOP from GFX_CONFIG (before alloc)
     jsr alloc_init
-    jsr task_boot0               // carve task 0's block; FSP/FP/RSP from it
+    jsr task_boot0               // carve the task area; FSP/FP/RSP = task 0's stacks
     jsr rnd_init
     jsr task_init
 
@@ -212,11 +212,7 @@ _rua_done:
 // -----------------------------------------------------------------------------
 panic_break:
     // in: X = ts_cur (task_brk_check). The request is consumed — one press
-    // (or KILL) breaks one task — and a SLEEP in progress is cancelled.
-    // KILL's bit ($40) tells error_handler to skip the shell restart.
-    lda t_brk,x
-    and #EH_KILL
-    sta eh_mode
+    // breaks one task — and a SLEEP in progress is cancelled.
     lda #0
     sta t_brk,x
     sta t_wake_lo,x
@@ -231,9 +227,6 @@ panic_index:
     .byte $2C
 panic_overflow:
     lda #ERR_OVERFLOW
-    .byte $2C
-panic_task:
-    lda #ERR_TASK
     .byte $2C
 panic_arity:
     lda #ERR_ARITY
@@ -263,16 +256,14 @@ panic_type:
 
 // -----------------------------------------------------------------------------
 // error_handler — panic sink. Callers store an ERR_* code in ERROR_CODE then
-// JMP here. We recover by:
-//   1. Unwinding to the bases of the running task's own stacks — the same
-//      way for every task, task 0 included: page 1 holds only this task's
-//      image, so the HW stack restarts at $FF; FS at its end; RS at its end
-//      less what the task keeps rooted for good — [root scope] in task 0
-//      (pushed by shell_main), [body, scope] in a spawned task. Variables
-//      defined before the panic survive with the scope.
-//   2. Printing "?ERROR <hex>" so the user can tell what went wrong.
-//   3. Running the task's shell again (shell_run) — or, for a spawned task
-//      without a shell of its own, ending the task.
+// JMP here. We recover — the same way in either task — by:
+//   1. Unwinding to the bases of the running task's own stacks: page 1 holds
+//      only this task's HW stack, so it restarts at $FF; FS at its end; RS
+//      at its end less [root scope], which the task keeps rooted for good
+//      (shell_main / task_boot1). Variables defined before the panic survive
+//      with the scope.
+//   2. Printing "?ERR <hex>" so the user can tell what went wrong.
+//   3. Running the task's shell again (shell_run).
 //
 // A panic before shell_main has pushed the root scope (boot-time allocation)
 // is not handled: it would point at a misconfiguration.
@@ -292,15 +283,9 @@ error_handler:
     lda #0
     sta FLOW                         // no BREAK / CONTINUE / RETURN under way
     jsr _tb_end                      // W0 = this task's RS end
-    ldy #2                           // task 0 keeps [root scope]
-    txa
-    beq !+
-    ldy #4                           // a spawned task keeps [body, scope]
-!:
-    sty RSP
     sec
     lda W0
-    sbc RSP
+    sbc #2                           // the task keeps [root scope]
     sta RSP
     lda W0+1
     sbc #0
@@ -335,17 +320,6 @@ _eh_unwound:
     sta PAUSE_BLOCKED
     sta NMI_PAUSED
 
-    // How did we get here (eh_mode): a panic (0), KILL (EH_KILL: report, but
-    // no shell restart) or EXIT (EH_EXIT: silent, no restart). Cleared before
-    // anything can panic again, e.g. the restarted SH.
-    lda eh_mode
-    sta _eh_how
-    lda #0
-    sta eh_mode
-    lda _eh_how
-    cmp #EH_EXIT
-    beq _eh_exit
-
     // Newline so the message starts on a fresh row regardless of how far
     // the panicking print got.
     lda #$0D
@@ -365,7 +339,6 @@ _eh_unwound:
 
     // Hex of ERROR_CODE — single byte, two nibbles.
     lda ERROR_CODE
-    sta _eh_last                      // kept for the result-channel send below
     pha
     lsr
     lsr
@@ -384,60 +357,8 @@ _eh_unwound:
     lda #0
     sta ERROR_CODE
 
-    // Task 0 always goes back into its shell (shell_run falls back to
-    // "?SH" + reboot when there is none). In a spawned task ROOT_SCOPE is
-    // the task's scope: a task that bound SH restarts it on its own console
-    // (retry-guarded; shell_run returns when it cannot), otherwise the task
-    // ends. KILL skips the restart: it ends the task, shell or not.
-    ldx ts_cur
-    beq _eh_shell
-    lda _eh_how
-    bne !+
-    jsr shell_run
-!:
-    ldx ts_cur
-    // A spawned task dies: deliver -code (a negative INT, so it cannot be
-    // mistaken for a body value) to its result channel, so RECV(T) joins
-    // instead of blocking forever. Still on this task's stacks, RS unwound
-    // to [body, scope], so the V4' calls are safe. Skipped on OOM: the
-    // handle allocation would only panic again.
-    lda _eh_last
-    cmp #ERR_OOM
-    beq _eh_texit
-    lda t_res_lo,x
-    sta W0
-    lda t_res_hi,x
-    sta W0+1
-    rs_push(W0)
-    lda #0
-    sec
-    sbc _eh_last                      // W2:W3 = -code (sign-extended)
-    sta W2
-    lda #$FF
-    sta W2+1
-    sta W3
-    sta W3+1
-    jsr alloc_inline_int
-    rs_push(RV)
-    jsr list_append
-_eh_texit:
-    jmp task_exit
-_eh_exit:
-    // EXIT(V): a spawned task delivers V like a RETURN from its body (RS is
-    // unwound to [body, scope]; nothing allocates before task_deliver_rv
-    // pushes V, so it stays valid). Task 0 runs its shell again, silently.
-    ldx ts_cur
-    beq _eh_shell
-    lda eh_exit_val
-    sta RV
-    lda eh_exit_val+1
-    sta RV+1
-    jmp task_deliver_rv
-_eh_last: .byte 0                     // ERROR_CODE as it was before the clear
-_eh_how:  .byte 0                     // eh_mode as it was before the clear
-eh_mode:  .byte 0                     // set by panic_break (KILL) / builtin_exit
-eh_exit_val: .word 0                  // EXIT's value (builtin_exit)
-_eh_shell:
+    // Back into the task's shell (shell_run asks for the disk when there
+    // is none to run).
     jmp shell_run
 
 _err_nibble:
@@ -583,6 +504,10 @@ HEAP_BASE:  .word 0          // data-heap floor (alloc_init / gc_compact)
 // sits between the code and the heap any more (task stacks live in blocks
 // carved from the handle end), so every byte saved in the kernel is heap.
 .label HEAP_BASE_DEFAULT = (kernel_end + $FF) & $FF00
+// The rule: without the graphics mode the heap — handle table and data
+// together — is 32 KB. What the kernel and the task area (defs.asm) leave
+// between HEAP_BASE and the handle ceiling must be that much.
+.errorif HEAP_HANDLE_START - TASK_AREA_SIZE - HEAP_BASE_DEFAULT < $8000, "the text-config heap must be at least 32 KB: shrink the kernel or the task area"
 
 _heap_apply:
     lda #<HEAP_BASE_DEFAULT
@@ -698,10 +623,9 @@ irq_handler:
     // our context). Row 7 / col 7 of the keyboard matrix is RUN/STOP: with
     // PRA = $7F (only row 7 driven low), PRB bit 7 is the STOP key — 0 if
     // pressed. Edge-latched through STOP_LAST: a press requests a break
-    // (t_brk, task.asm) from the owner of the shown console only; a held
-    // key does nothing more, and a release withdraws nothing (a KILL
-    // request must not be cancelled either). The task sees the request at
-    // its next statement boundary / wait loop (task_brk_check).
+    // (t_brk, task.asm) from the task of the shown console only; a held
+    // key does nothing more, and a release withdraws nothing. The task sees
+    // the request at its next statement boundary / wait loop (task_brk_check).
     lda #$7F
     sta $DC00                         // PRA = select row 7
     lda $DC01                         // PRB pin state
@@ -713,12 +637,11 @@ irq_handler:
     sta STOP_LAST
     bcc _irq_stop_same                // A < old level: a release — nothing
     ldy CON_VIS
-    ora t_brk,y                       // keep a pending KILL bit
-    sta t_brk,y                       // press: break the shown console's owner
+    sta t_brk,y                       // press: break the shown console's task
 _irq_stop_same:
 
-    // CTRL+C= chord shows the next console (con_next moves CON_VIS; the
-    // screen copy happens at the next task_switch). CTRL and C= sit in
+    // CTRL+C= chord shows the other console (con_next flips CON_VIS; the
+    // screen swap happens at the next task_switch). CTRL and C= sit in
     // matrix row 7 (bit 2 = CTRL, bit 5 = C=), so the read above covers
     // them. Modifiers alone produce no PETSCII — nothing lands in the key
     // buffer. Edge-detected (rising) through CBM_LAST.
@@ -739,8 +662,8 @@ _irq_cbm_done:
 
     // Preemptive multitasking time-slice: every TASK_SLICE_TICKS ticks,
     // request a task switch at the next statement boundary. task_switch
-    // no-ops when task 0 is the only active task, so this is harmless in
-    // the single-task REPL.
+    // returns at once when the other task cannot run (it waits for a key on
+    // the hidden console, or sleeps), so an idle shell costs next to nothing.
     dec TASK_TICKS
     bne _irq_no_slice
     lda #TASK_SLICE_TICKS

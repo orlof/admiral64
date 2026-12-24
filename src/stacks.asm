@@ -24,8 +24,8 @@
 #import "defs.asm"
 
 // --- Stack regions ----------------------------------------------------------
-// There is no fixed stack region: every task's FS and RS live in its task
-// block (defs.asm TB_*; task.asm task_boot0 / builtin_spawn set FSP/FP/RSP
+// There is no fixed stack region: each task's FS and RS are its block in the
+// task area (defs.asm TA_*; task.asm task_boot0 / task_boot1 set FSP/FP/RSP
 // from the block). FSP, RSP and FP are declared in defs.asm as ZP pointers.
 
 // -----------------------------------------------------------------------------

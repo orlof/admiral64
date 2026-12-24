@@ -321,6 +321,17 @@ assign_x:
     lda (W0),y
     cmp #TYPE_NAME
     bne assign
+    jsr name_find
+    beq assign                       // not bound here yet: dict_set inserts
+    jsr pair_put_rs                  // the value, off RS, into the pair
+    jmp _rs_inc_rsp                  // the target
+
+// name_find — the entry of a name in the current scope (not its parents).
+//   in:  W0 = a TYPE_NAME (or TYPE_STR) handle.
+//   out: as dict_find — Z = 1: not bound there; else RV = the entry's index,
+//        W1 = the scope's block (dict_pair / dict_pair_val / pair_put_rs).
+//   clobbers: dict_find's — W0..W3, B0..B6; B7 is kept. No frame.
+name_find:
     jsr deref_W0_len_b0              // W2 = the name's bytes, B0:B1 = length
     lda #0
     sta B6                           // dict_find: a string key, by its bytes
@@ -328,10 +339,7 @@ assign_x:
     sta W0
     lda CURRENT_SCOPE+1
     sta W0+1
-    jsr dict_find
-    beq assign                       // not bound here yet: dict_set inserts
-    jsr pair_put_rs                  // the value, off RS, into the pair
-    jmp _rs_inc_rsp                  // the target
+    jmp dict_find
 assign:
     // A plain name, the usual target, goes straight to scope_set: no frame
     // here (scope_set builds none either; dict_set's is the only one).

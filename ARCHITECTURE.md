@@ -24,7 +24,7 @@ Structural reference for Admiral64: how the kernel is laid out in memory, how it
             ───────────────────────────────────────────────────────────────────
  runtime    preamble.asm + stacks.asm (V4' calling convention, FS and RS)
             alloc.asm + gc.asm + handle.asm (handles, heap, mark-sweep-compact)
-            task.asm (tasks, context switch)   admiral.asm (boot, panic, IRQ/NMI)
+            task.asm (two tasks, the switch)   admiral.asm (boot, panic, IRQ/NMI)
             ───────────────────────────────────────────────────────────────────
  devices    screen.asm + console.asm   keyboard.asm   disk.asm   float ↔ BASIC ROM
             plugin_rt.asm + systab.asm (jump table for disk-loaded machine code)
@@ -50,19 +50,20 @@ The whole kernel is one `admiral.prg` assembled from `src/admiral.asm`, which `#
 | `$0002-$0056` | **Our zero page** (all in use) — see the next section |
 | `$0057-$008F` | BASIC floating-point workspace (FAC1 `$61`, FAC2 `$69`, CHRGET routine `$73-$8A`). The ROM also scribbles lower, so every ROM FP call saves and restores `$02-$47` |
 | `$0090-$00FF` | KERNAL zero page (keyboard, IEC). Untouched |
-| `$0100-$01FF` | 6510 hardware stack — the *running* task's; other tasks' images are in their task blocks |
+| `$0100-$01FF` | 6510 hardware stack — the *running* task's; the other task's is in the rest image |
 | `$0200-$03FF` | KERNAL workspace and vectors, with four areas of ours: `$02A8-$02C7` `OUT_BUF` (the first 32 bytes of a string being built by `STR` & co — scratch, see "The renderer"), `$02D0-$02D7` `KROOTS` (4 GC root slots), `$0300` BASIC's error vector → `fp_rom_error`, `$033C-$03DA` the datasette buffer (below) |
 | `$0400-$07E7` | VIC-II text screen (screen codes) — the console that is currently shown |
 | `$0801-$080C` | BASIC stub: `10 SYS2233` |
 | `$0810-$081F` | Plugin ABI **data directory**: addresses of `NONE`, `TRUE`, `FALSE`, `INT_0`, `INT_1` |
 | `$0820-$08B8` | Plugin ABI **jump table**: 51 three-byte `jmp` slots (`sys.inc`, `systab.asm`). Append-only |
 | `$08B9 … kernel_end` | Kernel code and its variables. Currently ends at `$6FD9` (26 586 bytes) |
-| `HEAP_BASE … NEXT_DATA` | Heap **data**, growing up. `HEAP_BASE` = `kernel_end` rounded up to a page (currently `$7000`) |
-| `NEXT_HANDLE … ceiling` | **Handle table**, growing down, with the **task blocks** carved from the same end |
+| `HEAP_BASE … NEXT_DATA` | Heap **data**, growing up. `HEAP_BASE` = `kernel_end` rounded up to a page (currently `$6300`) |
+| `NEXT_HANDLE … ceiling − $1977` | **Handle table**, growing down |
+| `ceiling − $1977 … ceiling` | The **task area** (6 519 bytes): the stacks of the two tasks, the rest image, the hidden console's cells |
 | `$FFF8` | Handle ceiling in the text configuration |
 | `$FFFA-$FFFF` | NMI / RESET / IRQ vectors, in RAM (the ROM's copies are used when KERNAL is banked in) |
 
-The heap spans the RAM under BASIC ROM (`$A000`), the `$C000` gap, the RAM under I/O (`$D000`) and under KERNAL (`$E000`) — all plain RAM in the steady state. At boot, after task 0's block is carved, about 33 KB is free.
+The heap spans the RAM under BASIC ROM (`$A000`), the `$C000` gap, the RAM under I/O (`$D000`) and under KERNAL (`$E000`) — all plain RAM in the steady state. Handles and data share what is left between `HEAP_BASE` and the task area: 33 665 bytes now. **The rule: at least 32 KB in the text configuration** — an `.errorif` in `admiral.asm` fails the build when the kernel or the task area grows past it.
 
 `BITMAP(TRUE)` restarts the system with the ceiling at `$DC00` (`HEAP_HANDLE_START_GFX`), leaving `$DC00-$FFFF` to a colour matrix, an 8000-byte bitmap and a row table for the graphics libraries (`plugins/gfx/`). The kernel only moves the ceiling (`_heap_apply`, `GFX_CONFIG`); the VIC mode switch is user-space code.
 
@@ -72,12 +73,13 @@ Tape is never used, so its buffer holds state that must not depend on the PRG's 
 
 | Range | Content |
 |---|---|
-| `$033C-$037B` | `repl_line_buf` — the 64-byte line the line editor is working on (per task: saved in the task block) |
-| `$037C-$03C3` | The per-task tables `T_TABLES` — 17 tables × `MAX_TASKS` (4): `t_state`, `t_hwsp`, `t_func`, `t_blk`, `t_shell_retry`, `t_wait`, `t_wake`, `t_res`, `t_scr`, `t_out`, `t_brk` |
-| `$03C4-$03C7` | `tb_free` (free task blocks), `fs_floor` (frame-stack guard of the running task) |
-| `$03C8-$03DA` | The lexer's state outside zero page: `indent_stack` (16), `indent_depth`, `lex_pdepth`, `lex_dict_lvl` (per task: saved in the task block) |
+| `$033C-$037B` | `repl_line_buf` — the 64-byte line the line editor is working on (per task: part of the context) |
+| `$037C-$0387` | Set by `task_boot0`: `t_blk` (the two stack blocks, the rest image `ts_img`, the hidden console's cells `con_base`), `fs_floor` / `rs_floor` (the stack guards of the running task) |
+| `$0388-$0393` | Cleared by `task_init`: `t_shell_retry`, `t_wake`, `t_brk`, `t_kwait` (one entry per task), `ts_hwsp`, `ts_two` |
+| `$0394-$03C7` | Free |
+| `$03C8-$03DA` | The lexer's state outside zero page: `indent_stack` (16), `indent_depth`, `lex_pdepth`, `lex_dict_lvl` (per task: part of the context) |
 
-`task_init` clears the tables in one loop; `lexer_init` sets the lexer's bytes. `$03DB` is `FLOW`, the parser's control-flow byte (see the parser); `$03DC-$03FD` is free (the test harness puts its `parser_eval` stub there).
+`task_init` clears its tables in one loop; `lexer_init` sets the lexer's bytes. `$03DB` is `FLOW`, the parser's control-flow byte (see the parser); `$03DC-$03FD` is free (the test harness puts its `parser_eval` stub there).
 
 ### `$01` banking
 
@@ -128,38 +130,40 @@ Names are `.const`s in `src/defs.asm`.
 
 Three groupings matter:
 
-- **Per task** — `$02-$1F` and `$31-$47`. A task switch copies exactly these (plus the lexer's non-ZP state and the line editor) to and from the task block.
+- **Per task** — `$02-$1F` and `$31-$47`. A task switch swaps exactly these (plus the lexer's non-ZP state and the line editor) with the rest image.
 - **Shared** — `$20-$30` and `$48-$4C`: one heap, one screen.
 - **Not safe across a ROM float call** — `$4E` and above: BASIC's `FPWRT` parks an exponent at `$4E-$52`. Only transient pointers live there. `CON_VIS`/`CON_ON` are below it and outside the `$02-$47` range that `float.asm` saves and restores, because the IRQ writes `CON_VIS` and a restore would undo that.
 
 **Register discipline (V4').** `W0..W3` and `B0..B7` are preserved across every V4' call. `RV`, `RV2` and `A` are volatile: read them before the next call. Leaf helpers document their own clobbers.
 
-## Stacks and task blocks
+## Stacks and the task area
 
 | Stack | Where | Pointer | GC-visible | Holds |
 |---|---|---|---|---|
 | HW stack | `$0100-$01FF` | S | no | Return addresses, a few `pha` scratch bytes |
-| **FS** — frame stack | task block | `FSP`, base `FP` | no | 22-byte V4' frames, non-handle arguments, lexer snapshots, plugin locals |
-| **RS** — root stack | task block | `RSP` | **yes** | Handles: arguments, intermediates, anything that must survive an allocation |
+| **FS** — frame stack | task area | `FSP`, base `FP` | no | 22-byte V4' frames, non-handle arguments, lexer snapshots, plugin locals |
+| **RS** — root stack | task area | `RSP` | **yes** | Handles: arguments, intermediates, anything that must survive an allocation |
 
-Both software stacks grow down; a push pre-decrements. There is no fixed stack region — each task's FS and RS are in its **task block**, carved from the handle end of the heap (`NEXT_HANDLE -= size`). The compactor never touches anything above `NEXT_HANDLE`, so a block needs no handle and no GC special case.
+Both software stacks grow down; a push pre-decrements. There is no fixed stack region — the stacks are in the **task area**, carved once at boot from the handle end of the heap (`task_boot0`: `NEXT_HANDLE -= TASK_AREA_SIZE`). The compactor never touches anything above `NEXT_HANDLE`, so the area needs no handle and no GC special case.
+
+| Offset (`TA_*`) | Size | Content |
+|---|---|---|
+| `TA_IMG` `$000` | 399 | The **rest image**: the hardware stack (256, indexed by the stack address's low byte) and the context (143) of the task that is *not* running |
+| `TA_CON` `$18F` | 1000 | The cells of the hidden console |
+| `TA_BLK1` `$577` | `$A00` | Task 1: FS 2 KB, then RS 512 B (256 handles) |
+| `TA_BLK0` `$F77` | `$A00` | Task 0: the same |
+
+The context is one contiguous run inside the image, defined once by `_ts_ctx_tab` in `task.asm` (`.errorif`s tie the `IMG_*` offsets to it):
 
 | Offset | Size | Content |
 |---|---|---|
-| `TB_HWBUF` `$000` | 256 | Hardware-stack image (indexed by the stack address's low byte) |
-| `TB_ZPSAVE` `$100` | 53 | Zero page `$02-$1F`, `$31-$47` |
-| `TB_INDENT` `$135` | 19 | Lexer state outside ZP: `indent_stack`, `indent_depth`, `lex_pdepth`, `lex_dict_lvl` |
-| `TB_LEDIT` `$148` | 71 | Line editor: `repl_line_buf` and 7 scalars |
-| `TB_STACKS` `$19C` | — | FS (grows down to here), then RS |
+| `IMG_ZPSAVE` `$100` | 53 | Zero page `$02-$1F`, `$31-$47` |
+| `IMG_INDENT` `$135` | 19 | Lexer state outside ZP: `indent_stack`, `indent_depth`, `lex_pdepth`, `lex_dict_lvl` |
+| `IMG_LEDIT` `$148` | 71 | Line editor: `repl_line_buf` and 7 scalars |
 
-`$100-$18E` is the **context image**, one contiguous area. Its content is defined once, by `_ts_ctx_tab` in `task.asm`; `.errorif`s tie the `TB_*` offsets to that table.
+There is one image, not one per task: of two tasks exactly one rests, so a switch *swaps* the live state with the image in place.
 
-| Block | FS | RS | Total |
-|---|---|---|---|
-| Task 0 (`TASK0_BLOCK_SIZE`) | 2 KB | 1 KB (512 handles) | `$D9C` |
-| Spawned (`TASK_BLOCK_SIZE`) | 1.5 KB | 512 B (256 handles) | `$99C` |
-
-`preamble` compares `FP` against `fs_floor` (the running task's `TB_STACKS` address) and panics with `ERR_STACK` rather than let a frame-stack overflow run into the images and the handle table below.
+Both stacks are guarded. `preamble` compares `FP` against `fs_floor` (the bottom of the running task's block) and `rs_check` — called where RS grows without a frame: an item of a sequence literal, a function call — compares `RSP` against `rs_floor` (the end of FS plus `RS_MARGIN`, 64 bytes: the pushes between two checks). Either one panics with `ERR_STACK` rather than let a stack run into its neighbour. The sizes come from measurement: the deepest test programs use 740 bytes of FS and 96 of RS; a call level costs 70–170 bytes of FS and 10–18 of RS; the one thing that fills RS is a comma tuple written out in the source (2 bytes an item, so about 200 items).
 
 ## Values
 
@@ -291,7 +295,7 @@ One routine writes the text of any value: `render` (W0 = the value) walks it and
 | `_out_count` | `STR`, `REPR`, `HEX`, the string builders — first run | Counts the bytes in `ALLOC_SIZE`, keeps the first `OUT_SMALL` (32) in `OUT_BUF` (`$02A8`) |
 | `_out_store` | — second run | Writes into the string `out_str` allocated at the exact size |
 
-`out_begin` … `out_str` bracket a *producer*: a text of up to 32 bytes — a number, a small list — is copied out of `OUT_BUF` after one run; for a longer one `out_str` returns C = 1 and the producer runs once more, into the string. So a string is built with one allocation and no intermediate strings (it was one `array_merge` per piece: `STR(RANGE(250))` took 19 M cycles and 11 collections, now 0.65 M and one allocation). Nothing between `out_begin` and the end may allocate, yield or print: the vector is global and the second run writes through a raw pointer. `render` allocates nothing — an INT's digits wait on the HW stack (`div10_b0` divides a byte at a time and skips leading zero bytes), a FLOAT's text is FOUT's at `$0100`, with `.0` added when it has neither a `.` nor an exponent (`3.0`, never `3`) — and fetches every item through its container's handle, so the collection `out_str` may run between the two runs does not disturb it.
+`out_begin` … `out_str` bracket a *producer*: a text of up to 32 bytes — a number, a small list — is copied out of `OUT_BUF` after one run; for a longer one `out_str` returns C = 1 and the producer runs once more, into the string. So a string is built with one allocation and no intermediate strings (it was one `array_merge` per piece: `STR` of a list of 250 numbers took 19 M cycles and 11 collections, now 0.65 M and one allocation). Nothing between `out_begin` and the end may allocate, yield or print: the vector is global and the second run writes through a raw pointer. `render` allocates nothing — an INT's digits wait on the HW stack (`div10_b0` divides a byte at a time and skips leading zero bytes), a FLOAT's text is FOUT's at `$0100`, with `.0` added when it has neither a `.` nor an exponent (`3.0`, never `3`) — and fetches every item through its container's handle, so the collection `out_str` may run between the two runs does not disturb it.
 
 A container saves the enclosing one's place (4 bytes + the return address) on the HW stack. One that is met again inside itself (`FLAG_RENDERING`), or nested deeper than the stack has room for (`HW_STACK_MIN + 16`: about 25 levels), is written `[...]` / `(...)` / `<...>` — never an error.
 
@@ -326,6 +330,7 @@ The routines below exist so that a sequence is written once. Reach for them befo
 | `slice_fill` (array) | Fill a new object from a part of another's payload |
 | `div10_b0` (int_util) | B0..B3 /= 10, A = the remainder; byte-wise, leading zero bytes are free |
 | `assign_x`, `pair_put_rs` (assign, dict) | Store into a name already bound in the current scope without `dict_set`; the value on RS top into the pair `dict_find` found |
+| `name_find` (assign) | The entry of a name (a `TYPE_NAME` handle) in the current scope, as `dict_find` returns it |
 | `_arg_cell` (builtins) | Arguments 0 and 1 as a screen cell, clipped |
 | `_disk_name`, `_disk_cmd`, `_disk_end` (builtins) | A checked file name; a DOS command with its status; close + status |
 | `kbd_getin` (keyboard) | One non-blocking KERNAL `GETIN` with the bank flip; leaf |
@@ -355,9 +360,9 @@ The routines below exist so that a sequence is written once. Reach for them befo
 | `dict_find`, `dict_search`, `dict_chain`, `dict_pair_val` (dict) | Frameless dict search by key bytes or key handle; the `"^"` chain walk (scopes and prototypes); the value of the entry found |
 | `_ains_core` (array) | `array_insert` without its frame, for a caller that has one (`dict_set`) |
 | `scope_find` (scope) | A name's value from its bytes: scope chain, then `SYS` |
-| `_ts_ctx` + `_ts_ctx_tab` (task) | The per-task context, defined once as a segment table and copied out / in by one loop |
-| `_tb_ptr`, `_tb_end` (task) | Address inside a task block; end of a task's FS or RS |
-| `con_close_x` (console) | Everything a dying task's console needs |
+| `_ts_ctx_swap` + `_ts_ctx_tab` (task) | The per-task context, defined once as a segment table and swapped with the rest image by one loop |
+| `_tb_end` (task) | End of a task's FS or RS |
+| `rs_check`, `fs_check` (preamble) | The stack guards: `ERR_STACK` when `RSP` / `FSP` is under the running task's floor |
 | `render_unflag_all` (admiral) | Clear the cycle-guard flag on every handle after a panic |
 
 ## Allocator (`alloc.asm`)
@@ -389,7 +394,7 @@ Data is bump-allocated upward from `HEAP_BASE`; handles are carved downward from
 `gc_collect` = mark, sweep, compact.
 
 1. **Mark** — a depth-first walk from every root that sets `FLAG_MARKED`, with pointer reversal (Deutsch–Schorr–Waite): no stack, no worklist, no byte added to any object.
-   - *Roots* (`task_gc_mark_all`): for every active task its RS (the live `RSP` for the running task, the saved one for the others), its wait channel `t_wait`, its result channel `t_res` and its console buffer `t_scr`; then the four `KROOTS` slots. Scopes, the lexer's source string and a running task's body are roots because they sit on that task's RS.
+   - *Roots* (`task_gc_mark_all`): the RS of both tasks (the live `RSP` for the running one, the `RSP` in the rest image for the other), then the four `KROOTS` slots. Scopes, the lexer's source string and a shell's body are roots because they sit on that task's RS.
    - *Walk* (`gc_mark_w3`, one call per root): the slots of the current container are read from the last one down. A leaf child is just marked; an unmarked container child (`TUPLE`, `LIST`, `DICT`, `REF`, `SUB`) is marked and becomes the current one. The way back is kept in the container that is left: the slot gets the handle of that container's own parent, `O_LEN` gets the byte offset of the slot, and the length waits in the block's last two bytes when the block has slack (`H_SIZE > 2 + 2·O_LEN`; bit 0 of the saved offset says so) — a full block's length is simply `(H_SIZE − 2) / 2`. A level needs three words and a container has two to lend (the slot, whose content is in a register, and `O_LEN`); the third comes from the capacity `H_SIZE` records. When the slots run out the parent's `O_LEN` and slot are put back and its scan goes on.
    - Every live container is entered once and every slot read once: a run costs O(live slots), whatever the depth or the allocation order, and garbage is never looked at (18 000 cycles in the profile programs; the list-scanning marker it replaced took 78 000 there and 4.3 M for 150 nested lists). The price is ~600 cycles per container entered, so a wide structure full of small containers is no faster than before.
    - While a walk runs, the containers between the root and the current one have a wrong `O_LEN` and one wrong slot. Nothing else may read a container during `gc_mark` — no interrupt handler does — and an unused capacity slot may be left holding a stale length. The collector clobbers W0..W3 and B0..B7; every caller is framed or reloads.
@@ -404,12 +409,12 @@ Statics (`statics.asm`) are handles inside the kernel image; they are on neither
 
 A failing routine jumps to a `panic_<name>` entry — a `$2C`-skip chain that loads the code and falls into `error_handler`. The handler:
 
-1. unwinds to the bases of the running task's own stacks — the same path for every task: hardware stack to `$FF`, FS to its end, RS to its end less what the task keeps rooted for good (`[root scope]` in task 0, `[body, scope]` in a spawned task);
+1. unwinds to the bases of the running task's own stacks — the same path for every task: hardware stack to `$FF`, FS to its end, RS to its end less what the task keeps rooted for good (`[root scope]`);
 2. closes any disk channel, resets `CURRENT_SCOPE` to the root, clears `METHOD_RECEIVER`, the render flags and the pause state;
 3. prints `?ERR XX`, and ` IN n` after it when the error is not on the first line of the source the lexer was reading — the line within the function's body, the `EXEC` string or the program (`_err_line`: it checks that the lexer's cells still describe a live string, counts the line ends up to the current token and prints the number without allocating, since this runs after `ERR_OOM` too);
-4. runs the task's shell again (`shell_run`) — or, for a spawned task without a shell of its own, sends `-code` to its result channel and ends it.
+4. runs the task's shell again (`shell_run`).
 
-`eh_mode` distinguishes a plain panic from `KILL` (report, no shell restart) and `EXIT` (silent, deliver the value).
+The other task is not involved: its stacks, its console and its shell stay as they are.
 
 | Code | Name | Raised by |
 |---|---|---|
@@ -420,9 +425,8 @@ A failing routine jumps to a `panic_<name>` entry — a `$2C`-skip chain that lo
 | `$05` | `ERR_TYPE` | Wrong operand or argument type, unknown method, text that is not a number in `INT` / `FLOAT` |
 | `$06` | `ERR_ARITY` | Wrong number of arguments |
 | `$07` | `ERR_DISK` | Drive status, bad file name, truncated or malformed stream on `LOAD` |
-| `$08` | `ERR_BREAK` | RUN/STOP or `KILL`, taken at `task_brk_check` |
-| `$09` | `ERR_TASK` | `SPAWN` with every slot busy |
-| `$0A` | `ERR_STACK` | Frame stack reached `fs_floor` |
+| `$08` | `ERR_BREAK` | RUN/STOP, taken at `task_brk_check` |
+| `$0A` | `ERR_STACK` | Frame stack under `fs_floor`, root stack under `rs_floor`; expression nesting past the hardware stack |
 | `$0B` | `ERR_NAME` | Unbound name |
 | `$0C` | `ERR_INDEX` | Subscript out of range, `POP` from an empty list, `DEL` of a missing key |
 | `$0D` | `ERR_SYNTAX` | The parser: an unexpected or missing token, anything but a line end or `;` after a statement, `BREAK` / `CONTINUE` outside a loop, a positional argument to a user function |
@@ -455,7 +459,7 @@ A Pratt parser with no tree: `nud_*` (prefix) and `led_*` (infix) handlers take 
 - **`nud_name`** usually allocates nothing. It advances the lexer first, because what the name is depends on the next token, and `_want_lazy` decides. A name that is only read — the usual case — is looked up straight from the bytes of the source text (`scope_find`). `NAME = expr` and `NAME op= expr` are done right there as well, with no name object: the name's place waits on the HW stack as its distance from `LEX_END` (which neither a compaction nor a call in the RHS changes), the value is written into the pair of the current scope's dict (`dict_find`), and only a name that is not bound there yet gets its object and goes through `dict_set`. An item of a comma tuple, and a name that ends an expression whose caller did not set `LBP_FORCE` (an item of `(A, B)`), become a lazy `TYPE_NAME`, since either may turn out to be a target. Before `(` a builtin becomes the static marker `BUILTIN_FN` carrying the impl address for `led_lparen`, which dispatches it without a frame (`_call_dispatch`).
 - **`led_dot`, `led_lbrack`** ask `_want_lazy` too: `O.A` and `C[I]` that are only read give the value at once (`dict_attr` with the name's source bytes; `sub_read`) — no name string, no `TYPE_REF` / `TYPE_SUB`, no frame. Only a possible target is built as a lazy object.
 - **`skip_expr_a`** (A = rbp, frameless, `B5`/`B6` only) walks tokens without evaluating, for short-circuit `AND`/`OR` and the conditions of arms that can no longer run. **`skip_suite`** skips a suite: a block through the lexer's `lexer_skip_block`, an inline body token by token. Untaken `IF`/`ELIF`/`ELSE` arms and loop exits use it.
-- **Statements** — `parser_stmt` dispatches `IF`, `WHILE`, `FOR`, `BREAK`, `CONTINUE`, `PASS`, `RETURN`, `DEL`, `PRINT`, `CLS`, `IMPORT` (one compare: the statement keywords are the last tokens), else an expression statement. It is also the preemption point: it checks `TASK_SWITCH_PENDING` and the break request first. Every statement runs with no frame ("statement context": the callers of `parser_stmt` keep nothing in the register file across it) — `parser_suite` and the loops included; a loop keeps its state on RS (`FOR`: target and container) and the HW stack (the index). `FOR` binds its target through `assign_x`: from the second iteration on the name is bound, and its value goes straight into the pair `dict_find` returns — no `dict_set`, no frame. Only `IMPORT`'s loader (`import_rs`) is framed.
+- **Statements** — `parser_stmt` dispatches `IF`, `WHILE`, `FOR`, `BREAK`, `CONTINUE`, `PASS`, `RETURN`, `DEL`, `PRINT`, `CLS`, `IMPORT` (one compare: the statement keywords are the last tokens), else an expression statement. It is also the preemption point: it checks `TASK_SWITCH_PENDING` and the break request first. Every statement runs with no frame ("statement context": the callers of `parser_stmt` keep nothing in the register file across it) — `parser_suite` and the loops included; a loop keeps its state on RS (`FOR ... IN`: target and container) and the HW stack (the index). `FOR ... IN` binds its target through `assign_x`: from the second iteration on the name is bound, and its value goes straight into the pair `dict_find` returns — no `dict_set`, no frame. The counting loop `FOR target = A TO B [STEP S]` keeps `[target, end, step]` on RS and nothing else: the target is the counter. After the body its value is read back, `STEP` added (`int_add`, so INTs only, wrapping at 32 bits) and the sum stored, then compared with `END` (`val_cmp`; the step's sign says which side is past it — `END` itself is in). For a name bound in the current scope that is one `name_find`: the value comes out of the entry and the sum goes back into it (the scope's block is looked up again after the sum, which allocates; the entry's index does not change). Any other single target is read by `eval` and written by `assign_x`. There is no list and no `RANGE`: an iteration allocates the counter's INT and nothing else. Only `IMPORT`'s loader (`import_rs`) is framed.
 - **Where a statement ends.** A simple statement must be followed by a line end, the end of the source, `;` or — after an inline `IF` body — `ELIF` / `ELSE`; anything else is `ERR_SYNTAX` (`stmt_end`). `A = 1 B = 2` used to run as two statements. `;` separates statements on a line, in a block and in an inline suite (`IF X: A = 1; B = 2` — the whole rest of the line is the body). `run_stmts` is the one statement loop: `parser_exec` and a function call both use it.
 - **Assignment** is an expression of the lowest precedence whose value is used only by another assignment: the right-hand side is parsed at `LBP_RHS`, and an assignment parsed at that power returns the stored value (`A = B = 1`, `X = L[0] = 5`); anywhere else it returns `NONE`, so a statement has no value for the shell to print. A condition and `RETURN`'s value are parsed at `LBP_ASSIGN`, which makes `IF A = 1:` and `RETURN A = 5` syntax errors.
 - **`DEL target`** parses its target like the left side of an assignment and removes exactly that: a name from the current scope (`ERR_NAME`), `O.A` / `D[K]` from the dict (`ERR_INDEX`), `L[I]` from the list — also through a path (`DEL O.L[-1]`).
@@ -515,20 +519,18 @@ The first letter chose the bucket, so it is not stored: the length byte stands i
 
 ### The shell is a program
 
-There is no REPL in the kernel. `shell_main` creates the root scope and `SYS`, imports `SH` from disk and falls into `shell_run`, which runs it as a body. `examples/sh.admiral` is that shell: a loop around `INPUT` and `EXEC` with history and the last-result variable `_`. The kernel supplies only the line editor behind `INPUT` (`_rpl_read_line`, `repl.asm`). After a panic or `EXIT` the shell is run again; a shell that fails before it ever waits for a key is not retried, and task 0 without a runnable shell prints `?SH`, waits for a key and reboots.
+There is no REPL in the kernel. `shell_main` creates the root scope and `SYS`, imports `SH` from disk and falls into `shell_run`, which runs it as a body. `examples/sh.admiral` is that shell: a loop around `INPUT` and `EXEC` with history and the last-result variable `_`. The kernel supplies only the line editor behind `INPUT` (`_rpl_read_line`, `repl.asm`). Both tasks run it: `shell_run` looks `SH` up in the task's own root scope first, then in `SYS`. After a panic, or when the body ends, the shell is run again; a shell that fails before it ever waits for a key is not retried (`t_shell_retry`): the task prints `?SH`, waits for a key, unbinds an `SH` of its own, loads the system one from the disk afresh (`import_force_rs`) and tries again. Nothing reboots — the other shell's session must survive this one's trouble.
 
 ## Tasks (`task.asm`)
 
-Up to four tasks (`MAX_TASKS`); task 0 is the shell and never exits. A task is an interpreter context: its stacks, its zero-page file, its hardware-stack image, its lexer and line-editor state. The heap is shared.
+Exactly two tasks, and both are shells: task 0 and task 1, each with its own console, root scope and stacks, on one heap and one `SYS`. Nothing creates or ends a task at run time, so there is no task state, no slot allocation and no exit path. (The model before 2026-12 had four slots, `SPAWN`, channels, `KILL` and `EXIT`; `PLANS/multitasking.md` describes that one.) A task is an interpreter context: its stacks, its zero-page file, its hardware stack, its lexer and line-editor state.
 
-- **Context.** `_ts_ctx_tab` lists the segments that make up a task's context; `_ts_ctx` copies them to or from the task block. A new per-task variable at a fixed address is a new row in that table.
-- **Switch** (`task_switch`). Serve a pending console switch, pick the next runnable task round-robin (`ts_pick_next`), save and load the contexts, then — interrupts off, no `jsr` — copy the hardware stack out and the target's in. S is set to the target's value *before* its image is written, so an NMI cannot land in bytes being restored.
-- **When.** At statement boundaries only: the jiffy IRQ sets `TASK_SWITCH_PENDING` every `TASK_SLICE_TICKS` (6) ticks and `parser_stmt` acts on it. Blocking operations yield in a loop: `kbd_getchar`, `RECV`, `SLEEP`, `YIELD`. A builtin therefore runs atomically.
-- **Runnable.** Not sleeping (`t_wake` = 0) and not waiting on an empty channel (`t_wait`) — or with a break request pending, so a blocked task wakes to die.
-- **Channels** are lists. `SEND` appends, `RECV` removes the first element or waits. `SPAWN` returns the task's *result channel*; the body's value (or `-code` after a panic) is appended when the task ends, so `RECV(T)` joins.
-- **Start.** `SPAWN` takes a block from `tb_free` or carves one, allocates the result channel and the scope, zeroes the context image and primes the stack image to enter `task_bootstrap`. The block stays on the free list until nothing can fail any more.
-- **Exit** (`task_exit`). Mark the slot free, close the console (`con_close_x`), return the block to `tb_free`, wait for a runnable task and resume it through the loading half of `task_switch`.
-- **Break.** `t_brk[x]` is a request. The IRQ sets it for the owner of the shown console on a RUN/STOP *press*; `KILL(T)` sets it with a flag that suppresses the shell restart. `task_brk_check` — at every statement, in every wait loop — turns it into `ERR_BREAK`.
+- **Start.** `task_boot0` carves the task area and puts the boot code on task 0's stacks. `task_boot1` — called by `shell_main` once the root scope and `SYS` exist — allocates task 1's root scope, writes a blank context into the rest image (empty stacks, `[root scope]` on RS) and a hardware-stack image that returns into `task1_entry` (clear the console, `shell_run`), and sets `ts_two`. Until then task 0 is alone: `task_switch` only serves the console.
+- **Context.** `_ts_ctx_tab` lists the segments that make up a task's context. A new per-task variable at a fixed address is a new row in that table.
+- **Switch** (`task_switch`). Serve a pending console switch; if the other task can run (`ts_pick_next`): turn the lexer's pointers into offsets, swap the context with the rest image (`_ts_ctx_swap`), turn the offsets back into pointers (the source string may have moved since this task last ran), give the task a full time slice and its stack guards, then — interrupts off, no `jsr` — swap the hardware stack with its image. S is first set to the *deeper* of the two stack tops and only the bytes above it are exchanged, so an NMI in the middle pushes below everything live on either side.
+- **When.** At statement boundaries only: the jiffy IRQ sets `TASK_SWITCH_PENDING` every `TASK_SLICE_TICKS` (6) ticks and `parser_stmt` acts on it. Blocking operations give way in a loop: `kbd_getchar`, `SLEEP`. A builtin therefore runs atomically.
+- **Runnable.** Not sleeping (`t_wake` = 0), and not waiting for a key on the hidden console (`t_kwait`, set by `kbd_getchar` around its `task_switch`) — or with a break request pending. An idle shell is therefore never switched to: the busy one keeps the whole CPU.
+- **Break.** `t_brk[x]` is a request. The IRQ sets it for the task of the shown console on a RUN/STOP *press*. `task_brk_check` — at every statement, in every wait loop — turns it into `ERR_BREAK`, and the shell starts again.
 
 ### Interrupts (`admiral.asm`)
 
@@ -537,13 +539,11 @@ Up to four tasks (`MAX_TASKS`); task 0 is the shell and never exits. A task is a
 
 ## Consoles (`console.asm`, `screen.asm`)
 
-One fullscreen 40×25 text console per task; console N belongs to task N. There is no heap object for a console, only table entries: `t_scr[x]` (the owner's 1000-byte cell buffer, a GC root, 0 = owns none), `t_out[x]` (the console task x prints on, inherited from the parent at `SPAWN`), and two zero-page bytes — `CON_VIS`, the console the user wants shown and the only one whose owner reads keys, and `CON_ON`, the console whose cells are actually in `$0400`.
+One fullscreen 40×25 text console per task; console N belongs to task N, for good. Nothing names a console: a task prints on its own, and there is no call that opens or closes one (`SYS_CONSOLE`, the plugin slot from the time a task had to ask, is an `rts`). Two zero-page bytes: `CON_VIS`, the console the user wants shown and the only one whose task reads keys, and `CON_ON`, the console whose cells are actually in `$0400`. The cells of the other one are in the task area (`con_base`).
 
-- `CONSOLE()` (`con_open`) gives the running task its own console and shows it.
-- The CTRL+C= chord only changes `CON_VIS` (`con_next`). `con_service` — the first thing `task_switch` does — performs the copies when `CON_VIS ≠ CON_ON`: screen → the old owner's buffer, the new buffer → screen, colour fill.
-- `screen.asm` writes through `scr_row_offset_to_w2`, which picks `$0400` or the owner's buffer *on every row access*. No raw pointer is cached, so the GC, a switch or an exit leave nothing to refresh.
-
-Invariants: task 0 is always an owner; a hidden console is always buffered; `CON_VIS` names an active owner.
+- The CTRL+C= chord only flips `CON_VIS` (`con_next`, in the IRQ). `con_service` — the first thing `task_switch` does — acts when `CON_VIS ≠ CON_ON`: it swaps the 1000 screen cells with the hidden ones in place and refills colour RAM.
+- `screen.asm` writes through `scr_row_offset_to_w2`, which picks `$0400` or the hidden cells *on every row access* (`ts_cur == CON_ON`). No pointer is cached, and the hidden cells are not a heap object, so neither the GC nor a switch leaves anything to refresh.
+- Keyboard: `kbd_getchar` gives way until `ts_cur == CON_VIS`; `KEY()` returns `NONE` on the hidden console.
 
 ## Disk (`disk.asm`)
 
@@ -578,10 +578,8 @@ A plugin is a `TYPE_CODE` object: machine code loaded from disk (`EDIT`, `SORT`,
 - **GC cost.** A mark + sweep every 256 allocations is 6–9 % of the cycles of an allocation-heavy loop; the mark phase repeats whole passes over the reserved list (see `PLANS/optimization-todo.md`, E1).
 - **`_relink_to_tail`** walks the singly linked reserved list to find the predecessor — O(N) per list growth and per loaded container.
 - **Quadratic corners**: GC tracing (repeated passes), `SAVE`/`LOAD` ID lookup.
-- **`error_handler`'s saved code and mode** (`_eh_last`, `_eh_how`) are global, not per task; a spawned task's shell restart can yield between the save and the use.
 - **Buffers inside the image**: `_basic_zp_buf` (70 bytes) and `str2float_buf` (25) are zero-filled bytes in the PRG that could live in free low RAM.
 - **Test-only code in the kernel**: a few routines are called only by tests (`float_alloc`, for one).
-- **`tb_free`** could go: a slot's old block address is still in `t_blk` and could be reused directly.
 - **Stale plugin slots** cannot be reclaimed — the table is ABI.
 
 ## File layout
@@ -611,7 +609,7 @@ A plugin is a `TYPE_CODE` object: machine code loaded from disk (`EDIT`, `SORT`,
 | `src/builtins.asm` | Builtin functions and methods; the static name lookup (`name_scan`, `builtin_lookup`) |
 | `src/tst_builtins.asm` | Generated name tables: keywords, builtins, methods |
 | `src/repl.asm` | The line editor behind `INPUT`; `shell_main`, `shell_run` |
-| `src/task.asm` | Task tables, context copy, switch, spawn, exit, channels, GC roots of all tasks |
+| `src/task.asm` | The two tasks: the task area, the context swap, the switch, `SLEEP`, break requests, GC roots of both tasks |
 | `src/console.asm`, `src/screen.asm` | Consoles; text output and scrolling |
 | `src/keyboard.asm` | `GETIN` behind the console ownership rule |
 | `src/print.asm`, `src/rnd.asm` | The renderer and the output sink (`render`, `out_char`, `val_str`, `print_value`); the 8-bit PRNG behind `RND` |
@@ -642,8 +640,9 @@ Where the time goes: `preamble` + `postamble` cost 760 cycles per V4' call. They
 | **V4'** | The kernel's calling convention: `preamble` / `postamble`, callee pops both stacks |
 | **leaf** | A routine without a frame that does not allocate |
 | **GATE** | A jump-table slot that may allocate; plugins must call it through `scall` |
-| **task block** | Per-task memory above the handle table: stack image, context image, FS, RS |
-| **context image** | The part of a task block that a switch copies: zero-page file, lexer state, line editor |
+| **task area** | The memory above the handle table: each task's FS and RS, the rest image, the hidden console's cells |
+| **rest image** | The hardware stack and the context of the task that is not running; a switch swaps it with the live state |
+| **context** | What a switch swaps besides the hardware stack: zero-page file, lexer state, line editor |
 | **console** | A task's 40×25 text screen — in `$0400` when shown, in a heap buffer when hidden |
 | **SMC** | Self-modifying code: patching an operand at run time (dispatch `jsr`s, the float envelope, the context copy) |
 | **`$2C` skip** | `BIT abs` used to jump over a 2-byte instruction, chaining entry points that differ in one load |

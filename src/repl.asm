@@ -53,12 +53,11 @@
 
 // --- per-task line-editor state -------------------------------------------
 // These 7 bytes + the 64-byte repl_line_buf at $033C are the in-progress
-// line edit. They are SAVED/RESTORED across task switches (ts_save_cur_zp /
-// ts_load_target_zp in task.asm, via the t_ledit table). Two concurrent
-// shells — the main REPL and a spawned shell's INPUT() — are each parked
-// mid-edit inside _rpl_read_line's kbd_getchar spin; without per-task state
-// they share one buffer and cross-write each other's text. Keep
-// these 7 contiguous and in sync with REPL_LEDIT_N.
+// line edit. They are swapped on a task switch (_ts_ctx_tab in task.asm):
+// the two shells are each parked mid-edit inside _rpl_read_line's
+// kbd_getchar spin, and without per-task state they would share one buffer
+// and cross-write each other's text. Keep these 7 contiguous and in sync
+// with REPL_LEDIT_N.
 repl_ledit_scalars:
 repl_line_len:    .byte 0
 repl_line_pos:    .byte 0           // cursor index within line, 0..len
@@ -80,14 +79,16 @@ repl_scroll_tmp:  .byte 0           // h-scroll math scratch (transient)
 
 
 // -----------------------------------------------------------------------------
-// shell_main — boot entry. Allocates the persistent root scope and SYS,
-// imports the shell ("SH" from disk into SYS through IMPORT's own routine,
-// import_rs) and runs it.
+// shell_main — boot entry, task 0. Allocates the persistent root scope and
+// SYS, creates task 1 (task_boot1: the second shell, which starts in
+// shell_run below at its first turn), imports the shell ("SH" from disk into
+// SYS through IMPORT's own routine, import_rs) and runs it.
 // Never returns under normal operation.
 // -----------------------------------------------------------------------------
 shell_main:
     jsr scope_new_root               // permanent root on RS — never popped
     jsr sys_dict                     // SYS exists at the prompt
+    jsr task_boot1
 
     lda #0
     sta PAUSE_BLOCKED                // ensure NMI banner enabled at boot
@@ -102,34 +103,28 @@ shell_main:
 
 // -----------------------------------------------------------------------------
 // shell_run — run the task's shell: the callable bound to SH in the task's
-// ROOT_SCOPE or (task 0 only) in SYS, executed as a body via parser_exec
-// (the way task_bootstrap runs a task body) in a fresh child scope of the
-// root. Entered at boot (above), after a panic (error_handler, stacks
-// reset) and after EXIT() in task 0. Guarded per task by t_shell_retry: set
-// before the run, cleared by kbd_getchar/KEY once the shell reaches an
-// interactive wait — a shell that panics or returns BEFORE reading a key is
-// broken and is not run again.
-//   Task 0 without a runnable shell: "?SH", wait for a key, reboot (the
-//   disk may have been swapped; boot imports from whatever is in the drive).
-//   A spawned task without one: returns to error_handler, which ends the
-//   task. A spawned task runs only a shell bound in its OWN scope, so a
-//   crashed background task never opens a shell on its parent's console.
+// ROOT_SCOPE or else in SYS (the one both tasks share), executed as a body
+// via parser_exec in a fresh child scope of the root. Entered at boot
+// (above; task 1: task1_entry) and after every panic (error_handler, stacks
+// reset). Guarded per task by t_shell_retry: set before the run, cleared by
+// kbd_getchar/KEY once the shell reaches an interactive wait — a shell that
+// panics or returns BEFORE reading a key is broken and is not run again.
+//   No runnable shell: "?SH", wait for a key (on a hidden console that is a
+//   wait for the user to come and look), then drop the task's own SH, load
+//   the system one afresh — the disk may have been swapped — and try again.
+//   The other task is not disturbed.
 // -----------------------------------------------------------------------------
 shell_run:
     ldx ts_cur
     lda t_shell_retry,x
-    beq !+
-    jmp _sr_give_up                  // previous run never got to a key
-!:
+    bne _sr_fallback                 // previous run never got to a key
     rs_push(ROOT_SCOPE)
     rs_push_const(STR_SH_NAME)
     jsr dict_get                     // RV = value or MISSING
     jsr _sr_rv_is_none
     bne _sr_have
-    ldx ts_cur
-    bne _sr_give_up                  // spawned task: its own scope only
     lda KROOTS+2*KROOT_SYS+1
-    beq _sr_give_up                  // no SYS (never a handle in page 0)
+    beq _sr_fallback                 // no SYS (never a handle in page 0)
     sta W0+1
     lda KROOTS+2*KROOT_SYS
     sta W0
@@ -137,12 +132,11 @@ shell_run:
     rs_push_const(STR_SH_NAME)
     jsr dict_get
     jsr _sr_rv_is_none
-    beq _sr_give_up
+    beq _sr_fallback
 _sr_have:
     jsr rs_push_rv                   // RS: [body] — rooted for the run
     ldx ts_cur
-    lda #1
-    sta t_shell_retry,x
+    inc t_shell_retry,x
     jsr scope_push_child             // RS: [body, old_scope, new_scope]
     rs_peek(W0)
     lda W0
@@ -160,13 +154,6 @@ _sr_have:
     lda ROOT_SCOPE+1
     sta CURRENT_SCOPE+1
     jmp shell_run
-_sr_give_up:
-    ldx ts_cur
-    lda #0
-    sta t_shell_retry,x
-    txa
-    beq _sr_fallback
-    rts                              // spawned task: error_handler ends it
 _sr_fallback:
     lda #$3F                         // "?SH" + newline
     jsr screen_put_char
@@ -176,8 +163,24 @@ _sr_fallback:
     jsr screen_put_char
     lda #$0D
     jsr screen_put_char
-    jsr kbd_getchar                  // any key: try the disk again
-    jmp boot
+    jsr kbd_getchar                  // any key (clears the retry guard)
+    // A shell of the task's own is unbound the way the lookup above reads
+    // it — SH = NONE is "no SH here" — so the system shell is tried next,
+    // and import_force_rs reads that from the disk even when SYS holds one.
+    // A disk error panics, and the panic comes back here through shell_run.
+    rs_push(ROOT_SCOPE)
+    rs_push_const(STR_SH_NAME)
+    jsr dict_get
+    jsr _sr_rv_is_none
+    beq !+                           // none of its own
+    rs_push(ROOT_SCOPE)
+    rs_push_const(STR_SH_NAME)
+    rs_push_const(NONE)
+    jsr dict_set
+!:
+    rs_push_const(STR_SH_NAME)
+    jsr import_force_rs
+    jmp shell_run
 
 // Z = 1 iff RV is NONE. Clobbers A.
 _sr_rv_is_none:

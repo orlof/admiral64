@@ -43,7 +43,7 @@
 
 // -----------------------------------------------------------------------------
 // Lexer state outside zero page: fixed RAM in the unused datasette buffer,
-// right after the task tables (task.asm T_TABLES end at $03C7). The three
+// after the task tables (task.asm T_TABLES end at $0393). The three
 // bytes after the indent stack belong to the snapshot and to the per-task
 // context (`_ts_ctx_tab`), so they must stay contiguous with it.
 //

@@ -1,5 +1,14 @@
 # N taskia: statement-tason preemptio + Admiral-shell
 
+> **Korvattu 2026-12-24 kahden shellin mallilla.** Taskeja on aina tasan
+> kaksi, molemmat tasa-arvoisia shellejä omalla konsolillaan, ja task 1
+> luodaan bootissa (`task_boot1`). `SPAWN`, `YIELD`, `SEND`, `RECV`, `KILL`,
+> `TASKS`, `EXIT` ja `CONSOLE` on poistettu; jäljellä on vain `SLEEP`.
+> Statement-tason preemptio (luku 0) ja kontekstin määrittely pätevät
+> edelleen; slotit, kanavat, taskin luonti ja lopetus sekä konsolin omistajuus
+> eivät. Nykytila: `ARCHITECTURE.md` (Tasks, Consoles, Stacks and the task
+> area).
+
 Tila: luonnos (2026-09-01), muokataan. Edeltäjät: `PLANS/ui-primitives.md`
 (WM), `PLANS/edit-plugin.md` (plugin-ABI). Riippuvuusjärjestys:
 WM → `EXEC` + SHELL → taskit.
