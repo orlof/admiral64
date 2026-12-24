@@ -59,7 +59,18 @@ builtin_len:
     beq _blen_panic
     cmp #TYPE_NONE
     beq _blen_panic
+    cmp #TYPE_DICT
+    php
     jsr deref_W0_to_W2           // A:X = O_LEN word
+    plp
+    bne !+
+    sta B0                       // a dict: two slots an entry
+    txa
+    lsr
+    tax
+    lda B0
+    ror
+!:
     jmp alloc_int_ax
 _blen_panic:
     jmp panic_type
@@ -1643,51 +1654,47 @@ builtin_dict_values:
     pla
     sta B7                            // B7 = entry slot byte offset
 
-    jsr deref_W0_len_b0               // B0:B1 = entry count (word)
+    jsr deref_W0_len_b0               // B0:B1 = the slots
+    lsr B1
+    ror B0                            // the entries
     ldx #TYPE_LIST
-    jsr _array_alloc_init_w           // RV = a list of B0:B1 slots, not initialised:
-    rs_push(RV)                       // RS: [me, list]
-
-    // nothing allocates below, the list is filled from the dict as it is.
-    lda #0
-    sta B2
-    sta B3                            // B2:B3 = current entry index
+    jsr _array_alloc_init_w           // RV = the list, GC_DEST = its payload
+    // nothing allocates below: raw pointers
+    jsr deref_W0_to_W2                // W2 = the dict's payload
+    clc
+    lda W2
+    adc B7
+    sta W2
+    bcc _bdb_loop
+    inc W2+1
 _bdb_loop:
-    lda B2
-    cmp B0
-    lda B3
-    sbc B1
-    bcs _bdb_done
-
-    // dict.payload[i] → entry tuple handle in W0.
-    rs_peek_at(W0, 1)
-    lda B2
-    ldx B3
-    jsr array_at_w                    // A:X = the entry
-    sta W0
-    stx W0+1
-
-    // Deref the entry; read the field at offset B7 (key or value handle).
-    jsr deref_W0_to_W2
-    ldy B7
+    lda B0
+    ora B1
+    beq _bdb_done
+    ldy #0
     lda (W2),y
-    sta W1
+    sta (GC_DEST),y
     iny
     lda (W2),y
-    sta W1+1
-
-    // Write the field handle into list[i].
-    rs_peek(W0)                       // list
-    lda B2
-    ldx B3
-    jsr array_set_leaf_w
-
-    inc B2
-    bne _bdb_loop
-    inc B3
-    bne _bdb_loop                     // always (count < 32768)
+    sta (GC_DEST),y
+    clc
+    lda W2
+    adc #4
+    sta W2
+    bcc !+
+    inc W2+1
+!:
+    clc
+    lda GC_DEST
+    adc #2
+    sta GC_DEST
+    bcc !+
+    inc GC_DEST+1
+!:
+    jsr dec_b01_w
+    jmp _bdb_loop
 _bdb_done:
-    jmp postamble_pop_rv              // RV = the list
+    jmp postamble                     // RV = the list
 
 // --- dict.create() — empty dict with me as prototype -----------------------
 //   in:  args = (me,)   me: TYPE_DICT

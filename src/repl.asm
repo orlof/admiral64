@@ -190,7 +190,7 @@ _sr_sh:
     sta W1+1
     jsr dict_search                  // the dict's own entries, no chain
     beq !+                           // absent
-    jsr dict_pair_val
+    jsr dict_val
     lda RV
     cmp #<NONE
     bne !+

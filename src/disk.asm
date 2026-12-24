@@ -321,7 +321,9 @@ disk_cmd:
 //   FLOAT:               its 5 bytes
 //   STR, CODE:           LEN (2 bytes), then LEN bytes
 //   TUPLE, LIST, DICT:   LEN (2 bytes), then LEN REFs — the children, LAST
-//                        to FIRST
+//                        to FIRST. A dict's children are its slots (LEN =
+//                        2 * entries): value, key, value, key … from the
+//                        last entry down; an entry has no record of its own
 // A REF (2 bytes, as every word here: low byte first):
 //   0     the object of the next record nothing has referred to yet
 //   1..3  NONE, FALSE, TRUE

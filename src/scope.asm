@@ -87,7 +87,7 @@ scope_push_child:
     rs_push_const(STR_PARENT)
     rs_push(ROOT_SCOPE)
     lda #0
-    tax                              // the index: the dict is empty
+    tax                              // the place: the dict is empty
     jmp dict_ins_x                   // consumes 3 → RS: [..., old, new]
 
 // -----------------------------------------------------------------------------
@@ -123,7 +123,7 @@ scope_find:
     jsr dict_chain
     beq _sf_miss
 _sf_hit:
-    jmp dict_pair_val                // RV = the value
+    jmp dict_val                // RV = the value
 _sf_miss:
     jmp panic_name
 

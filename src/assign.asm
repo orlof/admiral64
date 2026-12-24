@@ -201,7 +201,7 @@ sub_read:
 _sr_dict:
     jsr dict_search                  // Z set: absent. The dict's own entries
     beq !+                           // only — `IN`, KEYS and LEN see no more;
-    jmp dict_pair_val                // the prototype chain is `O.A`'s
+    jmp dict_val                // the prototype chain is `O.A`'s
 !:
     jmp rv_none                      // an absent key reads as NONE
 
@@ -312,7 +312,7 @@ _ev_tup_done:
 //
 // assign_x — the same for a caller that keeps nothing in W0..W3 / B0..B6 (B7
 // is kept): a name that is bound in the current scope — a loop variable from
-// the second iteration on — is updated in its pair through dict_find, with
+// the second iteration on — is updated in its entry through dict_find, with
 // no frame at all. Anything else is `assign`.
 // =============================================================================
 assign_x:
@@ -323,13 +323,13 @@ assign_x:
     bne assign
     jsr name_find
     beq assign                       // not bound here yet: dict_set inserts
-    jsr pair_put_rs                  // the value, off RS, into the pair
+    jsr dict_put_rs                  // the value, off RS, into the entry
     jmp _rs_inc_rsp                  // the target
 
 // name_find — the entry of a name in the current scope (not its parents).
 //   in:  W0 = a TYPE_NAME (or TYPE_STR) handle.
-//   out: as dict_find — Z = 1: not bound there; else RV = the entry's index,
-//        W1 = the scope's block (dict_pair / dict_pair_val / pair_put_rs).
+//   out: as dict_find — Z = 1: not bound there; else RV = the entry's place,
+//        W1 = the scope's block (dict_slot / dict_val / dict_put_rs).
 //   clobbers: dict_find's — W0..W3, B0..B6; B7 is kept. No frame.
 name_find:
     jsr deref_W0_len_b0              // W2 = the name's bytes, B0:B1 = length

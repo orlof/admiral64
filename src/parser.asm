@@ -277,9 +277,14 @@ _sd_dict:
     bne _sd_found
     jmp panic_index                 // no such key
 _sd_found:
-    fs_push(RV)
+    lsr RV+1
+    ror RV                          // the entry's first slot (RV was its
+    fs_push(RV)                     //   byte offset); key and value both go
+    lda #2
+    .byte $2C                       // BIT abs: skip the lda
 _sd_del:
-    jsr array_del                   // consumes the container and the index
+    lda #1
+    jsr array_del_n                 // consumes the container and the index
     jmp rv_none
 
 // -----------------------------------------------------------------------------
@@ -558,6 +563,8 @@ _sfor_loop:
     jsr str_alloc_1_b0              // RV = the 1-char STR
     jmp _sfor_bind
 _sfor_elem:
+    cmp #TYPE_DICT
+    beq _sfor_dict
     lda B5
     ldx B7
     jsr array_at_w                  // A:X = the element (index checked above)
@@ -570,6 +577,7 @@ _sfor_bind:
     jsr rs_over                     // RS: [target, container, target]
     jsr rs_push_rv
     jsr assign_x                    // consumes 2; a bound name costs no frame
+_sfor_body:
     jsr lexer_reload                // back to the body
     jsr parser_suite
     pla
@@ -593,6 +601,64 @@ _sfor_end:
 _sfor_return:
     jsr lexer_drop
     jmp rs_drop2                    // RV = the value, FLOW stays
+
+// A dict: the entry is two slots, key and value. `FOR K, V IN D` binds each
+// to its own target — no tuple; any other target gets a fresh (key, value).
+_sfor_dict:
+    lda B5
+    ldx B7
+    jsr slot_w2                     // W3 = the entry (nothing allocates until
+    inc B5                          //   both are on RS)
+    bne !+
+    inc B7                          // (the second slot; the tail steps once more)
+!:
+    ldy #2
+    jsr rs_peek_at_w0               // the target
+    ldy #H_TYPE
+    lda (W0),y
+    cmp #TYPE_TUPLE
+    bne _sfor_dtuple
+    jsr deref_W0_to_W2              // W2 = the targets, A:X = their count
+    cmp #2
+    bne _sfor_dtuple
+    txa
+    bne _sfor_dtuple
+    ldy #3
+    jsr _sfor_push_w2               // RS: [.., target 1]
+    ldy #3
+    jsr _sfor_push_w3               // RS: [.., target 1, value]
+    ldy #1
+    jsr _sfor_push_w2
+    ldy #1
+    jsr _sfor_push_w3               // RS: [.., target 1, value, target 0, key]
+    lda B5
+    pha
+    lda B7
+    pha
+    jsr assign_x
+    jsr assign_x
+    jmp _sfor_body
+_sfor_dtuple:
+    ldy #1
+    jsr _sfor_push_w3
+    ldy #3
+    jsr _sfor_push_w3
+    lda #2
+    jsr tuple_from_rs               // RV = (key, value); keeps B5, B7
+    jmp _sfor_bind
+
+_sfor_push_w2:
+    lda (W2),y
+    tax
+    dey
+    lda (W2),y
+    jmp rs_push_const_ax
+_sfor_push_w3:
+    lda (W3),y
+    tax
+    dey
+    lda (W3),y
+    jmp rs_push_const_ax
 
 // -----------------------------------------------------------------------------
 // `for TARGET = START to END [step STEP]: body` — the counting loop.
@@ -675,7 +741,7 @@ _sft_body:
     pha
     lda RV+1
     pha
-    jsr dict_pair_val               // RV = the counter now: the body may have
+    jsr dict_val               // RV = the counter now: the body may have
     jsr rs_push_rv                  //   assigned it
     jsr rs_over                     // RS: [target, end, step, value, step]
     jsr int_add                     // RV = the next value (ERR_TYPE unless INT)
@@ -691,7 +757,7 @@ _sft_body:
     iny
     lda (CURRENT_SCOPE),y
     sta W1+1
-    jsr pair_put_rs                 // the entry's value = next
+    jsr dict_put_rs                 // the entry's value = next
     jmp _sft_test_rs
 
     // Any other target (`o.a`, `c[i]`, a name of an outer scope): eval reads
@@ -2569,7 +2635,7 @@ _nn_read:
 // source text. Its place waits on the HW stack as the distance back from
 // LEX_END, which neither a compaction (the gc hook rebases LEX_END) nor a
 // call in the RHS (lexer_save / lexer_restore) changes. The value goes into
-// the pair of the current scope's dict; only a name that is not bound there
+// the name's entry in the current scope's dict; only a name that is not bound there
 // yet gets a key string and is inserted where the search missed (dict_ins_x:
 // no second search, no frame). The rbp waits on the HW stack
 // too, for the assignment's own value (_assign_rv). `obj.NAME = expr` is the
@@ -2655,13 +2721,13 @@ _nn_as_store:
     sta W0+1                     // W0 = the dict: the scope
     jsr dict_find                // keeps W2, B0, B1
     beq _nn_as_new
-    jsr pair_put_rs              // the value into the entry's pair
+    jsr dict_put_rs              // the value into the entry
     jmp _assign_rv
 _nn_as_new:
     lda RV
     pha
     lda RV+1
-    pha                          // the index the name belongs at waits
+    pha                          // the place the name belongs at waits
     jsr _span_str                // RV = the name as a string ([value] is
                                  // rooted)
     jsr rs_pop_w0                // nothing allocates until it is back on RS
@@ -2687,7 +2753,7 @@ _nn_as_obj:
     sta W0+1                     // W0 = the dict: obj
     jsr dict_find
     beq _nn_as_attr_new
-    jsr pair_put_rs
+    jsr dict_put_rs
     jsr rs_pop_w1                // obj: done with
     jmp _assign_rv
 _nn_as_attr_new:

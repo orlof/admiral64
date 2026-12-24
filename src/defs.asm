@@ -302,9 +302,9 @@
 .const TYPE_LIST  = $25    // mutable handle sequence. Same payload shape as
                            // tuple — capacity tracked via H_SIZE so the list
                            // can hold slack past O_LEN for cheap append.
-.const TYPE_DICT  = $26    // sorted array of (key, value) 2-tuples. Same
-                           // payload shape as list; lookup is binary search
-                           // by key (val_cmp on tuple slot DICT_KEY).
+.const TYPE_DICT  = $26    // sorted entries, two slots each (key, value). Same
+                           // payload shape as list (O_LEN counts the slots:
+                           // 2 an entry); lookup is binary search by key.
 .const TYPE_FLOAT = $27    // 5-byte MS-Basic packed float. Heap object O_LEN=5;
                            // payload is BASIC ROM in-memory format. Leaf type
                            // (no GC tracing of children).
@@ -436,10 +436,6 @@
 .const TK_CLS           = $4A   // cls statement — clears the screen
 .const TK_IMPORT        = $4B   // import statement — load a library into SYS once
 .const TK_TABLE_LAST = TK_IMPORT   // the last token kind: the size of a full table
-
-// Dict pair-tuple slots. Each dict element is a 2-tuple of [key, value].
-.const DICT_KEY   = 0
-.const DICT_VAL   = 1
 
 // --- The task area -----------------------------------------------------------
 // There are exactly two tasks, both shells, and everything they need outside

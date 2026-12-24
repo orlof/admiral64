@@ -5,10 +5,10 @@
 // Five types have one layout:
 //   TYPE_TUPLE          immutable once built (tuple_from_rs)
 //   TYPE_LIST           mutable, grows when full
-//   TYPE_DICT           a sorted array of (key, value) pairs (dict.asm)
+//   TYPE_DICT           sorted entries, two slots each: key, value (dict.asm)
 //   TYPE_REF, TYPE_SUB  the two-slot lazy targets (assign.asm)
 //
-//   O_LEN      the item count (not a byte count)
+//   O_LEN      the item count (not a byte count; a dict's is its slots)
 //   payload    O_LEN two-byte handles
 //   capacity   (H_SIZE - O_HEADER) / 2 slots, >= O_LEN
 //
@@ -25,8 +25,8 @@
 // `array_slot_w` — straight from the handle, no deref) behind a checked index
 // (`array_index`); the length is `deref_W0_to_W2`'s A:X. There are no framed get / set / len routines.
 //
-// Frames. Only `array_insert` and `array_del` build one (and `list_append`
-// when the list is full, through `array_insert`). `list_append` with room
+// Frames. Only `array_insert` and `array_del` / `array_del_n` build one (and
+// `list_append` when the list is full, through `array_insert`). `list_append` with room
 // touches no W/B register at all; the sequence operations — `array_slice`,
 // `array_merge`, `array_repeat`, `array_find` — run in the expression
 // context of their one caller (W0..W3 / B0..B7 are scratch there) and take
@@ -480,15 +480,23 @@ array_insert:
     jsr _ains_core
     jmp postamble
 
-// _ains_core — the insert itself, in the caller's frame (dict_set comes
-// straight here).
+// _ains_core — the insert itself, in the caller's frame.
 //   in:  RS: container (1), item (0); B6:B7 = index (clipped to O_LEN).
 //   out: RS as it was. clobbers: W0..W3, B0..B7, GC_DEST.
+// _ains_n — the same with A = the bytes to open: 2 (one slot, as above) or
+// 4 — two slots, a dict's entry (dict_ins_x comes straight here): the items
+// are the top two words of RS, the deeper one first, the container is the
+// word under them; B6:B7 = the index of the first slot. One routine for
+// both: the room check, the move and O_LEN are the same.
 _ains_core:
-    ldy #2
+    lda #2
+_ains_n:
+    sta B4
+_ains_again:
+    ldy B4
     jsr rs_peek_at_w0            // W0 = the container
     jsr deref_W0_len_b0          // W2 = payload, B0:B1 = A:X = O_LEN
-    // Room for one more slot? H_SIZE - 2*O_LEN >= O_HEADER + 2.
+    // Room for the slots? H_SIZE - 2*O_LEN - O_HEADER >= their bytes.
     asl
     sta B2
     txa
@@ -504,11 +512,13 @@ _ains_core:
     sbc B3
     bcc _ains_grow               // (H_SIZE < 2*O_LEN: never)
     bne _ains_room               // 256 bytes or more to spare
-    cpx #O_HEADER + 2
+    txa
+    sbc #O_HEADER                // (C = 1)
+    cmp B4
     bcs _ains_room
 _ains_grow:
     jsr _array_grow              // W0 = the container. May collect: again
-    bne _ains_core               // from the top (always taken)
+    bne _ains_again              // from the top (always taken)
 _ains_room:
     sec                          // the index, clipped to O_LEN
     lda B6
@@ -524,17 +534,17 @@ _ains_room:
     lda B6
     ldx B7
     jsr slot_w2                  // W3 = the slot
-    // The slots from there on move one up: 2 * (O_LEN - index) bytes, the
-    // last one first.
+    // The slots from there on move up: 2 * (O_LEN - index) bytes, the last
+    // one first.
     clc
     lda W3
     sta W2
-    adc #2
+    adc B4
     sta GC_DEST
     lda W3+1
     sta W2+1
     adc #0
-    sta GC_DEST+1                // W2 = the slot, GC_DEST = the next one
+    sta GC_DEST+1                // W2 = the slot, GC_DEST = past the new ones
     sec
     lda B0
     sbc B6
@@ -546,15 +556,36 @@ _ains_room:
     rol W3+1
     jsr mem_copy_up
     inc W2+1                     // (mem_copy_up leaves it one page down)
+    // The items. Two of them (a dict's key and value): the deeper one, RS[1],
+    // goes first, and the slot pointer steps on for the other.
+    lda B4
+    cmp #4
+    bne !one+
+    ldy #2
+    lda (RSP),y
     ldy #0
-    lda (RSP),y                  // the item: RS top
+    sta (W2),y
+    ldy #3
+    lda (RSP),y
+    ldy #1
+    sta (W2),y
+    clc
+    lda W2
+    adc #2
+    sta W2
+    bcc !one+
+    inc W2+1
+!one:
+    ldy #0
+    lda (RSP),y                  // RS top
     sta (W2),y
     iny
     lda (RSP),y
     sta (W2),y
-    jsr block_w0_to_w2           // ++O_LEN: A = its low byte, Y = 0
+    lsr B4                       // the slots
+    jsr block_w0_to_w2           // O_LEN += them: A = its low byte, Y = 0
     clc
-    adc #1
+    adc B4
     sta (W2),y
     bcc !+
     iny
@@ -615,34 +646,48 @@ _ag_oom:
 // array_del / list_del — remove the item at slot `index`; the items after it
 // move one slot down. O_LEN -= 1. An index past the end does nothing.
 //   in:  RS: container. FS: index (word). Args consumed.
+// array_del_n — the same for A slots from `index` on (1 or 2: a dict's entry
+//   is two), in one move. Fewer than A slots from there to the end: nothing.
 // V4'.
 // -----------------------------------------------------------------------------
 array_del:
 list_del:
-    preamble_args(1, 1)
+    lda #1
+array_del_n:
+    preamble_args(1, 1)          // (keeps A)
+    sta B4                       // the slots to go
     jsr rs_peek_w0               // W0 = the container
     fs_peek_arg(B6, 0)           // B6:B7 = the index
     jsr deref_W0_len_b0          // W2 = payload, B0:B1 = O_LEN
-    clc                          // B2:B3 = O_LEN - 1 - index: the slots that
+    sec                          // B2:B3 = O_LEN - n - index: the slots that
     lda B0                       // move ...
-    sbc B6
+    sbc B4
     sta B2
     lda B1
+    sbc #0
+    sta B3
+    bcc _adel_done
+    sec
+    lda B2
+    sbc B6
+    sta B2
+    lda B3
     sbc B7
     sta B3
-    bcc _adel_done               // ... borrows when index >= O_LEN
+    bcc _adel_done               // ... borrows when index + n > O_LEN
     lda B6
     ldx B7
     jsr slot_w2                  // W3 = the slot
-    clc
+    lda B4
+    asl                          // (C = 0)
+    adc W3
+    sta W2
     lda W3
     sta GC_DEST
-    adc #2
-    sta W2
     lda W3+1
     sta GC_DEST+1
     adc #0
-    sta W2+1                     // from the next slot (W2) into this one
+    sta W2+1                     // from past the slots (W2) into the first
     lda B2
     asl
     sta W3
@@ -650,9 +695,9 @@ list_del:
     rol
     sta W3+1                     // slots → bytes
     jsr mem_copy_down
-    jsr block_w0_to_w2           // --O_LEN: A = its low byte, Y = 0
+    jsr block_w0_to_w2           // O_LEN -= n: A = its low byte, Y = 0
     sec
-    sbc #1
+    sbc B4
     sta (W2),y
     bcs _adel_done
     iny

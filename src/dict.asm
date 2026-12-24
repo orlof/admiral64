@@ -1,29 +1,36 @@
 // -----------------------------------------------------------------------------
 // dict.asm — TYPE_DICT primitives. Mirrors Admiral's dict2.dasm16.
 //
-// A dict is a SORTED ARRAY of (key, value) 2-tuples — payload layout
-// identical to TYPE_LIST. Type tag is what distinguishes lookup semantics:
+// A dict is a SORTED ARRAY of entries, flat in its own block — two slots an
+// entry, the key and then the value:
 //
-//   payload[i] = handle to a 2-tuple [key_handle, value_handle]
+//   payload = key 0, value 0, key 1, value 1, ...       (handles, as a list's)
+//   O_LEN   = the slots in use: 2 * the number of entries
+//
+// To everything that treats a container as a row of handles a dict is a
+// list with an even length: the collector's marker, val_cmp / val_eq (key,
+// value, key ... is the order of the (key, value) pairs), SAVE / LOAD, the
+// allocator and _array_grow. Only what shows an *entry* to the user knows
+// the two-slot layout: this file, LEN, KEYS / VALUES, the renderer
+// (print.asm), `FOR ... IN` and `DEL` (parser.asm). An entry is no object:
+// 4 bytes of the dict's block, nothing allocated per insert, nothing a
+// program can hold on to (`FOR P IN D` gets a fresh tuple).
 //
 // Lookup is **binary search** by key (`dict_find`: str_cmp for string keys,
-// val_cmp for the rest). Insertion: binary search to find insert position,
-// then `_ains_core` shifts subsequent entries up. Update of an existing
-// key: the pair object is rewritten in place. Deletion: binary search, then
-// `array_del` shifts down. Mutation cost is O(n); lookup is O(log n).
+// val_cmp for the rest), in byte offsets — an entry's place is its offset
+// from the first one, a multiple of 4. Insertion: the search leaves the
+// place, `_ains_n` (array.asm: the list insert, with two slots) opens it.
+// Update of an existing key: the value slot is rewritten. Deletion:
+// `array_del_n` closes both slots in one move. Mutation cost is O(n);
+// lookup is O(log n).
 //
 // A miss is a flag, never a value: dict_search / dict_find / dict_chain
 // answer in Z, and whoever reads a value for user code turns a miss into
 // NONE itself (sub_read, led_dot). There is no "missing" object.
 //
 // Supported key types: anything val_cmp orders consistently — int, bool,
-// str, tuple-of-orderable. Heterogeneous keys are tolerated (val_cmp falls
-// back to type-tag order for cross-type compares).
-//
-// The dict reuses array.asm's `array_new_cap`, `_ains_core`, `array_del`,
-// `array_set_leaf` — no new payload layout, no new GC tracer, no new val_eq
-// dispatch. `gc_mark` and `val_eq` already include TYPE_DICT in their
-// container-recursion dispatchers.
+// float, str, tuple-of-orderable. Heterogeneous keys are tolerated (val_cmp
+// orders different type classes: numbers, strings, the rest).
 // -----------------------------------------------------------------------------
 
 #importonce
@@ -38,7 +45,7 @@
 //                slots / 8 bytes), so the first entries cost no heap_realloc.
 // dict_alloc_a — the same with room for A entries (1..127): a call's scope
 //                asks for more (scope_push_child).
-//   out: RV = new dict handle, O_LEN = 0.
+//   out: RV = new dict handle, O_LEN = 0; H_SIZE = O_HEADER + 4 * entries.
 //   clobbers: A, X, Y, GC_DEST. No frame, no W/B register (array_new_cap).
 // -----------------------------------------------------------------------------
 .const DICT_CAP0  = 4
@@ -46,6 +53,7 @@
 dict_alloc:
     lda #DICT_CAP0
 dict_alloc_a:
+    asl                          // two slots an entry
     ldx #TYPE_DICT
     jmp array_new_cap            // O_LEN = 0: the slots are capacity
 
@@ -53,8 +61,10 @@ dict_alloc_a:
 // dict_search — binary search of a dict for a key object.
 //   in:  W0 = dict handle, W1 = key handle (any type)
 //   out: A = 1 (Z clear) on a hit, 0 (Z set) on a miss;
-//        RV = the entry's index, or the index the key would be inserted at.
-//        W1 = the dict's block (dict_pair / dict_pair_val take it there).
+//        RV = the entry's place, or the place the key would be inserted at:
+//        a byte offset from the first entry, 4 an entry (entry i is 4 * i).
+//        W1 = the dict's block (dict_slot / dict_val / dict_put_rs take the
+//        two from there).
 //   clobbers: X, Y, W0..W3, B0..B6.
 //
 // dict_find — the search itself.
@@ -65,7 +75,7 @@ dict_alloc_a:
 //   out: as dict_search. clobbers: X, Y, W0, W1, W3, B2..B5. W2, B0, B1,
 //        B6 and B7 come back unchanged.
 //
-// A miss leaves the index in RV for dict_ins_x: whoever has searched need
+// A miss leaves the place in RV for dict_ins_x: whoever has searched need
 // not search again to insert.
 //
 // Neither builds a frame: they work in the register file of the V4' body
@@ -80,10 +90,10 @@ dict_alloc_a:
 // every string, everything else after. A non-string key goes through val_cmp
 // itself.
 //
-//   lo = 0; hi = O_LEN
+//   lo = 0; hi = 2 * O_LEN                (byte offsets, multiples of 4)
 //   while lo < hi:
-//     mid = (lo + hi) / 2;  c = cmp(key, entry[mid].key)
-//     c == 0: hit at mid;  c < 0: hi = mid;  c > 0: lo = mid + 1
+//     mid = ((lo + hi) / 2) & ~3;  c = cmp(key, the key at mid)
+//     c == 0: hit at mid;  c < 0: hi = mid;  c > 0: lo = mid + 4
 //   miss: insert at lo
 // -----------------------------------------------------------------------------
 dict_search:
@@ -117,9 +127,17 @@ _dk_set:
     sty B6
     rts
 
+_df_miss:                        // (here: within a branch of the loop's top)
+    lda W0
+    sta RV
+    lda W0+1
+    sta RV+1
+    lda #0
+    rts
+
 dict_find:
     .errorif H_TYPE == 0, "dict_key: B6 = H_TYPE must be non-zero"
-    // W1 = the dict's block; hi (B4:B5) = entry count; lo (W0) = 0.
+    // W1 = the dict's block; hi (B4:B5) = the bytes in use; lo (W0) = 0.
     ldy #H_PTR
     lda (W0),y
     sta W1
@@ -128,10 +146,12 @@ dict_find:
     sta W1+1
     ldy #O_LEN
     lda (W1),y
+    asl
     sta B4
     iny
     lda (W1),y
-    sta B5
+    rol
+    sta B5                       // hi = 2 * O_LEN: the payload bytes in use
     lda #0
     sta W0
     sta W0+1
@@ -147,15 +167,28 @@ _df_loop:
     clc
     lda W0
     adc B4
-    sta RV
+    tax
     lda W0+1
     adc B5
     ror
     sta RV+1
-    ror RV
-    jsr dict_pair                // W3 = the entry's pair object
-    ldy #O_HEADER + 2*DICT_KEY
-    jsr _df_w3_ind               // W3 = the stored key
+    txa
+    ror
+    and #$FC                     // a whole entry: 4 bytes
+    sta RV
+    clc
+    adc W1
+    sta W3
+    lda RV+1
+    adc W1+1
+    sta W3+1                     // W3 = the entry (less O_HEADER)
+    ldy #O_HEADER
+    lda (W3),y
+    tax
+    iny
+    lda (W3),y
+    sta W3+1
+    stx W3                       // W3 = the stored key
     lda B6
     bne _df_generic
     ldy #H_TYPE
@@ -173,7 +206,12 @@ _df_loop:
     bne _df_lower                // always: the key is smaller
 _df_str:
     ldy #H_PTR
-    jsr _df_w3_ind               // W3 = the stored key's block
+    lda (W3),y
+    tax
+    iny
+    lda (W3),y
+    sta W3+1
+    stx W3                       // W3 = the stored key's block
     ldy #O_LEN
     lda (W3),y
     sta B2
@@ -196,15 +234,14 @@ _df_step:
     beq _df_hit
     bmi _df_lower
 _df_upper:
-    // lo = mid + 1
-    ldx RV
-    ldy RV+1
-    inx
-    bne !+
-    iny
-!:
-    stx W0
-    sty W0+1
+    // lo = mid + 4
+    clc
+    lda RV
+    adc #4
+    sta W0
+    lda RV+1
+    adc #0
+    sta W0+1
     jmp _df_loop
 _df_lower:
     // hi = mid
@@ -213,13 +250,6 @@ _df_lower:
     lda RV+1
     sta B5
     jmp _df_loop
-_df_miss:
-    lda W0
-    sta RV
-    lda W0+1
-    sta RV+1
-    lda #0
-    rts
 _df_hit:
     lda #1
     rts
@@ -241,13 +271,14 @@ _df_generic:
     jmp _df_step
 
 // -----------------------------------------------------------------------------
-// dict_pair — W3 = the pair object (its O_LEN word) of entry RV of the dict
-// whose block is in W1 (as dict_find leaves it). clobbers: A, X, Y.
-// dict_pair_val — RV = the value of entry RV. clobbers: A, X, Y, W3.
+// dict_slot — W3 = the entry at offset RV of the dict whose block is in W1
+// (as dict_find leaves the two), less O_HEADER: the key is the word at
+// (W3), O_HEADER, the value the one at O_HEADER + 2. clobbers: A.
+// dict_val — RV = the value of that entry. clobbers: A, Y, W3.
 // -----------------------------------------------------------------------------
-dict_pair_val:
-    jsr dict_pair
-    ldy #O_HEADER + 2*DICT_VAL
+dict_val:
+    jsr dict_slot
+    ldy #O_HEADER + 2
     lda (W3),y
     sta RV
     iny
@@ -255,31 +286,14 @@ dict_pair_val:
     sta RV+1
     rts
 
-dict_pair:
-    lda RV
-    asl
-    sta W3
-    lda RV+1
-    rol
-    sta W3+1
+dict_slot:
     clc
-    lda W3
+    lda RV
     adc W1
     sta W3
-    lda W3+1
+    lda RV+1
     adc W1+1
-    sta W3+1                     // W3 = block + 2 * index
-    ldy #O_HEADER
-    jsr _df_w3_ind               // W3 = the pair's handle
-    ldy #H_PTR
-// _df_w3_ind — W3 = the word at (W3),Y. clobbers: A, X, Y.
-_df_w3_ind:
-    lda (W3),y
-    tax
-    iny
-    lda (W3),y
     sta W3+1
-    stx W3
     rts
 
 // -----------------------------------------------------------------------------
@@ -306,7 +320,7 @@ dict_proto:
     ldx W0+1
     jsr dict_chain
     beq !+
-    jmp dict_pair_val            // RV = the value; Z clear (a handle's high
+    jmp dict_val            // RV = the value; Z clear (a handle's high
 !:                               // byte is never 0)
     rts
 
@@ -316,7 +330,7 @@ dict_proto:
 // followed while it is a dict.
 //   in:  A:X = dict handle; the key as for dict_find (W2, B0:B1, B6).
 //   out: Z clear on a hit — W1 / RV as dict_find leaves them, so
-//        dict_pair_val gives the value — or Z set at the end of the chain.
+//        dict_val gives the value — or Z set at the end of the chain.
 //   clobbers: A, X, Y, W0, W1, W3, B2..B5, RV, RV2. The key is kept.
 // No frame (see dict_find).
 //
@@ -369,7 +383,7 @@ _dc_dict:
     sta W2
     tya
     beq _dc_rts
-    jsr dict_pair_val            // RV = the linked value
+    jsr dict_val            // RV = the linked value
     // Only a dict is a link (`LOCALS()["^"] = 5` is none).
     ldy #H_TYPE
     lda (RV),y
@@ -411,14 +425,16 @@ _dc_find:
 //   dict literal, `c[k] = v`.
 //
 // dict_ins_x — the insert alone, for a caller that has searched already.
-//   in:  RS as dict_set's; A:X = the index the key belongs at — what
-//        dict_find / dict_search left in RV on a miss (0 for an empty dict).
+//   in:  RS as dict_set's; A:X = the place the key belongs at — what
+//        dict_find / dict_search left in RV on a miss (0 for an empty dict,
+//        and for a key that goes before every other).
 //        The key must not be in the dict.
-//   out / clobbers: as dict_set_x. May collect (the pair; a full dict grows).
+//   out / clobbers: as dict_set_x. Allocates nothing while the dict has
+//   room; a full one grows (_array_grow: may collect).
 //
 // 1. Binary-search the dict for `key` (dict_search).
-// 2. Hit: the entry's pair object gets the new value. No allocation.
-// 3. Miss: a fresh 2-tuple [key, value], inserted at the index (_ains_core).
+// 2. Hit: the entry's value slot gets the new value.
+// 3. Miss: key and value go into two new slots at the place (_ains_n).
 // -----------------------------------------------------------------------------
 dict_set:
     preamble_args(3, 0)
@@ -430,8 +446,11 @@ dict_set_x:
     jsr rs_peek_at_w0            // the dict
     ldy #2
     jsr rs_peek_at_w1            // the key
-    jsr dict_search              // A = hit; RV = index; W1 = the dict's block
-    bne _ds_hit
+    jsr dict_search              // A = hit; RV = the place; W1 = the dict's block
+    beq _ds_miss
+    jsr dict_put_rs              // W0 = the value, off RS
+    jmp rs_drop2                 // the key, the dict
+_ds_miss:
     lda RV
     ldx RV+1
     // fall through
@@ -439,51 +458,26 @@ dict_set_x:
 dict_ins_x:
     sta B6
     lda B7
-    pha                          // the caller's B7 waits: _ains_core's index
-    stx B7                       // is B6:B7
-    lda #2
-    ldx #TYPE_TUPLE
-    jsr _array_alloc_init        // RV = the pair (keeps the W/B file)
-    rs_push(RV)
-    // RS: pair (off 0), value (off 1), key (off 2), dict (off 3).
-    rs_peek_at(W0, 0)            // pair
-    rs_peek_at(W1, 2)            // key
-    lda #DICT_KEY
-    jsr array_set_leaf           // (keeps W0)
-    rs_peek_at(W1, 1)            // value
-    lda #DICT_VAL
-    jsr array_set_leaf
-
-    // Insert the pair at the index: the tail shifts up. _ains_core takes
-    // [container, item] from RS and leaves them there.
-    rs_peek_at(W0, 3)            // dict
-    rs_push(W0)                  // RS off 0
-    jsr rs_over                  // the pair again
-    jsr _ains_core
+    pha                          // the caller's B7 waits
+    txa
+    lsr
+    sta B7
+    ror B6                       // B6:B7 = the entry's first slot: offset / 2
+    lda #4
+    jsr _ains_n                  // RS: dict, key, value — two slots, in that order
     pla
     sta B7
-    // RS: dict, key, value, pair, dict, pair (top) — W0 = the value, all off.
-    ldy #6
-    jsr rs_peek_at_w0
-    rs_drop(6)
-    rts
-
-_ds_hit:
-    // Hit: the entry keeps its pair object and its key — `D[TRUE] = X` on a
-    // dict that has the key 1 changes the value of 1, as nud_name's own
-    // store does — and only the value is replaced (so an assignment to a
-    // bound name allocates nothing).
-    jsr pair_put_rs              // W0 = the value, off RS
+    jsr rs_pop_w0                // W0 = the value
     jmp rs_drop2                 // the key, the dict
 
-// pair_put_rs — the value on RS top (taken off) into the pair of the entry
-// that dict_find / dict_search just found (W1 = the dict's block, RV = the
-// index): what an update of a bound name or an existing key comes to.
+// dict_put_rs — the value on RS top (taken off) into the entry that
+// dict_find / dict_search just found (W1 = the dict's block, RV = its
+// place): what an update of a bound name or an existing key comes to.
 //   out: W0 = the value. clobbers: A, X, Y, W3.
-pair_put_rs:
-    jsr dict_pair                // W3 = the pair object
+dict_put_rs:
+    jsr dict_slot                // W3 = the entry
     jsr rs_pop_w0                // the value
-    ldy #O_HEADER + 2*DICT_VAL
+    ldy #O_HEADER + 2
     lda W0
     sta (W3),y
     iny

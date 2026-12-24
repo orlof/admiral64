@@ -400,41 +400,24 @@ _r_item:
     stx W0+1
     lda B4
     ora B5
-    beq !+
-    lda #','
+    beq !none+
+    ldx #','
+    lda B4
+    lsr                              // an odd item of a dict is a value
+    bcc !sep+
+    ldy #H_TYPE
+    lda (B6),y
+    cmp #TYPE_DICT
+    bne !sep+
+    ldx #':'
+!sep:
+    txa
     jsr out_char
-!:
+!none:
     inc B4
     bne !+
     inc B5
 !:
-    ldy #H_TYPE
-    lda (B6),y
-    cmp #TYPE_DICT
-    bne _r_value
-    // A dict's item is the pair (key, value): key ':' value.
-    jsr deref_W0_to_W2
-    ldy #2*DICT_VAL + 1
-    lda (W2),y
-    pha
-    dey
-    lda (W2),y
-    pha                              // the value waits
-    .errorif DICT_KEY != 0 || DICT_VAL != 1, "render reads a pair as key, value"
-    dey
-    lda (W2),y
-    tax
-    dey
-    lda (W2),y
-    sta W0
-    stx W0+1
-    jsr render                       // the key
-    lda #':'
-    jsr out_char
-    pla
-    sta W0
-    pla
-    sta W0+1
 _r_value:
     jsr render
     jmp _r_next
