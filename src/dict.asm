@@ -16,7 +16,7 @@
 // str, tuple-of-orderable. Heterogeneous keys are tolerated (val_cmp falls
 // back to type-tag order for cross-type compares).
 //
-// The dict reuses array.asm's `_array_alloc_init`, `array_insert`, `array_del`,
+// The dict reuses array.asm's `array_new_cap`, `_ains_core`, `array_del`,
 // `array_set_leaf` — no new payload layout, no new GC tracer, no new val_eq
 // dispatch. `gc_mark` and `val_eq` already include TYPE_DICT in their
 // container-recursion dispatchers.
@@ -35,20 +35,15 @@
 // dict_alloc_a — the same with room for A entries (1..127): a call's scope
 //                asks for more (scope_push_child).
 //   out: RV = new dict handle, O_LEN = 0.
+//   clobbers: A, X, Y, GC_DEST. No frame, no W/B register (array_new_cap).
 // -----------------------------------------------------------------------------
 .const DICT_CAP0  = 4
 .const SCOPE_CAP0 = 8
 dict_alloc:
     lda #DICT_CAP0
 dict_alloc_a:
-    preamble_args(0, 0)
     ldx #TYPE_DICT
-    jsr _array_alloc_init        // A slots, zeroed, O_LEN = A
-    jsr rv_to_w0
-    jsr block_w0_to_w2           // W2 = the block, Y = 0
-    tya
-    sta (W2),y                   // O_LEN = 0: the slots are capacity
-    jmp postamble
+    jmp array_new_cap            // O_LEN = 0: the slots are capacity
 
 // -----------------------------------------------------------------------------
 // dict_search — binary search of a dict for a key object.
@@ -454,7 +449,7 @@ _ds_new:
     sta B7                       // B6:B7 = insertion index (RV is about to go)
     lda #2
     ldx #TYPE_TUPLE
-    jsr _array_alloc_init        // RV = the pair (leaves B1..B7 alone)
+    jsr _array_alloc_init        // RV = the pair (keeps the W/B file)
     rs_push(RV)
     // RS: pair (off 0), value (off 1), key (off 2), dict (off 3).
     rs_peek_at(W0, 0)            // pair

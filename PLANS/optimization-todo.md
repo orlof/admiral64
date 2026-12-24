@@ -359,13 +359,13 @@ Ennen kuin jonon siirtää aliohjelmaan, jokaisesta esiintymästä pitää tarki
 
 | # | Jono | Esiintymät | Säästö |
 |---|---|---|---|
-| H1 | `RV`:n hyötykuorman osoite `GC_DEST`iin: `ldy #0 / clc / lda (RV),y / adc #O_HEADER / sta GC_DEST / iny / lda (RV),y / adc #0 / sta GC_DEST+1` (16 t) | `slice_fill`, `lexer_get_token_as_string`, `_span_str` | 22 |
+| H1 | `RV`:n hyötykuorman osoite `GC_DEST`iin: `ldy #0 / clc / lda (RV),y / adc #O_HEADER / sta GC_DEST / iny / lda (RV),y / adc #0 / sta GC_DEST+1` (16 t) | `lexer_get_token_as_string`, `_span_str` (`slice_fill`in esiintymä poistui array-kierroksella 2026-12-24: `seq_new` jättää osoitteen `GC_DEST`iin) | 11 |
 | H2 | `ldy #4 / jsr rs_peek_at_w0` (5 t) → oma sisääntulo `rs_peek2_w0` tms. | 10 paikkaa (levykierroksen 2026-12-24 jälkeen; `array_slice`, `dict_set`, `RND`, `SPLIT` ×2, `REPLACE`, `_sft_*` ×2, `_llp_s_bind_done`, `sub_read`) | 14 |
 | H3 | Trampoliinien yhteinen alku: paluuosoite pinosta `$51/$52`:een ja operandin luku (`lda $0105,x / sta $51 / lda $0106,x / sta $52 / ldy #1 / lda ($51),y`, 14 t) | `sys_lcall`, `sys_gate`, `sys_ljmp` | 18 |
 | H4 | `B0..B3` nollaksi (`lda #0 / sta B0 / sta B1 / sta B2 / sta B3`, 10 t) | `_f2i_zero`, `int_parse_dec`, `int_parse_hex`, `int_parse_bin` | 17 |
 | H5 | `SH`:n haku dictistä: `rs_push_const(STR_SH_NAME) / jsr dict_get / jsr _sr_rv_is_none` (13 t) | `shell_run` ×2, `_sr_fallback` | 16 |
 | H6 | ~~Tiedoston avaus kolmesti~~ — **tehty 2026-12-24** levykierroksella: yksi `disk_open` avaa kaikki kanavat | — | — |
-| H7 | `ldy #2 / jsr rs_peek_at_w0` (5 t) → oma sisääntulo | 10 paikkaa (`rs_peek2_w0_w1`, `ains_retry`, `_array_grow`, `array_repeat`, `RND`, `JOIN`, `led_plus`, …) | 14 |
+| H7 | `ldy #2 / jsr rs_peek_at_w0` (5 t) → oma sisääntulo | 8 paikkaa (`rs_peek2_w0_w1`, `_ains_core`, `array_slice`, `RND`, `JOIN`, `led_plus`, …; `_array_grow` ja `array_repeat` poistuivat array-kierroksella) | 10 |
 | H8 | Sana `(W2),y` → `W3` (`lda (W2),y / sta W3 / iny / lda (W2),y / sta W3+1`, 9 t) | `_rtt_walk`, `_gm_slot`, `_afind_loop`, `_as_tup_loop` | 14 |
 | H9 | Sana `(RSP),y` → `W0` auki kirjoitettuna (9 t), vaikka `rs_peek_at_w0` on sama runko | `sub_write`, `_llcc_args_done`, `_nn_as_obj` | 9–14 |
 | H10 | Pinojen nollaus lohkon loppuun (`lda #1 / jsr _tb_end / …` , 19 t) | `error_handler`, `task_boot0` | 12 |
@@ -394,7 +394,6 @@ Alla olevat on käyty läpi vain ensimmäisessä yleiskatselmoinnissa (2026-12-2
 
 | Moduuli | Tavua | Sisältö | Huomio |
 |---|---|---|---|
-| `array.asm` | 1 277 | listan / tuplen / dictin yhteinen pohja: indeksointi, viipaleet, lisäys, poisto, kasvu, `array_merge`, `array_repeat` | `array_merge` (noin 175 t) ja `array_repeat` (noin 214 t) ovat isoimmat rungot |
 | `stacks.asm` | 1 049 | RS- ja FS-pinojen push / pop / peek, argumenttiapurit | Paljon pieniä sisääntuloja; H2, H7, H9, H20, H21 koskevat näitä |
 | `admiral.asm` | 940 | boot, `_heap_apply`, `error_handler` ja paniikkiketju, IRQ / NMI | `?ERR XX IN n` -tulostus; `error_handler`in ja `task_boot0`n yhteinen pinojen nollaus (H10) |
 | `repl.asm` | 838 | rivieditori (`_rpl_read_line`, historia), `shell_main`, `shell_run` | H5 (`SH`:n haku kolmesti), H17 (sarakelasku neljästi) |
@@ -416,4 +415,6 @@ Ytimen ulkopuolella katselmoimatta: `plugins/sort.asm` ja `plugins/gfx/*.asm` (l
 
 `disk.asm` sai oman kierroksensa 2026-12-24 (yksi `disk_open` / `disk_close_*`, tilatavun `$90` tarkistava lukija `disk_rd`, järjestysnumeroihin perustuva tallennusmuoto, kaksivaiheinen `SAVE`, `DOS`-builtin): 1 276 tavua + 105 tavua `builtins.asm`issa, ydin 22 034 tavua, keko alkaa `$5F00`. Jäljelle jäi `SAVE`n lineaarinen haku (`_dk_find`, O(N²)): merkkibitti kahvassa tekisi siitä O(N):n, mutta bitti pitäisi siivota myös paniikin jälkeen.
 
-Järjestysehdotus, kun tavuja taas tarvitaan: `array.asm`, sitten `stacks.asm` + `preamble.asm` yhdessä (sama apurutiinikerros), `repl.asm` + `admiral.asm` yhdessä (käynnistys ja virhepolku).
+`array.asm` sai oman kierroksensa 2026-12-24: 1 386 → 1 117 tavua, ydin 22 021 → 21 783 tavua (keko alkaa `$5E00`, 34 946 tavua vapaana käynnistyksen jälkeen), ja `make profile`n kaikki 13 ohjelmaa nopeutuivat (0,2–5,7 %, `strm` 18 %). Tehty: `_array_grow`n hukattu carry (32 kt:n lohko leikkautui 10 tavuun) on `ERR_OOM`; yksi allokaattori (`seq_new`: STR / LIST / TUPLE, ei nollausta, `GC_DEST` = hyötykuorma) ja yksi kopiopolku (`seq_part`) viipaleelle, `+`:lle ja `*`:lle; `*` kertoo `mul32`:lla; siirrot `mem_copy_up` (uusi) / `mem_copy_down`; `list_append` ilman kehystä ja W/B-rekistereitä, kun listassa on tilaa; tyhjällä listalla tilaa neljälle (`list_new`); `array_slice` / `array_merge` / `array_repeat` / `array_find` ja `dict_alloc` kehyksettömiä; `_array_grow`lla ei omaa kehystä. `array_slot_w` laskee paikan suoraan `H_PTR`istä (ei derefiä, +14 tavua, noin 80 sykliä vähemmän alkion lukua tai kirjoitusta kohden). Jäljelle jäi: `dict_set`in kehys (326 kehystä `func`-ohjelmassa — nyt suurin yksittäinen lähde) ja `tuple_from_rs`in täyttö indeksi kerrallaan.
+
+Järjestysehdotus, kun tavuja taas tarvitaan: `stacks.asm` + `preamble.asm` yhdessä (sama apurutiinikerros), sitten `repl.asm` + `admiral.asm` yhdessä (käynnistys ja virhepolku).

@@ -16,16 +16,17 @@
 // tuple_from_rs — the top N items of RS as a TYPE_TUPLE, the deepest first.
 //   in:  A = N (0..255). RS: [.., item 0, .., item N-1].
 //   out: RV = the tuple; the N items are off RS.
-//   clobbers: A, X, Y, W0..W3, B0, B1. No frame.
+//   clobbers: A, X, Y, W0..W3, B1. No frame.
 // The items root themselves until the tuple exists; nothing allocates after
-// that, so the tuple needs no root while it is filled.
+// that, so the tuple needs no root while it is filled — and every slot is
+// filled before anything else can allocate (the allocator leaves them as
+// they are).
 // -----------------------------------------------------------------------------
 tuple_from_rs:
-    ldx #TYPE_TUPLE
-    jsr _array_alloc_init        // RV = the tuple, B0 = N
-    jsr rv_to_w0
-    lda B0
     sta B1                       // B1 = items left: RS top is item B1 - 1
+    ldx #TYPE_TUPLE
+    jsr _array_alloc_init        // RV = the tuple (keeps the W/B file)
+    jsr rv_to_w0
 _tfr_loop:
     lda B1
     beq _tfr_done

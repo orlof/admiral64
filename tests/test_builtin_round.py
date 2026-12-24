@@ -550,12 +550,12 @@ def test_small_builtins_build_no_frame(h, built, call):
     assert b == a, call
 
 
-def test_pop_builds_no_frame_and_append_one(h, built):
+def test_pop_and_append_build_no_frame(h, built):
     a = _count(_fresh(built), "L=[1,2,3]\nX=L\n", ["preamble"])
     b = _count(_fresh(built), "L=[1,2,3]\nX=L.POP()\n", ["preamble"])
     c = _count(_fresh(built), "L=[1,2,3]\nX=L.APPEND(4)\n", ["preamble"])
     assert b == a
-    assert c["preamble"] == a["preamble"] + 1          # list_append's own
+    assert c == a                                      # room in the list: no frame
 
 
 def test_key_and_getc(h):

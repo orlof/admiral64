@@ -148,10 +148,17 @@ int_post_b0:
 
 // int_index_w1_b5b6 — read the inline int in W1 as a signed 16-bit subscript
 // index: B5 = low byte, B6 = high byte (the low 16 bits of the 32-bit value).
-// Container subscripts only ever use 16-bit indices; the high 16 bits are
-// ignored. Negative indices (bit 15 set) are handled by the caller.
+// ERR_TYPE unless W1 is a TYPE_INT (a subscript or a slice bound is nothing
+// else — not a BOOL either). The high 16 bits are the caller's to look at
+// (array_index, _asl_bound), and so is a negative index.
 //   clobbers: A, Y.
 int_index_w1_b5b6:
+    ldy #H_TYPE
+    lda (W1),y
+    cmp #TYPE_INT
+    beq !+
+    jmp panic_type
+!:
     ldy #0
     lda (W1),y
     sta B5

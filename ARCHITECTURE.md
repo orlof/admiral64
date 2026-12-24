@@ -228,20 +228,26 @@ A ROM error — overflow, illegal quantity, division by zero — would normally 
 
 ### Containers share one substrate
 
-Tuple, list and dict have the same payload — N handle words — and the same code, in `array.asm`. `list.asm` and `tuple.asm` hold only a constructor each (`list_alloc`, `tuple_from_rs`); the per-type names (`list_append`, `list_del`, `tuple_set_leaf`, …) are extra labels on the `array_*` bodies. There are no framed get / set / len routines: an element is read and written through the leaves below, behind `array_index`, and the length is `deref_W0_to_W2`'s A:X.
+Tuple, list and dict — and the two-slot lazy targets `TYPE_REF` / `TYPE_SUB` — have the same payload, N handle words, and the same code, in `array.asm`. `list.asm` and `tuple.asm` hold only a constructor each (`list_alloc`, the plugin table's; `tuple_from_rs`). There are no framed get / set / len routines: an element is read and written through the leaves below, behind `array_index`, and the length is `deref_W0_to_W2`'s A:X.
+
+**Capacity and what lies past `O_LEN`.** A block has `(H_SIZE − 2) / 2` slots, `O_LEN` of them in use. The rest means nothing: it is never read, never traced (`gc_mark` walks `O_LEN` slots) and never initialised — and a new container's slots are not initialised either. Every allocation in the kernel fills its slots before anything else can allocate, or sets `O_LEN` to 0 (`array_new_cap`); only `list_alloc`, which promises a plugin N nulls, zeroes them. A new routine that allocates between `_array_alloc_init` and the fill must zero the slots itself (`mem_zero_w2`).
 
 | Operation | Notes |
 |---|---|
-| `_array_alloc_init` | Allocate, zero, set `O_LEN` |
+| `_array_alloc_init`, `_array_alloc_init_w`, `seq_new` | The one allocator: N slots of a type, or `ALLOC_SIZE` payload bytes of a type (`TYPE_STR` too). `O_LEN` set, `GC_DEST` = the payload, slots as they are. No frame, no W/B register |
+| `list_new`, `array_new_cap` | An empty list with room for `ARRAY_CAP0` (4) items; an empty container of a type with room for A items (`dict_alloc`'s body) |
 | `array_index` | The one checked subscript: an INT, negative counts from the end, `ERR_INDEX` outside the length. Read, write, `DEL` and string indexing all use it |
-| `array_at_w`, `array_set_leaf_w`, `array_slot_w`, `slot_w2` | Element access at a 16-bit index (leaves, unchecked) |
-| `array_insert` | Open a gap and store; clips an index past the end. `array_append` is `array_insert` at index `$FFFF` |
-| `array_del` | Close the gap |
-| `_array_grow` | Double the capacity through `heap_realloc` |
-| `array_slice` | 16-bit, Python clipping; also slices strings |
-| `array_merge`, `array_repeat`, `array_find` | `+`, `*`, `IN` for lists, tuples and strings |
+| `array_at_w`, `array_set_leaf_w`, `array_slot_w` | Element access at a 16-bit index (leaves, unchecked): the slot's address straight from `H_PTR` — no deref, the length is not read, `W2` is kept. `slot_w2` is the same from a payload pointer already in `W2` |
+| `list_append` | With room: the item stored and `O_LEN` raised in A / X / Y, `RV`, `GC_DEST` and the allocator's cells — no frame, no W/B register, about 170 cycles. Full: `array_insert` at index `$FFFF` |
+| `array_insert` (`_ains_core`) | Open a gap (`mem_copy_up`) and store; clips an index past the end. V4' |
+| `array_del` | Close the gap (`mem_copy_down`). An index past the end does nothing. V4' |
+| `_array_grow` | Double the capacity through `heap_realloc`, at least `ARRAY_CAP0` slots; a block that cannot be doubled within 64 KB is `ERR_OOM`. No frame of its own (`heap_realloc`'s keeps the caller's registers) |
+| `array_slice`, `seq_part`, `str_part` | 16-bit, Python clipping; one body for lists, tuples and strings |
+| `array_merge`, `array_repeat`, `array_find` | `+`, `*`, `IN` for lists, tuples and strings. `*` multiplies with `mul32` and derefs its source once |
 
-A **dict** is the same array with a binary search on top (`dict_find`, in `val_cmp`'s key order): O(log n) lookup, O(n) insert and delete. An update writes the new value into the entry's pair object and keeps the key that is there (`D[TRUE] = X` on a dict with the key `1` changes the value of `1`); only a new key allocates a pair. `dict_get` returns `MISSING` for an absent key, so `NONE` is an ordinary storable value; `dict_attr` / `dict_proto` follow the prototype link `"^"` for attribute lookup — the key and the walk (`dict_chain`) by which a call's scope reaches the root scope: an object's prototype and a scope's parent are one mechanism, and since `^` is no identifier no assignment to a name can make a link (it used to be `_`, the name the shell binds its last result to) — `O.A` only: a subscript `D[K]` (`sub_read`) reads the dict's own entries, like `IN`, `KEYS` and `LEN`; `rv_missing_to_none` maps `MISSING` to `NONE` on every path that hands a lookup result to user code. A new dict has room for 4 entries (`DICT_CAP0` — what the first insert used to grow it to), a call's scope for 8 (`SCOPE_CAP0`), so binding the arguments and the first locals costs no `heap_realloc`; `dict_set` inserts a new pair in its own frame (`_ains_core`).
+`array_slice`, `array_merge`, `array_repeat` and `array_find` have no frame: each has one caller, a LED handler, and runs in its expression context — W0..W3 / B0..B7 are scratch, the operands are taken off RS at the end. A plugin reaches `array_repeat` through `array_repeat_f`, which builds the frame its slot promises. Lists, tuples and strings differ in two places only: `seq_new` halves `O_LEN` for a container, and the callers double their counts into bytes.
+
+A **dict** is the same array with a binary search on top (`dict_find`, in `val_cmp`'s key order): O(log n) lookup, O(n) insert and delete. An update writes the new value into the entry's pair object and keeps the key that is there (`D[TRUE] = X` on a dict with the key `1` changes the value of `1`); only a new key allocates a pair. `dict_get` returns `MISSING` for an absent key, so `NONE` is an ordinary storable value; `dict_attr` / `dict_proto` follow the prototype link `"^"` for attribute lookup — the key and the walk (`dict_chain`) by which a call's scope reaches the root scope: an object's prototype and a scope's parent are one mechanism, and since `^` is no identifier no assignment to a name can make a link (it used to be `_`, the name the shell binds its last result to) — `O.A` only: a subscript `D[K]` (`sub_read`) reads the dict's own entries, like `IN`, `KEYS` and `LEN`; `rv_missing_to_none` maps `MISSING` to `NONE` on every path that hands a lookup result to user code. A new dict has room for 4 entries (`DICT_CAP0` — what the first insert used to grow it to), a call's scope for 8 (`SCOPE_CAP0`), so binding the arguments and the first locals costs no `heap_realloc`; `dict_alloc` builds no frame (`array_new_cap`), and `dict_set` inserts a new pair in its own frame (`_ains_core`).
 
 **The search has no frame.** `dict_find` is a leaf that works in the register file of the V4' body calling it. A string key — nearly every key there is: names, attributes — is given as *bytes and a length*, not as an object, and compared with the stored keys by `str_cmp`; one probe is about 300 cycles. Any other key type goes through `val_cmp`, one frame per probe. `dict_search` takes a key handle and picks the mode (`dict_key`); `dict_pair_val` fetches the value of the entry found.
 
@@ -336,8 +342,11 @@ The routines below exist so that a sequence is written once. Reach for them befo
 | `out_char`, `out_begin`, `out_str`, `out_screen`, `out_bytes`, `out_mem` (print) | The output sink: one byte; collect a string / finish it; to the screen; the bytes of a string / of a memory range |
 | `render`, `val_str`, `val_repr`, `print_value` (print) | The text of a value through `out_char`; as a string (RS top); on the screen |
 | `str_build` (str) | The rest of a builtin as the producer of a string |
-| `str_pair`, `str_scan`, `str_at`, `str_part` (str) | Haystack + needle loaded; the next match; a match at this place; a new string from offset + count |
-| `slice_fill` (array) | Fill a new object from a part of another's payload |
+| `str_pair`, `str_scan`, `str_at` (str) | Haystack + needle loaded; the next match; a match at this place |
+| `str_part`, `seq_part` (array) | A new string / a new sequence of a given type from a part of one: offset + count |
+| `seq_new` (array) | A new STR / LIST / TUPLE of `ALLOC_SIZE` payload bytes, `GC_DEST` at its payload: what a routine that fills by copying starts with |
+| `list_new`, `array_new_cap` (array) | An empty list / an empty container of a type, with room; no frame, no W/B register |
+| `_is_seq_type` (array) | Z = 1 for a STR / LIST / TUPLE type tag |
 | `div10_b0` (int_util) | B0..B3 /= 10, A = the remainder; byte-wise, leading zero bytes are free |
 | `assign_x`, `pair_put_rs` (assign, dict) | Store into a name already bound in the current scope without `dict_set`; the value on RS top into the pair `dict_find` found |
 | `name_find` (assign) | The entry of a name (a `TYPE_NAME` handle) in the current scope, as `dict_find` returns it |
@@ -352,9 +361,10 @@ The routines below exist so that a sequence is written once. Reach for them befo
 | `int_load_a`, `int_load_b` (int_util) | W0 → B0..B3, W1 → B4..B7, type-checked |
 | `shl_b0`, `neg_b0`, `int_abs_b0` (int_util) | 32-bit shift, negate, absolute value of B0..B3 |
 | `array_index` (array) | Checked subscript |
-| `array_slot_w`, `slot_w2`, `array_at_w` (array) | Slot address / element at a 16-bit index |
+| `array_at_w`, `array_set_leaf_w` (array) | Read / store the element at a 16-bit index of the container in W0 |
+| `array_slot_w`, `slot_w2` (array) | Where a slot is: from the handle (W3 = block + 2·index, the slot at offset `O_HEADER`) / from a payload pointer in W2 (W3 = the slot) |
 | `array_slice` (array) | Slices for lists, tuples and strings |
-| `mem_zero_w2` (array), `mem_copy_down` (gc) | Page-wise fill / forward copy |
+| `mem_zero_w2`, `mem_copy_down`, `mem_copy_up` (gc) | Page-wise fill / forward copy / backward copy (a destination above its source) |
 | `alloc_str` (alloc), `_fp_alloc` (float), `str_alloc_1_b0` (str) | Allocation with the type preset |
 | `expr_value`, `expr_value_0`, `expr_value_comma` (parser) | Parse one expression and force it to a value; W/B are clobbered |
 | `expr_sub`, `expr_sub_value`, `expr_sub_value_comma` (parser) | The same for a caller that keeps a counter or a flag in B7 |
@@ -658,7 +668,7 @@ A plugin is a `TYPE_CODE` object: machine code loaded from disk (`EDIT`, `SORT`,
 
 Where the bytes are (25 949 total, by the file of the routine): builtins 4.5 KB, parser 3.9 KB, array 1.5 KB, disk 1.5 KB, task 1.5 KB, lexer 1.2 KB, admiral 1.1 KB, float 1.0 KB, repl 0.9 KB, alloc 0.7 KB, val 0.7 KB, the name tables 0.7 KB, gc 0.7 KB, dict 0.6 KB, everything else 0.5 KB or less each.
 
-Where the time goes: `preamble` + `postamble` cost 760 cycles per V4' call. They were 37–49 % of all cycles in typical programs while every operator, literal, allocation and statement built a frame; with the allocator, the expression parser, the integer operations, name / attribute / subscript reads and stores, every statement and the builtin call's arguments frameless they are 0.3–10 %, and the same programs run in 40–50 % of the cycles (`make profile`; the December 2026 numbers are in `PLANS/optimization-todo.md`). A routine on a hot path that can do without a frame is worth far more than any amount of tightening inside a framed one. What is left: one frame per new dict entry (`dict_set`), two per call of a user function (the call, its scope dict), one per builtin call; the collector (6–9 %); and the lexer, which is paid again for every pass over a loop body.
+Where the time goes: `preamble` + `postamble` cost 760 cycles per V4' call. They were 37–49 % of all cycles in typical programs while every operator, literal, allocation and statement built a frame; with the allocator, the expression parser, the integer operations, name / attribute / subscript reads and stores, every statement, the builtin call's arguments and the container operations (append, slice, `+`, `*`, `IN`, a new dict) frameless they are 0.2–8 %, and the same programs run in 40–50 % of the cycles (`make profile`; the December 2026 numbers are in `PLANS/optimization-todo.md`). A routine on a hot path that can do without a frame is worth far more than any amount of tightening inside a framed one. What is left: one frame per new dict entry (`dict_set`), two per call of a user function (the call, its scope's `^` link), one per builtin call that is not a small one, two when a list or a dict has to grow; the collector (6–9 %); and the lexer, which is paid again for every pass over a loop body.
 
 ## Glossary
 

@@ -439,8 +439,7 @@ _dkn_rts:
 //   May collect. clobbers: A, X, Y, W1 (_dk_visit: W1..W3); _dk_seed and
 //   _dk_add also B0:B1.
 _dk_seed:
-    lda #0
-    jsr list_alloc
+    jsr list_new
     jsr rs_push_rv
     lda #<NONE
     ldx #>NONE

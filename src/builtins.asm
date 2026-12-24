@@ -1256,8 +1256,7 @@ _bsp_list:
     lda #0
     sta B6
     sta B7
-    ldx #TYPE_LIST
-    jsr _array_alloc_init             // RV = []
+    jsr list_new                      // RV = [] (keeps the W/B file)
     jsr rs_push_rv                    // RS: [me, sep, list]
     pla
     lsr
@@ -1646,10 +1645,10 @@ builtin_dict_values:
 
     jsr deref_W0_len_b0               // B0:B1 = entry count (word)
     ldx #TYPE_LIST
-    jsr _array_alloc_init_w           // RV = list of B0:B1 null slots
+    jsr _array_alloc_init_w           // RV = a list of B0:B1 slots, not initialised:
     rs_push(RV)                       // RS: [me, list]
 
-    // Nothing allocates below: the list is filled from the dict as it is.
+    // nothing allocates below, the list is filled from the dict as it is.
     lda #0
     sta B2
     sta B3                            // B2:B3 = current entry index

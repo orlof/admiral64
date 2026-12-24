@@ -112,7 +112,7 @@ def test_preamble_panics_when_fs_runs_below_the_block_floor(h):
     floor = h.read_word(h.sym["fs_floor"])
     assert floor == h.fs_end - TB_FS_SIZE
     h.write_word(FSP_ZP, floor + 200)                            # room for a few frames
-    h.call("dict_alloc")                                        # fits
+    h.call("list_alloc")                                        # fits
     h.write_word(FSP_ZP, floor + 10)
-    h.call("dict_alloc", expect_panic=True)
+    h.call("list_alloc", expect_panic=True)
     assert h.mpu.memory[ERROR_CODE_ZP] == 0x0A                    # ERR_STACK

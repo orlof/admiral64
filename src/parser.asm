@@ -1349,16 +1349,6 @@ _ls_swap_repeat:
 _ls_repeat:
     jmp array_repeat
 
-// Z = 1 if the type tag in A is STR / LIST / TUPLE. Keeps A, X, Y.
-_is_seq_type:
-    cmp #TYPE_STR
-    beq !+
-    cmp #TYPE_LIST
-    beq !+
-    cmp #TYPE_TUPLE
-!:
-    rts
-
 led_slash:
     led_arith(int_div, float_div)
 led_dslash:
@@ -1764,8 +1754,7 @@ nud_lbrack:
     cmp #TK_COLON
     php                               // Z = 1: a dict
     beq !+
-    lda #0
-    jsr list_alloc                    // RV = an empty list (the item is rooted)
+    jsr list_new                      // RV = an empty list (the item is rooted)
     jmp !under+
 !:
     jsr dict_alloc                    // RV = an empty dict (the key is rooted)
@@ -1810,8 +1799,7 @@ _nlb_done:
     jmp rs_pop_rv                     // RV = the assembled container
 
 _nlb_empty_list:
-    lda #0
-    jsr list_alloc
+    jsr list_new
     jmp lexer_next                    // consume ']' (RV is kept)
 
 _nlb_empty_dict:

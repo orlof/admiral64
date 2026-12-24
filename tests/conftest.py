@@ -822,7 +822,13 @@ class Harness:
         """A tuple of `count` null slots (the kernel builds its tuples with
         tuple_from_rs; this is the shared allocator behind it). Returns RV."""
         self.call("_array_alloc_init", a=count, x=TYPE_TUPLE)
-        return self.read_word(RV)
+        # The allocator leaves the slots as they are (its kernel callers fill
+        # them at once); a test wants nulls.
+        handle = self.read_word(RV)
+        payload = self.read_word(handle) + 2
+        for i in range(2 * count):
+            self.mpu.memory[payload + i] = 0
+        return handle
 
     def alloc_list(self, count: int) -> int:
         """Call list_alloc with N=count (passed in A). Returns RV."""

@@ -152,20 +152,8 @@ str_at:
     txa
     rts
 
-// -----------------------------------------------------------------------------
-// str_part — a new string from a part of one.
-//   in:  W0 = the string (rooted by the caller), B2:B3 = the first byte's
-//        offset, B0:B1 = the byte count
-//   out: RV = the new string.
-//   clobbers: A, X, Y, W2, W3, GC_DEST. W0, W1, B0..B7 are kept.
-// -----------------------------------------------------------------------------
-str_part:
-    lda B0
-    sta ALLOC_SIZE
-    lda B1
-    sta ALLOC_SIZE+1
-    jsr str_alloc                     // (keeps W0: a handle does not move)
-    jmp slice_fill
+// (str_part — a new string from a part of one — is seq_part's STR entry:
+// array.asm.)
 
 // -----------------------------------------------------------------------------
 // str_build — the rest of a builtin as the producer of a string.

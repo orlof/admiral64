@@ -42,7 +42,7 @@ jmp rs_pop_w0                       // 17 SYS_RS_POP_W0
 jmp rs_peek_w0                      // 18 SYS_RS_PEEK_W0
 jmp val_cmp                         // 19 SYS_VAL_CMP
 jmp val_truthy                      // 20 SYS_VAL_TRUTHY
-jmp array_repeat                    // 21 SYS_ARRAY_REPEAT
+jmp array_repeat_f                  // 21 SYS_ARRAY_REPEAT
 jmp screen_clear                    // 22 SYS_SCREEN_CLEAR
 jmp screen_show_cursor              // 23 SYS_SCREEN_SHOW_CURSOR
 jmp screen_hide_cursor              // 24 SYS_SCREEN_HIDE_CURSOR

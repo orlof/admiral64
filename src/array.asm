@@ -1,35 +1,38 @@
 // -----------------------------------------------------------------------------
-// array.asm — generic resizable handle-array container.
+// array.asm — the handle-array container, and the sequence operations that
+// lists, tuples and strings share.
 //
-// Three types share this substrate:
-//   TYPE_TUPLE — immutable, no growth, no public mutators
-//   TYPE_LIST  — mutable, grows on overflow
-//   TYPE_DICT  — sorted array of (key, value) 2-tuples; binary-searched
+// Five types have one layout:
+//   TYPE_TUPLE          immutable once built (tuple_from_rs)
+//   TYPE_LIST           mutable, grows when full
+//   TYPE_DICT           a sorted array of (key, value) pairs (dict.asm)
+//   TYPE_REF, TYPE_SUB  the two-slot lazy targets (assign.asm)
 //
-// All three have the same payload layout:
-//   - O_LEN        = element count (NOT byte count)
-//   - payload      = N consecutive 16-bit handle pointers
-//   - capacity     = (H_SIZE - O_HEADER) / 2 elements ≥ O_LEN
+//   O_LEN      the item count (not a byte count)
+//   payload    O_LEN two-byte handles
+//   capacity   (H_SIZE - O_HEADER) / 2 slots, >= O_LEN
 //
-// For mutable types, capacity ≥ O_LEN provides slack so append doesn't
-// reallocate every call. Growth strategy: double, with a floor of 4 elements
-// (8 bytes of payload).
+// **What lies past O_LEN means nothing**: it is never read, never traced by
+// the collector (gc_mark walks O_LEN slots) and never initialised. A new
+// container's slots are not initialised either — every routine here fills
+// them before anything else can allocate.
 //
-// Co-located labels alias an operation under per-type names so callers can
-// use whichever name reads best, with zero indirection cost:
-//
-//     array_append:
-//     list_append:
-//         ... one body ...
+// Growth: a full container doubles (`_array_grow`, at least ARRAY_CAP0
+// slots). An empty list and an empty dict start with room for a few items
+// (`list_new`, `dict_alloc`), so their first items cost no heap_realloc.
 //
 // Element access is the leaf helpers (`array_at_w`, `array_set_leaf_w`,
-// `array_slot_w`) behind a checked index (`array_index`); the length is
-// `deref_W0_to_W2`'s A:X. There are no framed get / set / len routines.
+// `array_slot_w` — straight from the handle, no deref) behind a checked index
+// (`array_index`); the length is `deref_W0_to_W2`'s A:X. There are no framed get / set / len routines.
 //
-// The allocators (`tuple_from_rs`, `list_alloc`, `dict_alloc`) all
-// call `_array_alloc_init` for the shared "alloc + zero + fix O_LEN" path.
+// Frames. Only `array_insert` and `array_del` build one (and `list_append`
+// when the list is full, through `array_insert`). `list_append` with room
+// touches no W/B register at all; the sequence operations — `array_slice`,
+// `array_merge`, `array_repeat`, `array_find` — run in the expression
+// context of their one caller (W0..W3 / B0..B7 are scratch there) and take
+// their operands off RS themselves.
 //
-// GC tracing of children lives in `_gc_trace_array` in gc.asm — also generic.
+// Memory moves are `mem_copy_down` / `mem_copy_up` (gc.asm).
 // -----------------------------------------------------------------------------
 
 #importonce
@@ -37,85 +40,103 @@
 #import "stacks.asm"
 #import "preamble.asm"
 
+.const ARRAY_CAP0 = 4            // slots: an empty list's room, and the least
+                                 // a full container grows to
+
 // -----------------------------------------------------------------------------
-// _array_alloc_init / _array_alloc_init_w — internal: allocate a container
-// handle with N null slots. One body, two entries.
+// The allocator of this file. One body, four entries:
 //
-// Must be called from a V4'-wrapped body — caller's preamble has saved W/B.
+//   _array_alloc_init    A = N slots (0..255), X = the type
+//   _array_alloc_init_w  B0:B1 = N slots (0..32767), X = the type
+//   _aai_ay              A:Y = N slots (lo:hi), X = the type
+//   seq_new              ALLOC_SIZE = payload BYTES, X = the type — TYPE_STR
+//                        too: the one entry of slice / merge / repeat
 //
-//   _array_alloc_init:   in: A = N (0..255), X = type tag. Leaves B0 = N.
-//   _array_alloc_init_w: in: B0:B1 = N (0..32767), X = type tag.
-//   _aai_ay:             in: A:Y = N (lo:hi), X = type tag. No B register
-//                        ; ALLOC_SIZE is left = 2 * N.
-//   out: RV = new handle. Object's O_LEN = N. Payload zeroed.
-//   clobbers: A, X, Y, W2. (B1..B7 and W0, W1, W3 are untouched.)
+//   out: RV = the new object. O_LEN = the item count (slots; bytes for a
+//        string). GC_DEST = its payload. ALLOC_SIZE = the payload bytes.
+//   clobbers: A, X, Y, GC_DEST. No frame, no W/B register.
 //
-// Caller MUST rs_push(RV) before any further allocating jsr.
+// **The payload is not initialised.** The caller fills every slot before the
+// next allocation (a collection would walk them), or sets O_LEN to what it
+// has filled (array_new_cap). Whoever needs null slots zeroes them
+// (list_alloc).
 // -----------------------------------------------------------------------------
-_array_alloc_init:
-    sta B0                       // callers read N back from B0
-    ldy #0
-    beq _aai_ay                  // always
 _array_alloc_init_w:
     lda B0
     ldy B1
-_aai_ay:                         // A:Y = N
-    stx ALLOC_TYPE
-    asl                          // 2*N = payload bytes
+    .byte $2C                    // BIT abs: skip the ldy
+_array_alloc_init:
+    ldy #0
+_aai_ay:
+    asl                          // 2 * N payload bytes
     sta ALLOC_SIZE
     tya
     rol
     sta ALLOC_SIZE+1
-    jsr alloc                    // → handle in RV; ALLOC_SIZE is left as set
-
+    // fall through
+seq_new:
+    stx ALLOC_TYPE
+    jsr alloc                    // RV; O_LEN = ALLOC_SIZE, which stays as set
     ldy #H_PTR
     lda (RV),y
-    sta W2
+    sta GC_DEST
     iny
     lda (RV),y
-    sta W2+1                     // W2 = object header address
-
-    // alloc wrote O_LEN = ALLOC_SIZE (byte count). Containers want O_LEN as
-    // element count — halve it in place.
-    ldy #O_LEN+1
-    lda (W2),y
+    sta GC_DEST+1                // GC_DEST = the block
+    lda ALLOC_TYPE
+    cmp #TYPE_STR
+    beq !+
+    ldy #O_LEN+1                 // a container counts slots: O_LEN /= 2
+    lda (GC_DEST),y
     lsr
-    sta (W2),y
+    sta (GC_DEST),y
     dey
-    lda (W2),y
+    lda (GC_DEST),y
     ror
-    sta (W2),y
-
-    // Advance W2 past the header and zero the payload.
-    clc
-    lda W2
-    adc #O_HEADER
-    sta W2
-    bcc !+
-    inc W2+1
+    sta (GC_DEST),y
 !:
-// mem_zero_w2 — zero ALLOC_SIZE bytes at (W2): whole pages first, then the
-// tail. clobbers: A, X, Y, W2+1.
-mem_zero_w2:
-    lda #0
-    tay
-    ldx ALLOC_SIZE+1
-    beq _aai_tail
-_aai_page:
-    sta (W2),y
-    iny
-    bne _aai_page
-    inc W2+1
-    dex
-    bne _aai_page
-_aai_tail:
-    ldy ALLOC_SIZE
-    beq _aai_done
-_aai_tail_loop:
+    clc
+    lda GC_DEST
+    adc #O_HEADER
+    sta GC_DEST
+    bcc !+
+    inc GC_DEST+1
+!:
+    rts
+
+// -----------------------------------------------------------------------------
+// list_new      — an empty list with room for ARRAY_CAP0 items: what the
+//                 first append would grow it to.
+// array_new_cap — an empty container of type X with room for A items
+//                 (1..127): dict_alloc's body too.
+//   out: RV = the container, O_LEN = 0.
+//   clobbers: A, X, Y, GC_DEST. No frame, no W/B register.
+// -----------------------------------------------------------------------------
+list_new:
+    lda #ARRAY_CAP0
+    ldx #TYPE_LIST
+array_new_cap:
+    jsr _array_alloc_init        // O_LEN = A
+    ldy #H_PTR + 1
+    lda (RV),y
+    sta GC_DEST+1
     dey
-    sta (W2),y
-    bne _aai_tail_loop
-_aai_done:
+    lda (RV),y
+    sta GC_DEST                  // the block; Y = 0
+    .errorif H_PTR != 0 || O_LEN != 0, "array_new_cap relies on Y = 0 = O_LEN"
+    tya
+    sta (GC_DEST),y              // O_LEN = 0 (its high byte is: A < 128)
+    rts
+
+// _is_seq_type — Z = 1 if the type tag in A is a sequence's: STR / LIST /
+// TUPLE. Keeps A, X, Y.
+_is_seq_type:
+    cmp #TYPE_STR
+    beq !+
+    cmp #TYPE_LIST
+    beq !+
+    cmp #TYPE_TUPLE
+!:
     rts
 
 // -----------------------------------------------------------------------------
@@ -128,13 +149,7 @@ _aai_done:
 //   clobbers: A, X, Y, W2, B5, B6. Leaf.
 // -----------------------------------------------------------------------------
 array_index:
-    ldy #H_TYPE
-    lda (W1),y
-    cmp #TYPE_INT
-    beq !+
-    jmp panic_type
-!:
-    jsr int_index_w1_b5b6        // B5:B6 = low 16 bits of the index
+    jsr int_index_w1_b5b6        // B5:B6 = its low 16 bits; ERR_TYPE unless an INT
     jsr deref_W0_to_W2           // A:X = O_LEN
     pha
     ldy #2                       // the high 16 bits must be all 0 or all 1
@@ -157,15 +172,12 @@ array_index:
     bcs _aidx_ok                 // carried out of 16 bits: index + len >= 0
 _aidx_bad:
     jmp panic_index
-// _aidx_unsigned — in: A:X = O_LEN, B5:B6 = index. ERR_INDEX unless
-// index < O_LEN (unsigned). out: A:X = index.
 _aidx_unsigned:
-    cpx B6
+    clc                          // O_LEN - 1 - index borrows when index >= O_LEN
+    sbc B5
+    txa
+    sbc B6
     bcc _aidx_bad
-    bne _aidx_ok
-    cmp B5
-    bcc _aidx_bad
-    beq _aidx_bad
 _aidx_ok:
     lda B5
     ldx B6
@@ -173,43 +185,36 @@ _aidx_ok:
 
 // -----------------------------------------------------------------------------
 // array_slice — `a[start:stop]` for STR / LIST / TUPLE.
-//   in:  RS: container (deepest), start, stop (top) — evaluated values.
-//   out: RV = a new object of the container's type holding the elements
-//        (bytes for STR) start..stop-1. Args consumed.
+//   in:  RS: the sequence (deepest), start, stop (top) — evaluated values.
+//   out: RV = a new object of the sequence's type holding the items (bytes
+//        for STR) start..stop-1. The three are off RS.
 //   start / stop must be TYPE_INT (ERR_TYPE otherwise, as for any other
 //   container type). A negative bound counts from the end; both are clamped
 //   to 0..len, and start >= stop gives an empty result — Python's rules.
 //   All arithmetic is 16-bit.
-// V4'.
+// No frame: expression context (led_lbrack). clobbers: W0..W3, B0..B7.
 // -----------------------------------------------------------------------------
 array_slice:
-    preamble_args(3, 0)
-
-    rs_peek_at(W0, 2)
+    ldy #4
+    jsr rs_peek_at_w0            // W0 = the sequence
     ldy #H_TYPE
     lda (W0),y
-    sta B7                       // B7 = container type
-    cmp #TYPE_STR
-    beq _asl_type_ok
-    cmp #TYPE_LIST
-    beq _asl_type_ok
-    cmp #TYPE_TUPLE
-    beq _asl_type_ok
-_asl_type_err:
-    jmp panic_type
-_asl_type_ok:
-    jsr deref_W0_len_b0                       // B0:B1 = len
+    jsr _is_seq_type
+    bne _asl_type
+    sta B7                       // its type
+    jsr deref_W0_len_b0          // B0:B1 = its length
 
-    rs_peek_at(W1, 1)
+    ldy #2
+    jsr rs_peek_at_w1
     jsr _asl_bound
     lda B5
     sta B2
     lda B6
-    sta B3                       // B2:B3 = start (0..len)
-    rs_peek_at(W1, 0)
-    jsr _asl_bound               // B5:B6 = stop (0..len)
+    sta B3                       // B2:B3 = start, 0..length
+    jsr rs_peek_w1
+    jsr _asl_bound               // B5:B6 = stop, 0..length
 
-    sec                          // B0:B1 = count = stop - start, floor 0
+    sec                          // B0:B1 = stop - start ...
     lda B5
     sbc B2
     sta B0
@@ -217,33 +222,41 @@ _asl_type_ok:
     sbc B3
     sta B1
     bcs !+
-    lda #0
+    lda #0                       // ... or nothing
     sta B0
     sta B1
 !:
-    lda B7
-    cmp #TYPE_STR
-    beq _asl_str
-    tax                          // LIST/TUPLE: count zeroed handle slots
-    jsr _array_alloc_init_w      // RV = new container
-    asl B2                       // elements → bytes
+    ldx B7
+    cpx #TYPE_STR
+    beq !+
+    asl B2                       // slots → bytes
     rol B3
     asl B0
     rol B1
-    jmp _asl_copy
-_asl_str:
-    jsr str_part                 // RV = the bytes B2:B3 .. of W0, B0:B1 of them
-    jmp postamble
-_asl_copy:
-    jsr slice_fill
-    jmp postamble
+!:
+    jsr seq_part                 // RV = the part
+    jsr _rs_inc_rsp
+    jmp rs_drop2
+_asl_type:
+    jmp panic_type
 
-// slice_fill — fill the new object RV from a part of W0's payload.
-//   in:  W0 = the source, B2:B3 = the byte offset, B0:B1 = the byte count
-//   clobbers: A, X, Y, W2, W3, GC_DEST.
-slice_fill:
-    // (W2) = source + start → (GC_DEST) = new payload, W3 = byte count.
-    jsr deref_W0_to_W2
+// -----------------------------------------------------------------------------
+// str_part — a new string from a part of one.
+// seq_part — the same for any sequence: X = the type of the new object.
+//   in:  W0 = the source (rooted by the caller), B2:B3 = the first byte's
+//        offset in its payload, B0:B1 = the byte count
+//   out: RV = the new object.
+//   clobbers: A, X, Y, W2, W3, GC_DEST. W0, W1, B0..B7 are kept.
+// -----------------------------------------------------------------------------
+str_part:
+    ldx #TYPE_STR
+seq_part:
+    lda B0
+    sta ALLOC_SIZE
+    lda B1
+    sta ALLOC_SIZE+1
+    jsr seq_new                  // RV; GC_DEST = its payload. (W0 is a
+    jsr deref_W0_to_W2           // handle: derefed after the allocation)
     clc
     lda W2
     adc B2
@@ -251,15 +264,6 @@ slice_fill:
     lda W2+1
     adc B3
     sta W2+1
-    ldy #H_PTR
-    clc
-    lda (RV),y
-    adc #O_HEADER
-    sta GC_DEST
-    iny
-    lda (RV),y
-    adc #0
-    sta GC_DEST+1
     lda B0
     sta W3
     lda B1
@@ -268,15 +272,9 @@ slice_fill:
 
 // _asl_bound — W1 = a slice bound (handle), B0:B1 = container length.
 //   out: B5:B6 = the bound as an element position 0..len.
-//   clobbers: A, Y.
+//   clobbers: A, Y. (X is kept: builtin_str_find.)
 _asl_bound:
-    ldy #H_TYPE
-    lda (W1),y
-    cmp #TYPE_INT
-    beq !+
-    jmp panic_type
-!:
-    jsr int_index_w1_b5b6        // B5:B6 = low 16 bits
+    jsr int_index_w1_b5b6        // B5:B6 = low 16 bits; ERR_TYPE unless an INT
     ldy #3
     lda (W1),y                   // top byte of the 32-bit value
     bmi _aslb_neg
@@ -315,23 +313,29 @@ _aslb_zero:
     rts
 
 // -----------------------------------------------------------------------------
-// array_set_leaf / tuple_set_leaf — write a child handle into a slot.
+// Element access: the leaves, unchecked (array_index is the check).
 //
-// Leaf-helper contract — caller's V4' body owns its W regs as scratch.
-//   array_set_leaf / tuple_set_leaf:    W0=container, W1=child, A=index (0..127)
-//   array_set_leaf_w / tuple_set_leaf_w: W0=container, W1=child, A:X = index word
+// array_slot_w — where a slot is.
+//   in:  W0 = container, A:X = index word
+//   out: W3 = the block + 2 * index: the slot is the word at (W3), O_HEADER.
+//   clobbers: A, Y. X and W2 are kept.
+// Straight from H_PTR: no deref, the length is not read.
 //
-//   out: container payload at the given index holds W1
-//   clobbers: A, X, Y, W2, W3 (W0 / W1 preserved)
+// array_at_w — the element.
+//   in:  W0 = container, A:X = index word
+//   out: A:X = the element (handle lo:hi). clobbers: Y, W3.
+//
+// array_set_leaf_w — store W1 in a slot: W0 = container, A:X = index word.
+// array_set_leaf / tuple_set_leaf — the same with A = index (0..255).
+//   clobbers: A, X, Y, W3. W0 / W1 / W2 are kept.
 // -----------------------------------------------------------------------------
 array_set_leaf:
 tuple_set_leaf:
-    ldx #0                       // X = high byte of index = 0 for byte caller
+    ldx #0
     // fall through
 array_set_leaf_w:
-tuple_set_leaf_w:
-    jsr array_slot_w             // W3 = payload + 2*index
-    ldy #0
+    jsr array_slot_w
+    ldy #O_HEADER
     lda W1
     sta (W3),y
     iny
@@ -339,32 +343,30 @@ tuple_set_leaf_w:
     sta (W3),y
     rts
 
-// array_at_w — element by index, unchecked. Leaf.
-//   in:  W0 = container, A:X = index word
-//   out: A:X = the element (handle lo:hi), W3 = its slot's address, Y = 0
-//   clobbers: W2
 array_at_w:
     jsr array_slot_w
-    ldy #1
+    ldy #O_HEADER + 1
     lda (W3),y
     tax
     dey
     lda (W3),y
     rts
 
-// array_slot_w — address of a slot. Leaf.
-//   in:  W0 = container, A:X = index word
-//   out: W3 = payload + 2*index, W2 = payload base
-//   clobbers: A, X, Y
 array_slot_w:
-    pha
+    asl
+    sta W3
     txa
-    pha
-    jsr deref_W0_to_W2           // W2 = payload base; A:X clobbered (length)
-    pla
-    tax
-    pla
-    // fall through
+    rol
+    sta W3+1                     // 2 * index; C = 0 (an index is below 32768)
+    ldy #H_PTR
+    lda (W0),y
+    adc W3
+    sta W3
+    iny
+    lda (W0),y
+    adc W3+1
+    sta W3+1
+    rts
 
 // slot_w2 — W3 = W2 + 2 * (A:X): the address of slot A:X of the payload at W2.
 //   clobbers: A. X, Y preserved.
@@ -384,32 +386,95 @@ slot_w2:
     rts
 
 // -----------------------------------------------------------------------------
-// array_append / list_append — add child at slot O_LEN; grow if needed.
-//   in:  RS: container (deeper), child (top).
-//   out: O_LEN += 1; payload[O_LEN-1] = child. Args consumed.
-// -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
-// array_insert / list_insert — insert child at slot `index`, shifting
-// elements [index..O_LEN-1] up by one. Grows if needed.
-//   in:  RS: container (deeper), child (top). FS: index (word; low byte used).
-//   out: payload[index] = child; subsequent elements shifted up; O_LEN += 1.
-//        Args consumed.
+// list_append — add an item at the end of a list; the list grows if it is
+// full.
+//   in:  RS: the list (deeper), the item (top).
+//   out: the two are off RS.
+//   clobbers: A, X, Y, RV, GC_DEST, ALLOC_SIZE, ALLOC_TYPE — and nothing
+//   else: with room in the list there is no frame and no W/B register, so
+//   every caller, a plugin through its slot included, keeps its own. A full
+//   list goes through array_insert (a frame, and heap_realloc's).
 //
-// If `index > O_LEN`, behavior is clipped to O_LEN (i.e., append).
+// The item's place is 2 * (O_LEN + 1) bytes into the block — the new length,
+// doubled — and it is free when that offset, and the byte after it, are
+// below H_SIZE.
 // -----------------------------------------------------------------------------
-//
-// array_append / list_append (above) enters here with the index $FFFF.
-// -----------------------------------------------------------------------------
-array_append:
 list_append:
-    // = insert at an index past any length, which array_insert clips to the
-    // end. The index goes on FS before the frame, as from any other caller.
+    ldy #3
+    lda (RSP),y
+    sta RV+1
+    dey
+    lda (RSP),y
+    sta RV                       // RV = the list
+    ldy #H_PTR + 1
+    lda (RV),y
+    sta GC_DEST+1
+    dey
+    lda (RV),y
+    sta GC_DEST                  // GC_DEST = its block; Y = 0
+    .errorif H_PTR != 0 || O_LEN != 0, "list_append relies on Y = 0 = O_LEN"
+    clc
+    lda (GC_DEST),y
+    adc #1
+    tax
+    iny
+    lda (GC_DEST),y
+    adc #0
+    sta ALLOC_TYPE               // X : ALLOC_TYPE = the new length
+    txa
+    asl
+    sta ALLOC_SIZE
+    lda ALLOC_TYPE
+    rol
+    sta ALLOC_SIZE+1             // ALLOC_SIZE = the item's offset in the block
+    ldy #H_SIZE
+    lda ALLOC_SIZE
+    ora #1                       // (its second byte)
+    cmp (RV),y
+    iny
+    lda ALLOC_SIZE+1
+    sbc (RV),y
+    bcs _lap_full
+    ldy #O_LEN + 1
+    lda ALLOC_TYPE
+    sta (GC_DEST),y
+    dey
+    txa
+    sta (GC_DEST),y              // the new length; Y = 0
+    clc
+    lda GC_DEST+1
+    adc ALLOC_SIZE+1
+    sta GC_DEST+1                // the item's page: the offset's low byte
+    lda (RSP),y                  // is even, so Y + 1 stays in it
+    tax
+    iny
+    lda (RSP),y                  // the item: X = lo, A = hi
+    ldy ALLOC_SIZE
+    iny
+    sta (GC_DEST),y
+    dey
+    txa
+    sta (GC_DEST),y
+    jmp rs_drop2
+
+_lap_full:
+    // = an insert at an index past any length, which array_insert clips to
+    // the end. The index goes on FS before the frame, as from any caller.
     lda #$FF
     tax
     jsr _fs_push_ax
     // fall through
+
+// -----------------------------------------------------------------------------
+// array_insert — insert an item at slot `index`; the items from there on
+// move one slot up. Grows if needed.
+//   in:  RS: container (deeper), item (top). FS: index (word).
+//   out: payload[index] = item, O_LEN += 1. Args consumed.
+//
+// An index past the end is the end (an append).
+// V4'.
+// -----------------------------------------------------------------------------
 array_insert:
-list_insert:
     preamble_args(2, 1)
     fs_peek_arg(B6, 0)           // B6:B7 = the index
     jsr _ains_core
@@ -417,355 +482,203 @@ list_insert:
 
 // _ains_core — the insert itself, in the caller's frame (dict_set comes
 // straight here).
-//   in:  RS: container (1), element (0); B6:B7 = index (clipped to O_LEN).
-//   out: RS as it was. clobbers: W0..W3, B0..B7.
+//   in:  RS: container (1), item (0); B6:B7 = index (clipped to O_LEN).
+//   out: RS as it was. clobbers: W0..W3, B0..B7, GC_DEST.
 _ains_core:
-ains_retry:
-    rs_peek_at(W0, 1)
-    jsr deref_W0_len_b0          // B0:B1 = O_LEN (= A:X)
-    // need = 2*(O_LEN+1) + O_HEADER = 2*O_LEN + 4, compared against H_SIZE.
+    ldy #2
+    jsr rs_peek_at_w0            // W0 = the container
+    jsr deref_W0_len_b0          // W2 = payload, B0:B1 = A:X = O_LEN
+    // Room for one more slot? H_SIZE - 2*O_LEN >= O_HEADER + 2.
     asl
     sta B2
     txa
     rol
     sta B3
-    .errorif O_HEADER != 2, "array_insert: need = 2*O_LEN + 4"
     ldy #H_SIZE
     sec
     lda (W0),y
     sbc B2
-    sta B2
+    tax
     iny
     lda (W0),y
     sbc B3
-    bcc ains_grow                // H_SIZE < 2*O_LEN
-    bne ains_have_room           // ≥ 256 bytes to spare
-    lda B2
-    cmp #4
-    bcs ains_have_room
-ains_grow:
-    jsr _array_grow
-    jmp ains_retry
-ains_have_room:
-    // B6:B7 = the index, clipped to O_LEN (kept in the B file: the shift
-    // call clobbers B0..B5, and _array_grow is V4').
-    sec
+    bcc _ains_grow               // (H_SIZE < 2*O_LEN: never)
+    bne _ains_room               // 256 bytes or more to spare
+    cpx #O_HEADER + 2
+    bcs _ains_room
+_ains_grow:
+    jsr _array_grow              // W0 = the container. May collect: again
+    bne _ains_core               // from the top (always taken)
+_ains_room:
+    sec                          // the index, clipped to O_LEN
     lda B6
     sbc B0
     lda B7
     sbc B1
-    bcc ains_do_shift            // index < O_LEN: open a gap
-    lda B0                       // index ≥ O_LEN: append
+    bcc !+
+    lda B0
     sta B6
     lda B1
     sta B7
-    bcs ains_no_shift            // (always)
-ains_do_shift:
+!:
     lda B6
     ldx B7
-    jsr _array_shift_up_leaf_w   // W0 = container
-ains_no_shift:
-    jsr rs_peek2_w0_w1
-    lda B6
-    ldx B7
-    jsr array_set_leaf_w
-    // fall into _array_inc_o_len_at_rs1
-
-_array_inc_o_len_at_rs1:
-    rs_peek_at(W0, 1)
-    jsr block_w0_to_w2           // W2 = block; A = O_LEN low, Y = 0
+    jsr slot_w2                  // W3 = the slot
+    // The slots from there on move one up: 2 * (O_LEN - index) bytes, the
+    // last one first.
+    clc
+    lda W3
+    sta W2
+    adc #2
+    sta GC_DEST
+    lda W3+1
+    sta W2+1
+    adc #0
+    sta GC_DEST+1                // W2 = the slot, GC_DEST = the next one
+    sec
+    lda B0
+    sbc B6
+    sta W3
+    lda B1
+    sbc B7
+    sta W3+1
+    asl W3
+    rol W3+1
+    jsr mem_copy_up
+    inc W2+1                     // (mem_copy_up leaves it one page down)
+    ldy #0
+    lda (RSP),y                  // the item: RS top
+    sta (W2),y
+    iny
+    lda (RSP),y
+    sta (W2),y
+    jsr block_w0_to_w2           // ++O_LEN: A = its low byte, Y = 0
     clc
     adc #1
     sta (W2),y
+    bcc !+
     iny
     lda (W2),y
     adc #0
     sta (W2),y
+!:
     rts
 
 // -----------------------------------------------------------------------------
-// array_del / list_del — remove element at slot `index`, shifting subsequent
-// elements down. O_LEN -= 1. If index ≥ O_LEN, no-op.
-//   in:  RS: container. FS: index (word).
+// _array_grow — double a full container's capacity (at least ARRAY_CAP0
+// slots). O_LEN and the items stay.
+//   in:  W0 = the container (rooted by the caller).
+//   out: H_SIZE doubled; the payload has moved unless the container was the
+//        topmost heap block (heap_realloc grew it in place). Z = 0.
+//   clobbers: A, X, Y, ALLOC_SIZE, and what heap_realloc does outside the
+//   W/B file (RV, GC_DEST). No frame of its own: heap_realloc's keeps the
+//   caller's W0..W3 / B0..B7.
+//
+// Out of memory is ERR_OOM here, as for every other allocation — and so is
+// a block that cannot be doubled within 64 KB (a carry lost there would ask
+// heap_realloc for a few bytes, which cuts the block).
+// -----------------------------------------------------------------------------
+_array_grow:
+    ldy #H_SIZE
+    lda (W0),y
+    asl
+    sta ALLOC_SIZE
+    iny
+    lda (W0),y
+    rol
+    sta ALLOC_SIZE+1             // 2 * H_SIZE ...
+    bcs _ag_oom
+    sec
+    lda ALLOC_SIZE
+    sbc #2 * O_HEADER            // ... less two headers: twice the payload
+    sta ALLOC_SIZE
+    bcs !+
+    dec ALLOC_SIZE+1
+!:
+    lda ALLOC_SIZE+1
+    bne !+
+    lda ALLOC_SIZE
+    cmp #2 * ARRAY_CAP0
+    bcs !+
+    lda #2 * ARRAY_CAP0
+    sta ALLOC_SIZE
+!:
+    jsr rs_push_w0               // heap_realloc takes the handle off RS
+    jsr heap_realloc             // A = 0: the heap cannot supply it
+    tax
+    beq _ag_oom
+    rts
+_ag_oom:
+    jmp panic_oom
+
+// -----------------------------------------------------------------------------
+// array_del / list_del — remove the item at slot `index`; the items after it
+// move one slot down. O_LEN -= 1. An index past the end does nothing.
+//   in:  RS: container. FS: index (word). Args consumed.
+// V4'.
 // -----------------------------------------------------------------------------
 array_del:
 list_del:
     preamble_args(1, 1)
-
-    rs_peek_at(W0, 0)
-    fs_peek_arg(W1, 0)           // W1 = index word (already 16-bit)
-
-    jsr block_w0_to_w2           // W2 = block; A = O_LEN low, Y = 0
-    sta B0
-    iny
-    lda (W2),y
-    sta B1                       // B0:B1 = O_LEN word
-
-    // 16-bit unsigned compare: index >= O_LEN → no-op.
-    lda W1+1
-    cmp B1
-    bcc _adel_in_range
-    bne adel_done
-    lda W1
-    cmp B0
-    bcs adel_done
-_adel_in_range:
-    lda W1
-    sta B6
-    lda W1+1
-    sta B7                       // B6:B7 = index word (survives shift call)
-
-    rs_peek_at(W0, 0)
+    jsr rs_peek_w0               // W0 = the container
+    fs_peek_arg(B6, 0)           // B6:B7 = the index
+    jsr deref_W0_len_b0          // W2 = payload, B0:B1 = O_LEN
+    clc                          // B2:B3 = O_LEN - 1 - index: the slots that
+    lda B0                       // move ...
+    sbc B6
+    sta B2
+    lda B1
+    sbc B7
+    sta B3
+    bcc _adel_done               // ... borrows when index >= O_LEN
     lda B6
     ldx B7
-    jsr _array_shift_down_leaf_w
-
-    rs_peek_at(W0, 0)
-    jsr block_w0_to_w2           // A = O_LEN low, Y = 0
-    sec
-    sbc #1
-    sta (W2),y
-    iny
-    lda (W2),y
-    sbc #0
-    sta (W2),y
-
-adel_done:
-    jmp postamble
-
-// -----------------------------------------------------------------------------
-// _array_inc_o_len_at_rs1 — leaf: ++O_LEN of the container at RS offset 1.
-//   in: container at RS[1]
-//   clobbers: A, Y, W0, W2
-// -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
-// _array_shift_up_leaf — make room at slot `index` by sliding elements
-// [index..O_LEN-1] to [index+1..O_LEN]. Backward byte copy.
-//
-//   _array_shift_up_leaf_w:  W0=container, A:X=index word.
-//   Slot at O_LEN must be reserved (capacity ≥ O_LEN+1 — caller verified).
-//   clobbers: A, X, Y, W2, W3, B0:B5 (W0, W1, B6, B7 preserved)
-// -----------------------------------------------------------------------------
-_array_shift_up_leaf_w:
-    sta B0
-    stx B1                       // B0:B1 = index word
-    jsr deref_W0_to_W2           // W2 = payload base, A:X = O_LEN word
-    sta B2
-    stx B3                       // B2:B3 = O_LEN word
-
-    // count_elements = O_LEN - index. If 0 → done.
-    sec
-    lda B2
-    sbc B0
-    sta B4
-    lda B3
-    sbc B1
-    sta B5
-    lda B4
-    ora B5
-    beq _asu_done
-
-    // count_bytes = 2 * count_elements (16-bit shift left).
-    asl B4
-    rol B5
-
-    // W2 = src_end = payload + 2*O_LEN. Use W3 as scratch for 2*O_LEN.
+    jsr slot_w2                  // W3 = the slot
+    clc
+    lda W3
+    sta GC_DEST
+    adc #2
+    sta W2
+    lda W3+1
+    sta GC_DEST+1
+    adc #0
+    sta W2+1                     // from the next slot (W2) into this one
     lda B2
     asl
     sta W3
     lda B3
     rol
-    sta W3+1
-    clc
-    lda W2
-    adc W3
-    sta W2
-    lda W2+1
-    adc W3+1
-    sta W2+1                     // W2 = payload + 2*O_LEN
-
-    // W3 = dst_end = W2 + 2.
-    clc
-    lda W2
-    adc #2
-    sta W3
-    lda W2+1
-    adc #0
-    sta W3+1
-
-_asu_loop:
-    lda B4
-    ora B5
-    beq _asu_done
-    // dec W2 (src), then dec W3 (dst), then copy.
-    lda W2
-    bne !+
-    dec W2+1
-!:
-    dec W2
-    lda W3
-    bne !+
-    dec W3+1
-!:
-    dec W3
-    ldy #0
-    lda (W2),y
-    sta (W3),y
-    lda B4
-    bne !+
-    dec B5
-!:
-    dec B4
-    jmp _asu_loop
-_asu_done:
-    rts
-
-// -----------------------------------------------------------------------------
-// _array_shift_down_leaf — close the gap left by deleting slot `index` by
-// sliding elements [index+1..O_LEN-1] down to [index..O_LEN-2]. Forward
-// byte copy.
-//
-//   _array_shift_down_leaf_w:  W0=container, A:X=index word.
-//   clobbers: A, X, Y, W2, W3, B0:B5 (W0, W1, B6, B7 preserved)
-// -----------------------------------------------------------------------------
-_array_shift_down_leaf_w:
-    sta B0
-    stx B1                       // B0:B1 = index word
-    jsr deref_W0_to_W2           // W2 = payload, A:X = O_LEN word
-    sta B2
-    stx B3                       // B2:B3 = O_LEN word
-
-    // count_elements = O_LEN - 1 - index. If ≤0 → done.
+    sta W3+1                     // slots → bytes
+    jsr mem_copy_down
+    jsr block_w0_to_w2           // --O_LEN: A = its low byte, Y = 0
     sec
-    lda B2
     sbc #1
-    sta B4
-    lda B3
-    sbc #0
-    sta B5                       // B4:B5 = O_LEN - 1
-    sec
-    lda B4
-    sbc B0
-    sta B4
-    lda B5
-    sbc B1
-    sta B5
-    bcc _asd_done                // (O_LEN-1) - index < 0
-    lda B4
-    ora B5
-    beq _asd_done                // count == 0
-
-    // count_bytes = 2 * count_elements.
-    asl B4
-    rol B5
-
-    // W3 = dst_ptr = payload + 2*index.
-    lda B0
-    ldx B1
-    jsr slot_w2                  // W3 = W2 + 2*index
-
-    // W2 = src_ptr = W3 + 2.
-    clc
-    lda W3
-    adc #2
-    sta W2
-    lda W3+1
-    adc #0
-    sta W2+1
-
-_asd_loop:
-    lda B4
-    ora B5
-    beq _asd_done
-    ldy #0
-    lda (W2),y
-    sta (W3),y
-    jsr inc_w2_w
-    jsr inc_w3_w
-    lda B4
-    bne !+
-    dec B5
-!:
-    dec B4
-    jmp _asd_loop
-_asd_done:
-    rts
-
-// -----------------------------------------------------------------------------
-// _array_grow — double the container's payload capacity (min 8 bytes
-// = 4 elements). Preserves O_LEN and existing element values.
-//
-//   pre: container rooted on RS at offset 1.
-//   post: container.H_SIZE doubled; H_PTR unchanged when the container was
-//         the topmost heap block (heap_realloc grew it in place), else it
-//         points at a fresh, larger payload area and the old one is an
-//         orphan until the next gc_compact.
-//
-// OOM is fatal here, as for every other list allocation.
-// -----------------------------------------------------------------------------
-_array_grow:
-    preamble_args(0, 0)
-
-    rs_peek_at(W0, 1)            // container
-
-    // new_payload_bytes = max(2 * old_payload_bytes, 8)
-    ldy #H_SIZE
-    sec
-    lda (W0),y
-    sbc #O_HEADER
-    sta B0
+    sta (W2),y
+    bcs _adel_done
     iny
-    lda (W0),y
+    lda (W2),y
     sbc #0
-    sta B1
-    asl B0
-    rol B1
-    lda B1
-    bne _ag_size_ok
-    lda B0
-    cmp #8
-    bcs _ag_size_ok
-    lda #8
-    sta B0
-    lda #0
-    sta B1
-_ag_size_ok:
-
-    jsr rs_push_w0               // heap_realloc consumes the handle
-    lda B0
-    sta ALLOC_SIZE
-    lda B1
-    sta ALLOC_SIZE+1
-    jsr heap_realloc             // may trigger GC; A = 0 → heap exhausted
-    tax
-    bne _ag_done
-    jmp panic_oom
-_ag_done:
+    sta (W2),y
+_adel_done:
     jmp postamble
 
 // -----------------------------------------------------------------------------
-// array_merge — concatenate two same-type containers (STR / LIST / TUPLE)
-// into a fresh container of the same type.
-//
+// array_merge — `a + b` for two sequences of one type (STR / LIST / TUPLE):
+// a new object of that type with a's payload, then b's.
 //   in:  RS [a, b] — a is deeper, b is top.
-//   out: RV = new container with payload = a.payload ++ b.payload.
-//        Args consumed.
+//   out: RV = the new object. The two are off RS.
 //
-// Type rules:
-//   - Both operands MUST have the same H_TYPE; mismatched types panic
-//     ERR_TYPE. (Admiral matches Python here — no implicit list↔tuple
-//     promotion across `+`.)
-//   - Lengths are 16-bit; a result that does not fit the heap is ERR_OOM.
-// V4'.
+// The two types must be the same (ERR_TYPE; Admiral matches Python here — no
+// list ↔ tuple promotion across `+`). A result that does not fit a block is
+// ERR_OOM.
+// No frame: expression context (led_plus). clobbers: W0..W3, B2..B6.
 // -----------------------------------------------------------------------------
 array_merge:
-    preamble_args(2, 0)               // RS: [a, b]
-
     // The two types must be one, and a sequence's: B6 = it, the result's
     // type. (type_class: TYPE_NAME and TYPE_STR share their payload layout
     // and count as STR — the result is a TYPE_STR either way; a number's
     // class is no sequence.)
-    jsr rs_peek2_w0_w1
+    jsr rs_peek2_w0_w1           // W0 = a, W1 = b
     ldy #H_TYPE
     lda (W0),y
     jsr type_class
@@ -773,96 +686,53 @@ array_merge:
     lda (W1),y
     jsr type_class
     cmp B6
-    bne _amrg_type_err0
-    jsr _is_seq_type                  // STR / LIST / TUPLE
-    beq _amrg_type_ok
-_amrg_type_err0:
-    jmp _amrg_type_err
-_amrg_type_ok:
+    bne _amrg_type
+    jsr _is_seq_type
+    bne _amrg_type
 
-    // Read both element counts as 16-bit words.
-    //   B4:B7 = a count
-    //   B5:B3 = b count
-    jsr rs1_deref_w2  // A:X = a.O_LEN word
+    jsr deref_W0_to_W2
+    sta B2
+    stx B3                       // B2:B3 = a's length
+    jsr deref_W1_to_W3
     sta B4
-    stx B7
-    rs_peek_at(W0, 0)
-    jsr deref_W0_to_W2                // A:X = b.O_LEN word
-    sta B5
-    stx B3
-
-    // Dispatch on type for the alloc.
+    stx B5                       // B4:B5 = b's
     lda B6
     cmp #TYPE_STR
-    beq _amrg_alloc_str
-
-    // LIST/TUPLE: total = a + b. Each element is a 2-byte handle, so payload
-    // bytes = 2 * total. Total must fit in 15 bits so 2*total fits a word.
-    clc
-    lda B4
-    adc B5
-    sta B0                            // B0:B1 = total elements (16-bit)
-    lda B7
-    adc B3
-    sta B1
-    bcc !ok+
-    jmp _amrg_overflow                // 17-bit sum
-!ok:
-    lda B1
-    bpl !ok+
-    jmp _amrg_overflow                // high bit set → 2*total overflows
-!ok:
-    ldx #TYPE_LIST
-    jsr _array_alloc_init_w           // B0:B1=N word, X=type. RV = new list.
-
-    // If a was a TUPLE, mutate H_TYPE of the new handle to TYPE_TUPLE.
-    lda B6
-    cmp #TYPE_TUPLE
-    bne _amrg_to_bytes
-    ldy #H_TYPE
-    sta (RV),y
-_amrg_to_bytes:
-    // Convert per-input element counts to byte counts (×2) — 16-bit shift.
+    beq !+
+    asl B2                       // slots → bytes (a container has fewer
+    rol B3                       // than 32768)
     asl B4
-    rol B7
-    asl B5
-    rol B3
-    jmp _amrg_do_copy
-
-_amrg_alloc_str:
-    // STR: ALLOC_SIZE = a.len + b.len (16-bit add).
+    rol B5
+!:
     clc
-    lda B4
-    adc B5
+    lda B2
+    adc B4
     sta ALLOC_SIZE
-    lda B7
-    adc B3
+    lda B3
+    adc B5
     sta ALLOC_SIZE+1
-    bcs _amrg_overflow
-!ok:
-    jsr alloc_str                          // RV = new TYPE_STR; O_LEN already = total.
+    bcs _amrg_oom                // more than a block holds
+    ldx B6
+    jsr seq_new                  // RV; GC_DEST = its payload
 
-_amrg_do_copy:
-    // B4:B7 bytes of a, then B5:B3 bytes of b, into the new payload. Both
-    // sources are derefed here, after the allocation (a collection may have
-    // moved them); mem_copy_down moves the destination on by what it copied.
-    jsr deref_RV_to_W2
-    lda W2
-    sta GC_DEST
-    lda W2+1
-    sta GC_DEST+1
-    lda B4
-    ldx B7
-    ldy #2                            // a
-    jsr _amrg_copy
-    lda B5
+    // Both sources are derefed here, after the allocation (a collection may
+    // have moved them); mem_copy_down moves GC_DEST on by what it copied.
+    lda B2
     ldx B3
-    ldy #0                            // b
+    ldy #2                       // a
     jsr _amrg_copy
-    jmp postamble
+    lda B4
+    ldx B5
+    ldy #0                       // b
+    jsr _amrg_copy
+    jmp rs_drop2
+_amrg_type:
+    jmp panic_type
+_amrg_oom:
+    jmp panic_oom
 
 // A:X bytes of the payload of the RS slot at Y (2 * its depth) to (GC_DEST).
-//   clobbers: A, X, Y, W0, W2, W3. Also array_repeat's copy.
+//   clobbers: A, X, Y, W0, W2, W3.
 _amrg_copy:
     sta W3
     stx W3+1
@@ -870,212 +740,125 @@ _amrg_copy:
     jsr deref_W0_to_W2
     jmp mem_copy_down
 
-_amrg_overflow:
-    jmp panic_oom
-_amrg_type_err:
-    jmp panic_type
-
 // -----------------------------------------------------------------------------
-// array_repeat — repeat a container's payload N times.
+// array_repeat — `seq * n`: a sequence's payload n times over.
+//   in:  RS [sequence, n] — the sequence is deeper, the count is top.
+//   out: RV = a new object of the sequence's type. The two are off RS.
 //
-//   in:  RS [container, n_int] — container is deeper, INT count is top.
-//   out: RV = new container; payload = container.payload concatenated N times.
-//        Args consumed.
-//
-// Negative N yields an empty container of the same type. N is read as a
-// 16-bit unsigned magnitude (0..32767); larger or negative ints panic
-// ERR_OOM. LIST/TUPLE total bytes (2*elements) must fit a word; STR total
-// must too.
-// V4'.
+// n is an INT or a BOOL (ERR_TYPE otherwise); a negative n is 0. A result
+// that does not fit a block is ERR_OOM, and so is an n of 65536 or more.
+// No frame: expression context (led_star). clobbers: W0..W3, B0..B7.
+// array_repeat_f is the framed entry, for a plugin (SYS_ARRAY_REPEAT).
 // -----------------------------------------------------------------------------
-array_repeat:
-    preamble_args(2, 0)               // RS: [container, n]
-
-    // N: an INT (or BOOL = 0/1; anything else is ERR_TYPE in int_load_a) as a
-    // 16-bit multiplier in B5 (low) : B3 (high). Negative → empty. 32768 and
-    // up → overflow.
-    rs_peek_at(W0, 0)
-    jsr int_load_a                    // B0..B3 = n
-    lda B3
-    bmi _arep_n_zero                  // negative → empty
-    ora B2
-    beq !lo+                          // bytes 2 and 3 zero: < 65536
-    jmp _arep_overflow
-!lo:
-    lda B1
-    bpl !ok+
-    jmp _arep_overflow                // bit 15 set → 2*N would not fit
-!ok:
-    sta B3                            // N high
-    lda B0
-    sta B5                            // N low
-_arep_check_n:
-    lda B5
-    ora B3
-    bne _arep_have_n
-
-_arep_n_zero:
-    lda #0
-    sta B5
-    sta B3
-_arep_have_n:
-
-    // Read container type (B6) and validate.
-    rs_peek_at(W0, 1)
-    ldy #H_TYPE
-    lda (W0),y
-    sta B6
-    jsr _is_seq_type                  // STR / LIST / TUPLE
-    beq _arep_type_ok
-    jmp _arep_type_err
-_arep_type_ok:
-
-    jsr rs1_deref_w2  // A:X = container.O_LEN word
-    sta B4                            // B4:B7 = per-iter element count
-    stx B7
-
-    // total_count = (B4:B7) * (B5:B3) → 16-bit B0:B1, repeated-add.
-    // 16-bit multiplier: walk a copy in W3 down to zero (B5:B3 must survive
-    // intact — outer copy loop iterates N times).
-    lda #0
-    sta B0
-    sta B1
-    lda B5
-    sta W3
-    lda B3
-    sta W3+1
-    ora W3
-    beq _arep_alloc                   // N=0 → empty
-_arep_mul_loop:
-    clc
-    lda B0
-    adc B4
-    sta B0
-    lda B1
-    adc B7
-    sta B1
-    bcc !+
-    jmp _arep_overflow                // 17th-bit set
-!:
-    lda W3
-    bne !+
-    dec W3+1
-!:
-    dec W3
-    lda W3
-    ora W3+1
-    bne _arep_mul_loop
-
-_arep_alloc:
-    lda B6
-    cmp #TYPE_STR
-    beq _arep_alloc_str
-
-    // LIST/TUPLE: total fits 15 bits so 2*total fits a word.
-    lda B1
-    bmi _arep_overflow
-!ok:
-    ldx #TYPE_LIST
-    jsr _array_alloc_init_w           // B0:B1 = N, X = type. RV = new list.
-
-    lda B6
-    cmp #TYPE_TUPLE
-    bne _arep_to_bytes
-    ldy #H_TYPE
-    sta (RV),y
-_arep_to_bytes:
-    // Element counts → byte counts (×2) — 16-bit shifts on per-iter and total.
-    asl B4
-    rol B7
-    asl B0
-    rol B1
-    jmp _arep_do_copy
-
-_arep_alloc_str:
-    lda B0
-    sta ALLOC_SIZE
-    lda B1
-    sta ALLOC_SIZE+1
-    jsr alloc_str
-
-_arep_do_copy:
-    jsr deref_RV_to_W2                // the new payload: the destination
-    lda W2
-    sta GC_DEST
-    lda W2+1
-    sta GC_DEST+1
-_arep_outer:
-    lda B5
-    ora B3
-    beq _arep_done                    // N rounds done (or N == 0)
-    lda B4
-    ldx B7
-    ldy #2                            // the container, derefed every round:
-    jsr _amrg_copy                    // mem_copy_down steps the source pointer
-    lda B5
-    bne !+
-    dec B3
-!:
-    dec B5
-    jmp _arep_outer
-_arep_done:
+array_repeat_f:
+    preamble_args(2, 0)
+    jsr array_repeat             // (takes the two off RS, as the frame would)
     jmp postamble
 
-_arep_overflow:
-    jmp panic_oom
-_arep_type_err:
-    jmp panic_type
+array_repeat:
+    jsr rs_peek2_w0_w1           // W0 = the sequence, W1 = n
+    jsr int_load_b               // B4..B7 = n
+    ldy #H_TYPE
+    lda (W0),y
+    jsr _is_seq_type
+    bne _amrg_type
+    pha
+    jsr deref_W0_to_W2           // A:X = the length
+    sta B0
+    stx B1
+    lda #0
+    sta B2
+    sta B3
+    pla
+    tax                          // X = the type: mul32 keeps it
+    cpx #TYPE_STR
+    beq !+
+    asl B0                       // slots → bytes
+    rol B1
+!:                               // B0..B3 = the bytes of one copy
+    lda B7
+    bpl !+
+    lda #0                       // a negative count is none
+    sta B4
+    sta B5
+    sta B6
+    sta B7
+!:
+    lda B6
+    ora B7
+    bne _amrg_oom
+    lda B0
+    sta W3
+    lda B1
+    sta W3+1                     // W3 = the same: mem_copy_down's count
+    jsr mul32                    // W0:W1 = all the bytes (keeps X, W3)
+    lda W1
+    ora W1+1
+    bne _amrg_oom
+    lda W0
+    sta ALLOC_SIZE
+    lda W0+1
+    sta ALLOC_SIZE+1
+    jsr seq_new                  // RV; GC_DEST = its payload
+
+    // Nothing allocates from here on: the source is derefed once.
+    // mem_copy_down moves GC_DEST on and keeps W3 and W2's low byte; the
+    // rounds are counted in the bytes still to write.
+    jsr rs1_deref_w2             // W2 = the sequence's payload
+    lda W2+1
+    sta B0
+_arep_loop:
+    lda ALLOC_SIZE
+    ora ALLOC_SIZE+1
+    beq _arep_done
+    lda B0
+    sta W2+1
+    jsr mem_copy_down
+    sec
+    lda ALLOC_SIZE
+    sbc W3
+    sta ALLOC_SIZE
+    lda ALLOC_SIZE+1
+    sbc W3+1
+    sta ALLOC_SIZE+1
+    bcs _arep_loop               // always: a whole number of copies
+_arep_done:
+    jmp rs_drop2
 
 // -----------------------------------------------------------------------------
-// array_find — linear scan for an element by value (`needle in container`).
-// Caller supplies a TYPE_LIST or TYPE_TUPLE on top of RS and the candidate
-// element below it. Element comparison goes through `val_eq`, so it works
-// across the value-equality groups (int↔bool, str↔str, container↔container).
-//
-// in:  RS — needle (deeper), container (top).
-// out: A = 1 if any container[i] is val_eq-equal to needle, else 0.
-//      Args consumed.
-// V4'.
+// array_find — `needle in container` for a LIST / TUPLE: a linear scan, the
+// items compared with val_eq (numbers by value, strings by their bytes,
+// containers item by item).
+//   in:  RS — needle (deeper), container (top).
+//   out: A = 1 if an item is equal to the needle, else 0. The two are off RS.
+// No frame: expression context (led_in). clobbers: X, Y, W0, W2, B0, B1.
+// val_eq allocates nothing and keeps the W/B file, so the slot pointer and
+// the count live through it.
 // -----------------------------------------------------------------------------
 array_find:
-    preamble_args(2, 0)
-
-    rs_peek_at(W0, 0)                 // W0 = container
-    jsr deref_W0_len_b0
-
+    jsr rs0_deref_w2             // W2 = the slots, A:X = their count
+    sta B0
+    stx B1
 _afind_loop:
     lda B0
     ora B1
-    beq _afind_not_found
-
-    // W3 = next container element (handle word at W2[0..1]).
-    ldy #0
+    beq _afind_end               // A = 0: not there
+    jsr rs_over                  // the needle
+    ldy #1
     lda (W2),y
-    sta W3
-    iny
+    tax
+    dey
     lda (W2),y
-    sta W3+1
-
-    // val_eq(needle, element). Push both; val_eq consumes them.
-    jsr rs_over  // needle
-    rs_push(W3)
-    jsr val_eq                        // A = 1 if equal, else 0
-    cmp #0
-    bne _afind_found
-
-    // val_eq doesn't allocate (no GC), so W2 is still valid. Step W2 by 2
-    // and decrement the 16-bit counter.
-    clc
-    lda W2
-    adc #2
-    sta W2
-    bcc !+
-    inc W2+1
-!:
+    jsr rs_push_const_ax         // the item
+    jsr val_eq                   // A = 1 / 0; takes both
+    tay
+    bne _afind_end
+    jsr inc_w2_w
+    jsr inc_w2_w
     jsr dec_b01_w
     jmp _afind_loop
-
-_afind_found:
-    jmp postamble_a_one
-_afind_not_found:
-    jmp postamble_a_zero
+_afind_end:
+    tax
+    jsr rs_drop2
+    txa
+    rts

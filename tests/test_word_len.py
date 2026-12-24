@@ -88,7 +88,7 @@ def test_list_append_grows_past_127_elements(h):
 
 
 def test_list_append_via_method_grows_past_127(h):
-    """Same but uses .append() in-place (calls array_append directly)."""
+    """Same but uses .append() in-place (list_append)."""
     src = (
         'l = []\n'
         'i = 0\n'

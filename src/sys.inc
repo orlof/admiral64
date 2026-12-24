@@ -106,7 +106,7 @@
 .const SYS_RS_PEEK_W0           = SYS_TAB + 3*18
 .const SYS_VAL_CMP              = SYS_TAB + 3*19  // val.asm: RS a, b → A = $FF / 0 / 1. RV is not kept
 .const SYS_VAL_TRUTHY           = SYS_TAB + 3*20
-.const SYS_ARRAY_REPEAT         = SYS_TAB + 3*21  // GATE: array.asm
+.const SYS_ARRAY_REPEAT         = SYS_TAB + 3*21  // GATE: array_repeat_f — RS [sequence, n] → RV
 .const SYS_SCREEN_CLEAR         = SYS_TAB + 3*22  // screen.asm (the task's output console)
 .const SYS_SCREEN_SHOW_CURSOR   = SYS_TAB + 3*23
 .const SYS_SCREEN_HIDE_CURSOR   = SYS_TAB + 3*24
@@ -132,7 +132,7 @@
 .const SYS_DICT_SET             = SYS_TAB + 3*38  // GATE: RS [dict, key, value]
 .const SYS_DICT_ALLOC           = SYS_TAB + 3*39  // GATE: → RV = empty dict
 .const SYS_LIST_ALLOC           = SYS_TAB + 3*40  // GATE: A = N → RV = list of N nulls
-.const SYS_LIST_APPEND          = SYS_TAB + 3*41  // GATE: RS [list, child]
+.const SYS_LIST_APPEND          = SYS_TAB + 3*41  // GATE: RS [list, child]. RV is not kept
                                                   // slot 42 is retired (ERR_NAME): an element is
                                                   //   read through SYS_DEREF_W0_TO_W2 (W2 = the
                                                   //   slots, A:X = the length)
