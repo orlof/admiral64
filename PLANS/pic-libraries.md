@@ -31,15 +31,18 @@ myös kesken ajon.
 - **`LH` ($0C/$0D)** — library handle, pluginin TYPE_CODE-*handlen* osoite.
   Dispatcher asettaa sen ennen kutsua. Handle ei liiku koskaan, joten
   jokainen trampoliini laskee payloadin alun `(LH)->H_PTR + O_HEADER` joka
-  kerta uudelleen (`_pic_base`). Kuuluu taskin ZP-tallennusalueeseen
+  kerta uudelleen (`H_PTR` luetaan suoraan). Kuuluu taskin ZP-tallennusalueeseen
   ($02-$1F), joten se on taskikohtainen ilman erillistä tukea. Kernel ei
   koske siihen; dispatcher tallentaa kutsujan `LH`:n FS:ään ja palauttaa
   sen, joten sisäkkäiset CODE-kutsut toimivat.
 - **`SB` ($08/$09)** — state base, pluginin FS-locals-lohkon alku (luku 5).
   Sama elinkaari kuin `LH`:lla. (`task.asm`:n ZP-tallennus käytti $08/$09:ää
   omana osoittimenaan; se käyttää nyt $4C/$4D:tä kuten palautus.)
-- **`PIC_TGT` ($51/$52), `PIC_BASE` ($53/$54)** — trampoliinien
-  väliaikaiset: kohdeosoitin ja juuri derefattu payloadin alku. Eivät
+- **`PIC_TGT` ($51/$52), `PIC_A` / `PIC_X` / `PIC_Y` / `PIC_P` / `PIC_LO`
+  ($57-$5B)** — trampoliinien väliaikaiset: osoitin inline-operandiin,
+  kutsujan rekisterit sillä aikaa kun paluuosoite kirjoitetaan uusiksi
+  paikallaan HW-pinossa, ja odottava alatavu (2026-12: pinossa ei enää
+  siirretä tavuakaan, ulos mennään `rts`:llä; `PIC_BASE` poistui). Eivät
   taskikohtaisia: trampoliinit ovat suoraviivaista koodia eikä preemptio
   osu niiden sisään (vaihto tapahtuu vain `parser_stmt`-rajoilla ja
   `kbd_getchar`-odotuksessa).
@@ -87,11 +90,11 @@ nollaa vanhan kopion; ajo jatkuu uudessa.
 
 | Luokka | Esimerkki | Korvaaja (`src/pic.inc`) | Hinta |
 |---|---|---|---|
-| Kutsu omaan rutiiniin | `jsr _redraw` | `lcall(_redraw)` = `jsr SYS_LCALL` + `.word off` | 5 t, ~250 syk meno-paluu |
-| Hyppy omaan labeliin | `jmp _loop` | `ljmp(_loop)` tai `bra(_loop)` (±127 t) | 5 t / 3 t |
+| Kutsu omaan rutiiniin | `jsr _redraw` | `lcall(_redraw)` = `jsr SYS_LCALL` + `.word off` | 5 t, ~250 syk meno-paluu (mitattu 252) |
+| Hyppy omaan labeliin | `jmp _loop` | `ljmp(_loop)` (~130 syk) tai `bra(_loop)` (±127 t) | 5 t / 3 t |
 | Laskettu hyppy, hyppytaulu | `jmp (tbl,x)` | taulu `.word loff(label)`, A/X ← taulu, `jmp SYS_LJMP_AX` | 13 t kernelissä |
 | Osoitin omaan tauluun | `lda tbl,x` | `lptr(tbl, zp)` kerran, sitten `lda (zp),y` | 14 t |
-| Allokoiva kernel-kutsu | `jsr SYS_STR_ALLOC` | `scall(SYS_STR_ALLOC)` | 5 t, ~250 syk |
+| Allokoiva kernel-kutsu | `jsr SYS_STR_ALLOC` | `scall(SYS_STR_ALLOC)` | 5 t, ~240 syk |
 | Osoitteen rakentaminen | `lda #<label` | `lptr` tai `loff()` | — |
 | Oma muuttuja | `sta edit_pos` | FS-locals `(SB),y`: `sts(edit_pos)` | 4 t (vs 3) |
 | Itseään muokkaava koodi | SORTin `stx _bsb_branch` | kielletty; tilalippu rekisteriin | — |

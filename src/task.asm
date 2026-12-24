@@ -65,8 +65,8 @@ ts_sp_tmp:   .byte 0
 .const T_TABLES = $037C
 // Addresses inside the task area, low and high bytes apart. [0] and [1] are
 // the tasks' stack blocks (X = task indexes them); [2] is the rest image and
-// [3] the hidden console's cells less O_HEADER (screen.asm's row tables are
-// payload-relative).
+// [3] the hidden console's cells less SCREEN_BASE: what screen.asm adds to a
+// row of the screen to get the same row of the hidden console.
 .label t_blk_lo    = T_TABLES + 0
 .label t_blk_hi    = T_TABLES + 4
 .label ts_img_lo   = t_blk_lo + 2
@@ -188,8 +188,8 @@ _tb_stacks:
     lda W0+1
     sta RSP+1
     rts
-_ta_lo: .byte <TA_BLK0, <TA_BLK1, <TA_IMG, <(TA_CON - O_HEADER)
-_ta_hi: .byte >TA_BLK0, >TA_BLK1, >TA_IMG, >(TA_CON - O_HEADER)
+_ta_lo: .byte <TA_BLK0, <TA_BLK1, <TA_IMG, <((TA_CON - SCREEN_BASE) & $FFFF)
+_ta_hi: .byte >TA_BLK0, >TA_BLK1, >TA_IMG, >((TA_CON - SCREEN_BASE) & $FFFF)
 
 // Preemption flag: set by the IRQ, checked (and cleared) at parser_stmt.
 TASK_SWITCH_PENDING: .byte 0

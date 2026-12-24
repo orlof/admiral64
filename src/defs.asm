@@ -214,7 +214,7 @@
 // task_init (py65 RAM default 0 = console 0, so tests never see a pending
 // switch). $4D-$50: task.asm's pointers (transient; outside the saved ZP
 // file, trampoline-safe since preemption only fires at parser_stmt
-// boundaries). $51-$54: PIC scratch.
+// boundaries). $51/$52 and $57-$5B: PIC scratch.
 //
 // BASIC ROM scratch reaches down to $4E: FPWRT (`**`, and SQR through it)
 // parks its exponent at $4E-$52 (TEMPF3). Nothing that must survive a
@@ -226,12 +226,19 @@
 .const TB_PTR     = $4D   // word: task.asm's pointer (rest image; con_service: $0400)
 .const TB_PTR2    = $4F   // word: con_service's second pointer (the hidden cells)
 
-// PIC trampoline scratch (plugin_rt.asm): transient target pointer and the
-// current payload base (re-derived from LH on every trampoline). Not
-// per-task: trampolines are straight-line code and preemption only fires at
-// parser_stmt boundaries.
+// PIC trampoline scratch (plugin_rt.asm): PIC_TGT points at the inline
+// operand; the caller's A, X, Y and P wait in PIC_A.. while a trampoline
+// rewrites the return address on the HW stack, and PIC_LO holds a low byte
+// until its high byte is pushed. Not per-task and not saved by anybody: a
+// trampoline is straight-line code with no yield point, and a task switch
+// only happens at one. $57-$5B are BASIC's FP work area too — as free as
+// $4E-$52 for a cell that lives a few instructions. $53/$54 are free.
 .const PIC_TGT    = $51   // word
-.const PIC_BASE   = $53   // word
+.const PIC_A      = $57   // byte
+.const PIC_X      = $58   // byte
+.const PIC_Y      = $59   // byte
+.const PIC_P      = $5A   // byte
+.const PIC_LO     = $5B   // byte
 
 // name_scan's table cursor (builtins.asm): the record being compared. Transient
 // like the pointers above — the scan has no yield point — and outside the

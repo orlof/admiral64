@@ -111,9 +111,10 @@
 .const SYS_VAL_TRUTHY           = SYS_TAB + 3*20
 .const SYS_ARRAY_REPEAT         = SYS_TAB + 3*21  // GATE: array_repeat_f — RS [sequence, n] → RV
 .const SYS_SCREEN_CLEAR         = SYS_TAB + 3*22  // screen.asm (the task's output console)
-.const SYS_SCREEN_SHOW_CURSOR   = SYS_TAB + 3*23
+.const SYS_SCREEN_SHOW_CURSOR   = SYS_TAB + 3*23  // bit 7 of the cursor's cell on / off; either
+                                                  //   may be repeated
 .const SYS_SCREEN_HIDE_CURSOR   = SYS_TAB + 3*24
-.const SYS_SCR_ROW_W2_A         = SYS_TAB + 3*25  // scr_row_offset_to_w2_a: A = row → W2 (clobbers X, Y)
+.const SYS_SCR_ROW_W2_A         = SYS_TAB + 3*25  // scr_row_offset_to_w2_a: A = row → W2 (clobbers A, X; keeps Y)
 .const SYS_PETSCII_TO_SCREEN    = SYS_TAB + 3*26
 .const SYS_PANIC_TYPE           = SYS_TAB + 3*27  // admiral.asm
 .const SYS_PANIC_ARITY          = SYS_TAB + 3*28
@@ -121,7 +122,7 @@
 .const SYS_RS_PUSH_CONST_AX     = SYS_TAB + 3*30  // A/X = lo/hi of handle addr
 // PIC plugin runtime (plugin_rt.asm, see PLANS/pic-libraries.md).
 // "base" below = (LH)->H_PTR + O_HEADER, re-derived on every use.
-.const SYS_LENTER               = SYS_TAB + 3*31  // payload+0 signature; W0 := entry
+.const SYS_LENTER               = SYS_TAB + 3*31  // payload+0 signature; W0 := entry (clobbers A, X)
 .const SYS_LCALL                = SYS_TAB + 3*32  // jsr SYS_LCALL ; .word off → call base+off
 .const SYS_LJMP                 = SYS_TAB + 3*33  // jsr SYS_LJMP  ; .word off → jump base+off
 .const SYS_LJMP_AX              = SYS_TAB + 3*34  // jmp SYS_LJMP_AX, A/X = off → jump base+off

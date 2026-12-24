@@ -10,12 +10,14 @@
 // on every trampoline, so it may move under GC while executing.
 //
 //   lcall(label)     call an internal routine        5 bytes, ~250 cycles
-//                    round trip; A X Y P reach the callee intact and the
-//                    callee's A X Y P come back intact
-//   ljmp(label)      jump to an internal label       5 bytes, preserves A X Y P
+//                    round trip (measured: 252); A X Y P reach the callee
+//                    intact and the callee's A X Y P come back intact
+//   ljmp(label)      jump to an internal label       5 bytes, ~130 cycles,
+//                    preserves A X Y P
 //   bra(label)       unconditional short branch      3 bytes (clv + bvc), no
 //                    kernel call — use for loops within ±127 bytes
-//   scall(SYS_X)     call a GATE-marked (allocating) kernel slot  5 bytes.
+//   scall(SYS_X)     call a GATE-marked (allocating) kernel slot  5 bytes,
+//                    ~240 cycles on top of the slot's own.
 //                    Mandatory for those slots: a bare jsr would leave an
 //                    absolute return address into the payload on the stack.
 //   lptr(label, zp)  zp := base + (label - lib_base)   14 bytes; clobbers A, Y, C.

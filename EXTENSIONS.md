@@ -370,10 +370,10 @@ base from it on the fly; that is what lets the GC move an executing plugin.
 
 | Macro | Emits | Notes |
 |-------|-------|-------|
-| `lcall(label)` | `jsr SYS_LCALL ; .word label - lib_base` | call `base+off`; A X Y P reach the callee intact and come back intact. The callee's `rts` returns through `sys_lret`, which rebases the return offset (5 bytes, ~250 cycles round trip) |
-| `ljmp(label)`  | `jsr SYS_LJMP ; .word label - lib_base`  | jump to `base+off`, return address dropped; A X Y P preserved |
+| `lcall(label)` | `jsr SYS_LCALL ; .word label - lib_base` | call `base+off`; A X Y P reach the callee intact and come back intact. The callee's `rts` returns through `sys_lret`, which rebases the return address (5 bytes, ~250 cycles round trip) |
+| `ljmp(label)`  | `jsr SYS_LJMP ; .word label - lib_base`  | jump to `base+off`, return address dropped; A X Y P preserved (~130 cycles) |
 | `bra(label)`   | `clv ; bvc label` | unconditional branch within ±127 bytes, no kernel call |
-| `scall(SYS_X)` | `jsr SYS_GATE ; .word SYS_X` | call a `GATE`-marked kernel slot through the same relocation-safe frame |
+| `scall(SYS_X)` | `jsr SYS_GATE ; .word SYS_X` | call a `GATE`-marked kernel slot through the same relocation-safe frame (~240 cycles on top of the slot's own) |
 | `lptr(label, zp)` | 14-byte `base + off → zp` | for `lda (zp),y` access to internal constant tables; valid until your next allocating call |
 | `loff(label)`  | `label - lib_base` | jump-table entries; load A/X and `jmp SYS_LJMP_AX` |
 

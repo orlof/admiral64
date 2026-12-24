@@ -126,8 +126,9 @@ Names are `.const`s in `src/defs.asm`.
 | `PAUSE_BLOCKED`, `NMI_PAUSED` | `$49`, `$4A` | 1, 1 | RESTORE pause state |
 | `CON_VIS`, `CON_ON` | `$4B`, `$4C` | 1, 1 | Console the user wants shown / console whose cells are in `$0400` |
 | `TB_PTR`, `TB_PTR2` | `$4D`, `$4F` | 2, 2 | Task-block pointers (transient) |
-| `PIC_TGT`, `PIC_BASE` | `$51`, `$53` | 2, 2 | Plugin trampoline scratch (transient) |
+| `PIC_TGT` | `$51` | 2 | Plugin trampolines: the pointer at the inline operand (transient). `$53` / `$54` are free |
 | `NAME_TAB` | `$55` | 2 | `name_scan`'s table cursor (transient) |
+| `PIC_A`, `PIC_X`, `PIC_Y`, `PIC_P`, `PIC_LO` | `$57`-`$5B` | 1 each | Plugin trampolines: the caller's registers while the return address is rewritten on the HW stack, and a low byte in waiting (transient; BASIC's FP work area otherwise) |
 
 Three groupings matter:
 
@@ -362,6 +363,7 @@ The routines below exist so that a sequence is written once. Reach for them befo
 | `eval`, `eval_rv`, `eval_top` (assign) | Force a possibly lazy handle: RS top taken off / `RV` / RS top in place (a LED's left operand). A value costs the type test; nothing builds a frame |
 | `assign` (assign) | Store through any target: RS `[target, value]`, `W0` = the value afterwards, `B7` kept, no frame |
 | `_arg_cell` (builtins) | Arguments 0 and 1 as a screen cell, clipped |
+| `scr_row_offset_to_w2`, `scr_row_offset_to_w2_a`, `scr_blank_row_a` (screen) | W2 = the cells of the cursor's row / of row A on the running task's console (Y is kept); that row filled with spaces |
 | `_disk_name`, `_disk_cmd`, `_disk_end` (builtins) | A checked file name; a DOS command with its status; close + status |
 | `kbd_getin` (keyboard) | One non-blocking KERNAL `GETIN` with the bank flip; leaf |
 | `int_enter2` (int_util) | Entry of a frameless binary integer operation: both operands off RS into B0..B3 / B4..B7 |
@@ -583,7 +585,7 @@ Exactly two tasks, and both are shells: task 0 and task 1, each with its own con
 One fullscreen 40×25 text console per task; console N belongs to task N, for good. Nothing names a console: a task prints on its own, and there is no call that opens or closes one (`SYS_CONSOLE`, the plugin slot from the time a task had to ask, is an `rts`). Two zero-page bytes: `CON_VIS`, the console the user wants shown and the only one whose task reads keys, and `CON_ON`, the console whose cells are actually in `$0400`. The cells of the other one are in the task area (`con_base`).
 
 - The CTRL+C= chord only flips `CON_VIS` and clears `GFX_VIS` (`con_next`, in the IRQ). `con_service` — the first thing `task_switch` does — acts when `CON_VIS ≠ CON_ON`: it swaps the 1000 screen cells with the hidden ones in place, then applies the view, which refills colour RAM.
-- `screen.asm` writes through `scr_row_offset_to_w2`, which picks `$0400` or the hidden cells *on every row access* (`ts_cur == CON_ON`). No pointer is cached, and the hidden cells are not a heap object, so neither the GC nor a switch leaves anything to refresh.
+- `screen.asm` writes through `scr_row_offset_to_w2`, which picks `$0400` or the hidden cells *on every row access* (`ts_cur == CON_ON`): the row tables hold the screen's own addresses, and `con_base` — the hidden cells' distance from `$0400` — is added for the hidden console only. No pointer is cached, and the hidden cells are not a heap object, so neither the GC nor a switch leaves anything to refresh.
 - Keyboard: `kbd_getchar` serves a pending switch itself (`con_service`) and gives way until `ts_cur == CON_ON` — so a task that got a key from it has its cells in `$0400` (the one case in which a plugin may write the screen directly; `EDIT` itself goes through the row slot). `KEY()` goes by `CON_VIS` and returns `NONE` on the hidden console.
 - **The view.** In the graphics configuration the VIC shows either the text screen or the bitmap. There is one bitmap and it belongs to neither task: both draw into it. `GFX_VIS` is the view wanted, `VIC_ON` the view applied; `con_service` compares them after the cell swap and calls `view_apply` (screen.asm), the only code that writes the VIC mode registers, the CIA2 bank bits and colour RAM. Text: bank 0, `$D018` = `$15`, `COLOR_BG`, colour RAM = `COLOR_FG`. Bitmap: bank 3, `$D018` = `$78`, `$D016` = `GFX_MODE`, `$D021` = `GFX_BG`, colour RAM = `GFX_INK3`. Colour RAM cannot be moved and both views need it, so it is refilled on every change — which is why multicolor ink 3 is one colour, not one per cell.
 - **The character set** is bit 1 of `$D018` and nothing else: 0 = upper case + graphics, 1 = lower + upper case. The kernel keeps no copy and never reads it to decide anything — a byte is the same byte in both sets (`petscii_to_screen_code` has one mapping), and `UPPER` / `LOWER` / `ISALPHA` go by PETSCII's letters (`$41-$5A` unshifted, `$C1-$DA` shifted) whichever set is shown. Three writers: the KERNAL's `SCNKEY` on SHIFT+C= (its own edge detection, in the IRQ), `screen_put_char` on `CHR(14)` / `CHR(142)` (no cell written), and `view_apply`, which carries the bit over in both views — `$15 | bit`, `$78 | bit`; the bitmap view ignores it — so a console or view switch keeps the set. The line editor takes `$20-$7E` and `$A0-$FF`; the lexer refuses a byte above `$7F` outside a string (`ERR_LEX`).
@@ -628,7 +630,7 @@ Both sides keep the same list — `NONE`, `FALSE`, `TRUE`, then every object in 
 A plugin is a `TYPE_CODE` object: machine code loaded from disk (`EDIT`, `SORT`, the graphics primitives) or built at run time with `CODE()`. `EXTENSIONS.md` is the full contract; the architecture in brief:
 
 - **One fixed interface.** Plugins call the kernel only through the jump table at `$0820` and read five static handle addresses from `$0810`. The table is append-only.
-- **Never pinned.** The payload is position-independent and may move while it runs. `LH` holds the plugin's *handle*; the trampolines (`sys_lcall`, `sys_ljmp`, …) derive the current base from it on every use. Slots that can allocate are reached through `SYS_GATE`, which keeps a payload-relative return address on the stack.
+- **Never pinned.** The payload is position-independent and may move while it runs. `LH` holds the plugin's *handle*; the trampolines (`sys_lcall`, `sys_ljmp`, …) derive the current base from it on every use. Slots that can allocate are reached through `SYS_GATE`, which keeps a payload-relative return address on the stack. A trampoline moves nothing on the HW stack: the caller's A, X, Y and P wait in zero page (`PIC_A`…), the return address is rewritten where it lies and the way out is an `rts` — a call and its return cost ~250 cycles, a gated call ~240 on top of the slot's own.
 - **State.** Mutable state lives in a locals block on FS addressed through `SB`; long-lived heap objects are parked in `KROOTS` slots 1–3.
 - **Build.** `tools/build_plugin.py` assembles each plugin at three base addresses and fails on any byte that depends on the load address, and rejects a bare `jsr` to a gated slot.
 

@@ -78,12 +78,12 @@ _cs_cells:
     sta TB_PTR
     lda #>SCREEN_BASE
     sta TB_PTR+1
+    .errorif (SCREEN_BASE & $FF) != 0, "con_service: SCREEN_BASE is taken to be page-aligned"
+    lda con_base_lo                  // the hidden cells: con_base + $0400
+    sta TB_PTR2                      // (whose low byte is 0)
     clc
-    lda con_base_lo
-    adc #O_HEADER
-    sta TB_PTR2
     lda con_base_hi
-    adc #0
+    adc #>SCREEN_BASE
     sta TB_PTR2+1
     ldx #>CON_BUF_SIZE               // whole pages still to do
     ldy #0

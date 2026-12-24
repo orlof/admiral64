@@ -1,5 +1,6 @@
 // -----------------------------------------------------------------------------
-// screen.asm — text output onto the running task's console.
+// screen.asm — two things: text output onto the running task's console, and
+// the VIC itself (view_apply: text screen or bitmap).
 //
 // A console is a 25x40 cell image: the VIC text screen ($0400) while it is
 // the one shown (CON_ON), else the hidden cells in the task area (con_base,
@@ -11,7 +12,7 @@
 // file). Bypasses KERNAL CHROUT entirely — we own the PETSCII →
 // screen-code translation, cursor state, and scrolling.
 //
-// Memory layout (assumes VIC-II bank 0 — default at reset):
+// Memory layout of the text view (VIC bank 0; view_apply sets it):
 //   SCREEN_BASE ($0400): 25×40 screen codes
 //   COLOR_BASE  ($D800): 25×40 4-bit foreground colors (through I/O)
 // -----------------------------------------------------------------------------
@@ -36,32 +37,32 @@ view_apply:
     sta VIC_ON
     inc $01                          // $34 → $35 (I/O in)
     tax
-    beq _va_text
+    beq !+
+    ldx #1                           // X = 0 text, 1 bitmap
+!:
     lda $DD00
-    and #$FC                         // CIA2 bank bits %00: bank 3
+    and #$FC
+    ora _va_bank,x                   // the CIA2 bank bits
     sta $DD00
     lda VIC_MEMPTR
-    and #$02                         // (the character set: kept)
-    ora #$78
-    sta VIC_MEMPTR                   // matrix $DC00, bitmap $E000
-    lda #$3B                         // BMM + DEN + RSEL
+    and #$02                         // the character set, as it was
+    ora _va_memptr,x
+    sta VIC_MEMPTR
+    lda _va_d011,x
     sta $D011
+    txa
+    beq _va_text
     lda GFX_MODE
     sta $D016
     lda GFX_BG
     sta VIC_BG
     lda GFX_INK3
     jmp _va_fill
+_va_bank:   .byte $03, $00           // bank 0 ($0000) / bank 3 ($C000)
+_va_memptr: .byte $15, $78           // screen $0400, the ROM's characters /
+                                     //   matrix $DC00, bitmap $E000
+_va_d011:   .byte $1B, $3B           // DEN + RSEL / the same + BMM
 _va_text:
-    lda $DD00
-    ora #$03                         // bank 0
-    sta $DD00
-    lda VIC_MEMPTR
-    and #$02                         // the character set, as it was
-    ora #$15
-    sta VIC_MEMPTR                   // screen $0400, the ROM's character set
-    lda #$1B                         // DEN + RSEL, BMM off
-    sta $D011
     lda #GFX_HIRES                   // 40 columns, MCM off
     sta $D016
     lda #COLOR_BG
@@ -111,36 +112,33 @@ screen_clear:
     lda #SCREEN_ROWS-1
     sta SCREEN_ROW
 _scl_row:
-    jsr scr_row_offset_to_w2
-    lda #$20
-    ldy #SCREEN_COLS-1
-_scl_cell:
-    sta (W2),y
-    dey
-    bpl _scl_cell
+    lda SCREEN_ROW
+    jsr scr_blank_row_a
     dec SCREEN_ROW
     bpl _scl_row
     inc SCREEN_ROW                   // $FF → 0
     rts
 
 // -----------------------------------------------------------------------------
-// screen_show_cursor / screen_hide_cursor — set/clear the reverse-video bit
-// of the cell at (SCREEN_ROW, SCREEN_COL) on the output console.
+// screen_show_cursor / screen_hide_cursor — set / clear the reverse-video bit
+// of the cell at (SCREEN_ROW, SCREEN_COL) on the output console. One body:
+// bit 7 := the carry. Each may be repeated (show, show is one cursor). A cell
+// that was reversed before the cursor came — a control code, WSET — is plain
+// after it left: the cursor keeps no copy of what it covers.
 //   clobbers: A, X, Y, W2.
 // -----------------------------------------------------------------------------
 screen_show_cursor:
-    jsr scr_row_offset_to_w2
-    ldy SCREEN_COL
-    lda (W2),y
-    ora #$80
-    sta (W2),y
-    rts
-
+    sec
+    .byte $24                        // bit zp: over the clc
 screen_hide_cursor:
+    clc
+    php
     jsr scr_row_offset_to_w2
     ldy SCREEN_COL
     lda (W2),y
-    and #$7F
+    asl
+    plp
+    ror
     sta (W2),y
     rts
 
@@ -164,11 +162,11 @@ screen_put_char:
     cmp #$8E                         // CHR(142): upper case + graphics
     beq _spc_case
 
+    tay
+    jsr scr_row_offset_to_w2         // W2 = row base (keeps Y)
+    tya
     jsr petscii_to_screen_code
-    pha                              // stash the screen code
-    jsr scr_row_offset_to_w2         // W2 = row base
     ldy SCREEN_COL
-    pla
     sta (W2),y
 
     // Advance cursor.
@@ -184,10 +182,10 @@ scr_newline:
     lda SCREEN_ROW
     cmp #SCREEN_ROWS
     bcc scr_done
-    // Cursor fell off the bottom: scroll up, stay on the last row.
+    // Cursor fell off the bottom (row 25: it never is further down — CURSOR
+    // clips, nothing else sets it): scroll up, back onto the last row.
     jsr screen_scroll_up
-    lda #SCREEN_ROWS-1
-    sta SCREEN_ROW
+    dec SCREEN_ROW
 scr_done:
     rts
 
@@ -209,44 +207,40 @@ _spc_case:
 // -----------------------------------------------------------------------------
 // scr_row_offset_to_w2 — W2 = base of row SCREEN_ROW on the running task's
 // console (console N is task N's): the screen itself when that console is
-// the shown one (CON_ON), else the hidden cells. The row tables are
-// payload-relative (row*40 + O_HEADER) so the screen case adds them to
-// $0400 - O_HEADER and con_base (task.asm) is kept the same way.
+// the shown one (CON_ON), else the hidden cells. The row tables are the
+// screen's own addresses, so the shown console — the usual case — costs two
+// table reads; con_base (task.asm) is the hidden cells' distance from $0400
+// and is added for the other one.
 // scr_row_offset_to_w2_a — same for an arbitrary row in A.
-//   clobbers: A, X. W2 written.
+//   clobbers: A, X (Y is kept: callers rely on it). W2 written.
 // -----------------------------------------------------------------------------
 scr_row_offset_to_w2:
     lda SCREEN_ROW
     // fall through
 scr_row_offset_to_w2_a:
     tax                              // X = row
-    lda ts_cur
-    cmp CON_ON
-    bne _sro_hidden
-    lda #<(SCREEN_BASE - O_HEADER)
-    sta W2
-    lda #>(SCREEN_BASE - O_HEADER)
-    bne _sro_add                     // (always: $03)
-_sro_hidden:
-    lda con_base_lo
-    sta W2
-    lda con_base_hi
-_sro_add:
-    sta W2+1
-    clc
     lda screen_row_lo,x
-    adc W2
     sta W2
     lda screen_row_hi,x
-    adc W2+1
     sta W2+1
+    lda ts_cur
+    cmp CON_ON
+    beq _sro_done
+    clc
+    lda W2
+    adc con_base_lo
+    sta W2
+    lda W2+1
+    adc con_base_hi
+    sta W2+1
+_sro_done:
     rts
 
-// screen_row_lo / screen_row_hi — 25-entry tables of row*40 + O_HEADER.
+// screen_row_lo / screen_row_hi — the 25 rows of the screen at $0400.
 screen_row_lo:
-    .fill SCREEN_ROWS, <(i * SCREEN_COLS + O_HEADER)
+    .fill SCREEN_ROWS, <(SCREEN_BASE + i * SCREEN_COLS)
 screen_row_hi:
-    .fill SCREEN_ROWS, >(i * SCREEN_COLS + O_HEADER)
+    .fill SCREEN_ROWS, >(SCREEN_BASE + i * SCREEN_COLS)
 
 // -----------------------------------------------------------------------------
 // petscii_to_screen_code — full PETSCII → C64 screen-code translation.
@@ -277,32 +271,30 @@ _ptsc_table:
 // screen_scroll_up — slide rows 1..24 of the output console up one row;
 // blank row 24.
 //   clobbers: A, X, Y, W2 (src ptr), W3 (count), GC_DEST (dst ptr).
+// scr_blank_row_a — fill row A of the output console with spaces.
+//   clobbers: A, X, Y, W2.
 // -----------------------------------------------------------------------------
 screen_scroll_up:
     lda #0
-    jsr scr_row_offset_to_w2_a       // W2 = row 0
+    jsr scr_row_offset_to_w2_a       // row 0: the destination
     lda W2
-    sta GC_DEST                      // dest = row 0
+    sta GC_DEST
     lda W2+1
     sta GC_DEST+1
-    lda W2
-    clc
-    adc #SCREEN_COLS                 // src = row 1
-    sta W2
-    bcc !+
-    inc W2+1
-!:
+    lda #1
+    jsr scr_row_offset_to_w2_a       // row 1: the source
     lda #<((SCREEN_ROWS-1) * SCREEN_COLS)
     sta W3
     lda #>((SCREEN_ROWS-1) * SCREEN_COLS)
     sta W3+1
-    jsr mem_copy_down                // gc.asm; src > dest, no aliasing
+    jsr mem_copy_down                // mem.asm; the destination is below
     lda #SCREEN_ROWS-1
+scr_blank_row_a:
     jsr scr_row_offset_to_w2_a
     lda #$20
     ldy #SCREEN_COLS-1
-_sscr_clr:
+!:
     sta (W2),y
     dey
-    bpl _sscr_clr
+    bpl !-
     rts

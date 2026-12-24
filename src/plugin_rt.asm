@@ -8,14 +8,14 @@
 //   +3  entry
 //
 // NOTHING IS PINNED. The payload may be moved by GC compaction while the
-// plugin is executing (its own allocation, or — once a plugin can yield —
-// another task's). That is safe because no absolute payload address ever
+// plugin is executing (its own allocation, or another task's while it waits
+// in SYS_KBD_GETCHAR). That is safe because no absolute payload address ever
 // survives across a call that may allocate:
-//   - LH holds the code HANDLE, not the base. Every trampoline re-derives
-//     base = (LH)->H_PTR + O_HEADER (_pic_base).
-//   - lcall() and the GATE push a payload-RELATIVE return offset plus the
+//   - LH holds the code HANDLE, not the base. Every trampoline reads
+//     (LH)->H_PTR anew; base = H_PTR + O_HEADER.
+//   - lcall() and the GATE leave a payload-RELATIVE return address plus the
 //     address of sys_lret; the callee's plain `rts` lands in sys_lret, which
-//     rebases the offset against the current H_PTR and jumps.
+//     rebases it against the current H_PTR and returns.
 //   - A bare `jsr SYS_X` would push an absolute return address, so slots that
 //     may allocate are GATE-marked in sys.inc and must be called through
 //     `scall()` (= jsr SYS_GATE ; .word SYS_X). Non-allocating slots keep the
@@ -26,225 +26,178 @@
 // call plugins; a suspended task's HW-stack image holds only offsets and
 // kernel addresses, so another task's compaction cannot break it.
 //
+// How the trampolines work. None of them moves a byte on the HW stack: the
+// caller's A, X, Y and P are parked in zero page (PIC_A.., defs.asm — a
+// trampoline has no yield point and the IRQ uses none of them), the return
+// address is rewritten where it lies ($0101,x / $0102,x after `tsx`), and the
+// way out is `rts` through an address on the stack (_pic_out). The +1s come
+// from the carry: with O_HEADER = 2,
+//     target - 1     = offset + H_PTR + 1        one add with C set
+//     kept on stack  = (ret + 1) - H_PTR         one subtract (ret + 1 = the
+//                                                operand's address)
+//     sys_lret       = kept + H_PTR' + 1         one add with C set; the
+//                                                `rts` adds the last 1 → ret + 3
+// A round trip lcall + rts costs ~250 cycles, a gated call ~240 on top of
+// the slot's own, ljmp ~130 (tests/test_plugin_pic.py pins the bounds).
+//
 // sys_lenter — in: HW stack holds base+2 (the signature jsr's return addr).
 //   out: W0 = base+3 (the "W0 = your code's first byte" convention CODE()
-//   blobs rely on), continues at base+3. Clobbers A, X, Y.
+//   blobs rely on), continues at base+3. Clobbers A, X.
 // -----------------------------------------------------------------------------
 #importonce
 #import "defs.asm"
 #import "sys.inc"
 
+.errorif O_HEADER != 2 || H_PTR != 0, "plugin_rt.asm: the carry arithmetic assumes O_HEADER = 2 and H_PTR = 0"
+
 sys_lenter:
-    pla                             // ret lo (= base+2)
-    tax
-    pla                             // ret hi
-    tay
-    pha                             // put it back: `rts` lands at ret+1 = base+3
-    txa
-    pha
-    clc                             // W0 = ret + 1 = entry
-    txa
-    adc #1
+    tsx
+    sec                             // W0 = ret + 1 = entry
+    lda $0101,x
+    adc #0
     sta W0
-    tya
+    lda $0102,x
     adc #0
     sta W0+1
     rts
 
-// _pic_base — PIC_BASE = (LH)->H_PTR + O_HEADER. Clobbers A, Y, C.
-_pic_base:
+// -----------------------------------------------------------------------------
+// sys_ljmp_ax — `jmp SYS_LJMP_AX` with A/X = lo/hi of (target - lib_base).
+//   For computed dispatch (jump tables of `.word loff(label)`).
+//   Clobbers A, Y, C, PIC_LO; X preserved.
+// -----------------------------------------------------------------------------
+sys_ljmp_ax:
     ldy #H_PTR
-    lda (LH),y
-    clc
-    adc #O_HEADER
-    sta PIC_BASE
+    sec                             // target - 1 = offset + H_PTR + 1
+    adc (LH),y
+    sta PIC_LO
     iny
-    lda (LH),y
-    adc #0
-    sta PIC_BASE+1
+    txa
+    adc (LH),y
+    pha
+    lda PIC_LO
+    pha
     rts
 
 // -----------------------------------------------------------------------------
 // sys_lcall — `jsr SYS_LCALL ; .word target - lib_base` (pic.inc lcall()).
 //   Calls base+off. A, X, Y and P (including C) reach the callee untouched.
-//   The callee sees the HW stack as [ret_off_hi ret_off_lo lret_hi lret_lo]:
-//   its `rts` enters sys_lret, which returns past the inline operand in the
-//   payload's CURRENT location. Clobbers PIC_TGT, PIC_BASE.
+//   The callee sees the HW stack as [ret_hi' ret_lo' lret_hi lret_lo]: its
+//   `rts` enters sys_lret, which returns past the inline operand in the
+//   payload's CURRENT location.
 // sys_gate  — `jsr SYS_GATE ; .word SYS_X` (pic.inc scall()). Same frame,
 //   absolute kernel target: for GATE-marked (allocating) slots.
+// One body: the carry says which, from the php to the branch that asks.
 // -----------------------------------------------------------------------------
-sys_lcall:
-    php                             // stack: ret_hi ret_lo P A X Y
-    pha
-    txa
-    pha
-    tya
-    pha
-    jsr _pic_base
-    tsx                             // $0105,x = ret_lo, $0106,x = ret_hi
-    lda $0105,x                     // PIC_TGT = ret = &operand - 1
-    sta PIC_TGT
-    lda $0106,x
-    sta PIC_TGT+1
-    ldy #1                          // push target = base + operand
-    lda (PIC_TGT),y
-    clc
-    adc PIC_BASE
-    pha
-    iny
-    lda (PIC_TGT),y
-    adc PIC_BASE+1
-    pha
-    jmp _call_tail
-
 sys_gate:
     php
-    pha
-    txa
-    pha
-    tya
-    pha
-    jsr _pic_base
-    tsx
-    lda $0105,x
-    sta PIC_TGT
-    lda $0106,x
-    sta PIC_TGT+1
-    ldy #1                          // push target = operand (kernel address)
-    lda (PIC_TGT),y
-    pha
-    iny
-    lda (PIC_TGT),y
-    pha
-
-_call_tail:
-    // stack: ret_hi ret_lo P A X Y tgt_lo tgt_hi; X still indexes ret.
-    // Replace ret with its payload-relative return offset: (ret + 3) - base.
     sec
-    lda PIC_TGT
-    sbc PIC_BASE
-    sta PIC_TGT
-    lda PIC_TGT+1
-    sbc PIC_BASE+1
-    sta PIC_TGT+1
+    .byte $2C                       // bit abs: over the php / clc (C stays)
+sys_lcall:
+    php
     clc
-    lda PIC_TGT
-    adc #3
-    sta $0105,x
-    lda PIC_TGT+1
-    adc #0
-    sta $0106,x
-    pla                             // PIC_TGT = target
-    sta PIC_TGT+1
+    sta PIC_A
+    stx PIC_X
+    sty PIC_Y
     pla
+    sta PIC_P
+    tsx                             // $0101,x / $0102,x = ret = &operand - 1
+    inc $0101,x
+    bne !+
+    inc $0102,x
+!:
+    lda $0101,x                     // PIC_TGT = &operand
     sta PIC_TGT
-    pla                             // Y, X back
-    tay
-    pla
-    tax
-    pla                             // A, P parked in PIC_BASE (dead now)
-    sta PIC_BASE
-    pla
-    sta PIC_BASE+1
-    lda #>(sys_lret-1)              // stack: off_hi off_lo → push lret
+    lda $0102,x
+    sta PIC_TGT+1
+    lda #>(sys_lret-1)              // the callee's return address
     pha
     lda #<(sys_lret-1)
     pha
-    lda PIC_BASE+1                  // restore P last, after A is loaded
+    ldy #0
+    bcs _pic_gate
+    sec                             // target - 1 = offset + H_PTR + 1
+    lda (PIC_TGT),y
+    adc (LH),y
+    sta PIC_LO
+    iny
+    lda (PIC_TGT),y
+    adc (LH),y
+_pic_push:
+    pha                             // stack: ret, lret - 1, target - 1
+    lda PIC_LO
     pha
-    lda PIC_BASE
-    plp
-    jmp (PIC_TGT)
-
-// sys_lret — reached by the callee's `rts`. Stack: [off_hi off_lo].
-//   Jumps to base+off with A, X, Y, P (the callee's results) preserved.
-sys_lret:
-    php                             // stack: off_hi off_lo P A X Y
-    pha
-    txa
-    pha
-    tya
-    pha
-    jsr _pic_base
-    tsx
-    clc
-    lda $0105,x
-    adc PIC_BASE
-    sta PIC_TGT
-    lda $0106,x
-    adc PIC_BASE+1
-    sta PIC_TGT+1
-    jmp _drop2_restore_jump
+    ldy #H_PTR                      // ret := (ret + 1) - H_PTR, in place
+    sec
+    lda PIC_TGT
+    sbc (LH),y
+    sta $0101,x
+    iny
+    lda PIC_TGT+1
+    sbc (LH),y
+    sta $0102,x
+    bcs _pic_out                    // (always: the operand lies above H_PTR)
+_pic_gate:
+    lda (PIC_TGT),y                 // target - 1 = the slot's address - 1
+    sbc #1                          // (C = 1)
+    sta PIC_LO
+    iny
+    lda (PIC_TGT),y
+    sbc #0
+    bcs _pic_push                   // (always)
 
 // -----------------------------------------------------------------------------
 // sys_ljmp — `jsr SYS_LJMP ; .word target - lib_base` (pic.inc ljmp()).
 //   Jumps to base+off, dropping the jsr's return address: the HW stack is as
-//   it was before the jsr. Preserves A, X, Y, P.
+//   it was before the jsr. Preserves A, X, Y, P. The offset takes the return
+//   address's place and sys_lret's rebase does the rest.
 // -----------------------------------------------------------------------------
 sys_ljmp:
-    php                             // stack: ret_hi ret_lo P A X Y
-    pha
-    txa
-    pha
-    tya
-    pha
-    jsr _pic_base
+    php
+    sta PIC_A
+    stx PIC_X
+    sty PIC_Y
+    pla
+    sta PIC_P
     tsx
-    lda $0105,x
+    lda $0101,x                     // PIC_TGT = ret = &operand - 1
     sta PIC_TGT
-    lda $0106,x
+    lda $0102,x
     sta PIC_TGT+1
     ldy #1
     lda (PIC_TGT),y
-    clc
-    adc PIC_BASE
-    pha
+    sta $0101,x
     iny
     lda (PIC_TGT),y
-    adc PIC_BASE+1
-    sta PIC_TGT+1
+    sta $0102,x
+    jmp _pic_rebase
+
+// sys_lret — reached by the callee's `rts`. Stack: what _pic_push kept of
+//   the return address. Returns there with A, X, Y, P (the callee's results)
+//   preserved.
+sys_lret:
+    php
+    sta PIC_A
+    stx PIC_X
+    sty PIC_Y
     pla
-    sta PIC_TGT
-_drop2_restore_jump:
-    // Drop the 2 bytes under the saved registers (slide P A X Y up), then
-    // restore and jump. X = SP snapshot with $0105/$0106,x = the 2 bytes.
-    lda $0104,x
-    sta $0106,x
-    lda $0103,x
-    sta $0105,x
-    lda $0102,x
-    sta $0104,x
-    lda $0101,x
-    sta $0103,x
-    inx
-    inx
-    txs
-    pla
-    tay
-    pla
-    tax
-    pla
+    sta PIC_P
+    tsx
+_pic_rebase:
+    ldy #H_PTR                      // + H_PTR + 1, in place
+    sec
+    lda (LH),y
+    adc $0101,x
+    sta $0101,x
+    iny
+    lda (LH),y
+    adc $0102,x
+    sta $0102,x
+_pic_out:
+    lda PIC_P                       // P last, after the loads
+    pha
+    lda PIC_A
+    ldx PIC_X
+    ldy PIC_Y
     plp
-    jmp (PIC_TGT)
-
-// -----------------------------------------------------------------------------
-// sys_ljmp_ax — `jmp SYS_LJMP_AX` with A/X = lo/hi of (target - lib_base).
-//   For computed dispatch (jump tables of `.word loff(label)`).
-//   Clobbers A, Y, C, PIC_TGT, PIC_BASE; X preserved.
-// -----------------------------------------------------------------------------
-sys_ljmp_ax:
-    pha
-    txa
-    pha
-    jsr _pic_base
-    pla
-    tax
-    pla
-    clc
-    adc PIC_BASE
-    sta PIC_TGT
-    txa
-    adc PIC_BASE+1
-    sta PIC_TGT+1
-    jmp (PIC_TGT)
-
+    rts

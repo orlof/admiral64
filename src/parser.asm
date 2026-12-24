@@ -2031,10 +2031,11 @@ _llcc_sig_ok:
     bcc !+
     jmp panic_stack
 !:
-    fs_push(W0)                     // FS: [code handle]
-    fs_push(LH)                     // FS: [.., caller's LH, caller's SB] — a
+    fs_push(LH)                     // FS: [caller's LH, caller's SB] — a
     fs_push(SB)                     // payload called from inside another
                                     // plugin must not clobber its registers
+                                    // (the code handle itself stays where it
+                                    // is rooted: on RS, under the arguments)
     lda W0                          // LH = this code's handle (W0 = handle;
     sta LH                          // deref_W0_to_W2 above left it intact)
     lda W0+1
@@ -2072,9 +2073,8 @@ _llcc_jsr:
 
     php                             // preserve the callee's carry (the
                                     // return convention) across the FS pops
-    fs_pop(SB)                      // restore the caller's SB, LH
-    fs_pop(LH)
-    fs_pop(W2)                      // drop the code handle (clobbers C — hence php)
+    fs_pop(SB)                      // restore the caller's SB, LH (the pops
+    fs_pop(LH)                      // clobber C — hence php)
     plp
     bcc _llcc_wrap_int              // C clear → W0 = 16-bit int
 

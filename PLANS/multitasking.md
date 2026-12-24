@@ -147,7 +147,7 @@ juurena), `t_shell_retry`. 8 t/task. Task 0:n lohkossa FS ja RS ovat
 
 **Jaettua, ei vaihdeta:** allokaattori + GC (`$20-$30`, `GC_COUNTER
 $48`), `WM_FLAGS`, `STOP_REQUESTED`, `TASK_FOCUS`, PIC-trampoliinien
-`PIC_TGT/PIC_BASE` (suoraviivaista koodia, preemptio vain
+`PIC_TGT` / `PIC_A`..`PIC_LO` (suoraviivaista koodia, preemptio vain
 `parser_stmt`issä), komentohistorian rengas, ruutu ja WM:n ikkunalista.
 
 ### 1.4 Muutoskohdat ja arvio
