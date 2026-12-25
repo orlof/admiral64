@@ -3,6 +3,8 @@
 Tila: **toteutettu 2026-12-23** lukuun ottamatta kohtia A5a–c, S1 ja B2 (ks. "Toteutus" alla); E1 on ratkaistu toisin (merkintä osoittimien käännöllä). Loppuosa tiedostosta on alkuperäinen arvio, säilytetty vertailua varten.
 Lähtötila: commit `3007feb` + nimihaun optimointi (ydin 26 586 tavua, `kernel_end` = `$6FD9`, 2 144 testiä).
 
+**Nykytila 2026-12-25:** ydin 20 712 tavua (commit `b284891`). Avoimet kohteet ovat osioissa H (toistuvat käskyjonot), I (moduulien katselmointitilanne ja järjestysehdotus), J (J2, J3 sekä G1 ja G2) ja K ("Jätetty").
+
 ## Toteutus (2026-12-23)
 
 Lopputila: ydin **26 228 tavua (−358)**, `kernel_end` = `$6E73`, keko alkaa `$6F00` (ennen `$7000`: **+256 tavua kekoa**), 2 182 testiä. Mittaus: `make profile` (`tools/profile.py`).
@@ -352,70 +354,103 @@ Puolittaisi keruun kustannuksen, mutta kahvataulu ei kutistu koskaan: 256 ylimä
 
 Ei mitään näistä nyt: vapaat tavut ovat paremmassa käytössä `ARGS`illa ja floatin `3.0`-tulostuksella (ks. `language-inconsistencies.md`). G1 (ja sen jälkeen G2) kannattaa ottaa esiin, jos oikeat ohjelmat pitävät elossa satoja dictejä kerrallaan.
 
-## H — Toistuvat käskyjonot (kirjattu 2026-12-24, ei toteutettu)
+## H — Toistuvat käskyjonot (kirjattu 2026-12-24, päivitetty 2026-12-25; avoimia ei ole toteutettu)
 
-Tilanne kuolleen koodin poiston jälkeen (2026-12-24: `array_get` / `array_set` / `array_len` ja niiden aliakset, `tuple_alloc`, `deref_W0_to_W3`, `scope_get`, `postamble_arg0_rv`, `dict_get_none`; −121 tavua): ydin 22 402 tavua, keko alkaa `$6000`, sivussa 127 tavua vapaana.
+**Tilanne 2026-12-25** (commit `b284891`): ydin 20 712 tavua (`$0801`–`$58E6`). Keko alkaa suoraan `kernel_end`istä ilman sivupyöristystä, joten jokainen säästetty tavu on tavu kekoa eikä sivurajoilla ole enää merkitystä. Ensimmäisen haun (2026-12-24, ydin 22 402 tavua) jälkeen moduulikierrokset poistivat suurimman osan toistosta: haku löysi silloin 39 kohtaa ja noin 410 tavua, nyt vähintään 8 tavun kohtia on 16 ja ne ovat yhteensä noin 165 tavua.
 
-**Menetelmä.** Binääristä haettiin samana toistuvat suoraviivaiset käskyjonot (vähintään 5 tavua; ei haaroja, `jmp`/`rts`, pino-operaatioita eikä nimiötä jonon keskellä). Säästö on laskettu kaavalla *kertoja × pituus − (kertoja × 3 + pituus + 1)*, eli jono aliohjelmaksi ja jokainen esiintymä `jsr`:ksi. **Yhtäkään ei ole kokeiltu.** Haku löysi 39 kohtaa, koodin osalta yhteensä noin 410 tavua; se on yläraja, koska osa jonoista on päällekkäisiä tai kuumalla polulla (`jsr` + `rts` = 12 sykliä per käyttö). Arvio toteutuvasta: noin puolet.
+**Menetelmä.** Binääristä haetaan samana toistuvat suoraviivaiset käskyjonot (vähintään 5 tavua; ei haaroja, `jmp`/`rts`, pino-operaatioita eikä nimiötä jonon keskellä). Säästö on laskettu kaavalla *kertoja × pituus − (kertoja × 3 + pituus + 1)*, eli jono aliohjelmaksi ja jokainen esiintymä `jsr`:ksi. **Yhtäkään avointa kohtaa ei ole kokeiltu.** Summa on yläraja: osa kohdista osuu samoihin paikkoihin (H2, H7 ja H23) ja osa on kuumalla polulla (`jsr` + `rts` = 12 sykliä per käyttö). Arvio toteutuvasta: noin puolet.
 
-Ennen kuin jonon siirtää aliohjelmaan, jokaisesta esiintymästä pitää tarkistaa, ettei sen jälkeinen koodi lue lippuja tai rekisteriä, jonka `jsr`/`rts` jättää ennalleen mutta siirto muuttaisi (käytännössä ei mitään: `rts` ei koske lippuihin) — ja ettei kutsupaikka ole polulla, jolla HW-pinon syvyys on rajalla (`HW_STACK_MIN`).
+Ennen kuin jonon siirtää aliohjelmaan, kutsupaikasta pitää tarkistaa, ettei se ole polulla, jolla HW-pinon syvyys on rajalla (`HW_STACK_MIN`); lippuihin `rts` ei koske.
 
-| # | Jono | Esiintymät | Säästö |
+### Avoimet
+
+| # | Jono | Esiintymät (2026-12-25) | Säästö |
 |---|---|---|---|
-| H1 | `RV`:n hyötykuorman osoite `GC_DEST`iin: `ldy #0 / clc / lda (RV),y / adc #O_HEADER / sta GC_DEST / iny / lda (RV),y / adc #0 / sta GC_DEST+1` (16 t) | `lexer_get_token_as_string`, `_span_str` (`slice_fill`in esiintymä poistui array-kierroksella 2026-12-24: `seq_new` jättää osoitteen `GC_DEST`iin) | 11 |
-| H2 | `ldy #4 / jsr rs_peek_at_w0` (5 t) → oma sisääntulo `rs_peek2_w0` tms. | 10 paikkaa (levykierroksen 2026-12-24 jälkeen; `array_slice`, `dict_set`, `RND`, `SPLIT` ×2, `REPLACE`, `_sft_*` ×2, `_llp_s_bind_done`, `sub_read`) | 14 |
-| H3 | Trampoliinien yhteinen alku: paluuosoite pinosta `$51/$52`:een ja operandin luku (`lda $0105,x / sta $51 / lda $0106,x / sta $52 / ldy #1 / lda ($51),y`, 14 t) | `sys_lcall`, `sys_gate`, `sys_ljmp` | 18 |
 | H4 | `B0..B3` nollaksi (`lda #0 / sta B0 / sta B1 / sta B2 / sta B3`, 10 t) | `_f2i_zero`, `int_parse_dec`, `int_parse_hex`, `int_parse_bin` | 17 |
-| H5 | ~~`SH`:n haku dictistä~~ — **tehty 2026-12-24** dict-kierroksella: `_sr_sh_root` / `_sr_sh` (`dict_search` + `dict_val`, ei kehystä, ei `MISSING`ia) | — | — |
-| H6 | ~~Tiedoston avaus kolmesti~~ — **tehty 2026-12-24** levykierroksella: yksi `disk_open` avaa kaikki kanavat | — | — |
-| H7 | `ldy #2 / jsr rs_peek_at_w0` (5 t) → oma sisääntulo | 8 paikkaa (`rs_peek2_w0_w1`, `_ains_core`, `array_slice`, `RND`, `JOIN`, `led_plus`, …; `_array_grow` ja `array_repeat` poistuivat array-kierroksella) | 10 |
-| H8 | Sana `(W2),y` → `W3` (`lda (W2),y / sta W3 / iny / lda (W2),y / sta W3+1`, 9 t) | `_rtt_walk`, `_gm_slot`, `_afind_loop`, `_as_tup_loop` | 14 |
-| H9 | Sana `(RSP),y` → `W0` auki kirjoitettuna (9 t), vaikka `rs_peek_at_w0` on sama runko | `sub_write`, `_llcc_args_done`, `_nn_as_obj` | 9–14 |
-| H10 | ~~Pinojen nollaus lohkon loppuun~~ — **tehty 2026-12-24**: `_tb_stacks` (task.asm), jota `task_boot0` ja `task_ground` (shell.asm) käyttävät; `error_handler` ei koske pinoihin lainkaan | — | — |
-| H11 | Sana `(W2)` → `W0` (`ldy #0 / lda (W2),y / sta W0 / iny / lda (W2),y / sta W0+1`, 11 t) | `_vc_array_loop`, `_pair_unpack`, `_rpl_hist_load` | 12 |
-| H12 | `RV` talteen `(W0)`:aan (`ldy #0 / lda RV / sta (W0),y / iny / lda RV+1 / sta (W0),y`, 11 t) | `hr_slow`, `task_boot1`, `_dds_boxed` | 12 |
-| H13 | `jsr array_at_w / sta W0 / stx W0+1` (7 t) → `array_at_w_w0` | `_r_item`, `_dser_outer`, `_ddc_outer`, `_bsj_item`, `_bdb_loop` | 12 |
-| H14 | `jsr rs_peek2_w0_w1 / ldy #H_TYPE / lda (W0),y` (7 t) | `_vc_framed`, `array_merge`, `num_pair`, `led_star` | 9 |
-| H15 | `jsr lexer_next / lda LEX_TOKEN` (5 t) → `lexer_next_a` | 9 paikkaa parserissa (`led_not`, `nud_lbrack`, `led_lbrack`, `led_dot`, …) | 12 |
-| H16 | `W0` → `RV` (`lda W0 / sta RV / lda W0+1 / sta RV+1`, 8 t), vaikka `rv_w0` on olemassa | `_df_miss`, `_ddir_done`, `_llcc_jsr` | 11 |
-| H17 | ~~Rivieditorin sarakelasku~~ — **tehty 2026-12-24**: rivieditori kirjoitettu uudelleen (`lineedit.asm`), sarake lasketaan yhdessä paikassa (`_le_draw`) | — | — |
-| H18 | `METHOD_RECEIVER` nollaksi (`lda #0 / sta $46 / sta $47`, 6 t) | 6 paikkaa (`_eh_unwound`, `scope_new_root`, `parser_exec`, `_llp_str_prefix`, `_llp_code_call`, `_call_dispatch`) | 11 |
-| H19 | Tyyppitestin alku `ldy #H_TYPE / lda (W0),y / cmp #TYPE_x` (6 t), kahdelle tyypille 6 paikkaa kummallekin; `rs_peek_w0_type`-tyylinen `w0_type` säästäisi 2 t per paikka | 12 paikkaa | 10–20 |
-| H20 | `ldy #ARGV_Y0 / jsr arg_get_w0` (5 t) → oma sisääntulo | 8 paikkaa | 10 |
-| H21 | `ldy #2 / jsr rs_peek_at_w1` (5 t) → oma sisääntulo | 8 paikkaa | 10 |
-| H22 | Pienet, 8 tavua kukin: `SPLIT`in ja `REPLACE`n erotinargumentin luku (15 t ×2); sana `(W3),y` → `W1` / `RV` ja `(W2),y` → `W1` (9 t ×3 kukin); `ldx #0 / ldy #2 / jsr _preamble_call / lda B7` (`RND`, `CURSOR`, `INPUT`) | – | 8 kukin |
+| H2 | `ldy #4 / jsr rs_peek_at_w0` (5 t) → oma sisääntulo | 11 paikkaa (`array_slice`, `dict_set_x`, `RND`, `SPLIT` ×2, `REPLACE`, `sub_write`, `_sft_body`, `_sft_pick4`, `_llp_s_bind_done`, `_sr_have`) | 16 |
+| H23 | **uusi:** `jsr rs_peek_at_w0 / ldy #H_TYPE / lda (W0),y` (7 t) → `rs_peek_at_w0_type` (`rs_peek_w0_type` on jo olemassa RS:n päällimmäiselle) | 6 paikkaa (`array_slice`, `sub_write`, `assign`, `_sfor_dict`, `_sft_body`, `led_plus`) — samat paikat kuin osa H2:sta ja H7:stä | 16 |
+| H16 | `W0` → `RV` auki kirjoitettuna (8 t), vaikka `rv_w0` on olemassa: jokainen paikka `jsr rv_w0`:ksi | `_rtt_walk`, `_df_miss`, `_llcc_jsr` | 15 |
+| H7 | `ldy #2 / jsr rs_peek_at_w0` (5 t) → oma sisääntulo | 10 paikkaa (`rs_peek2_w0_w1`, `RND`, `JOIN`, `assign`, `_as_new`, `_as_tl` ×2, `_sfor_dict`, `led_plus`, `_nn_as_obj`) | 14 |
+| H15 | `jsr lexer_next / lda LEX_TOKEN` (5 t) → `lexer_next_a` | 10 paikkaa (`_psu_block`, `_ssu_next`, `_skipe_open`, `_nlp_item`, `led_not`, `nud_lbrack`, `_nlb_more`, `led_lbrack`, `_llb_slice`, `led_dot`) | 14 |
+| H20 | `ldy #ARGV_Y0 / jsr arg_get_w0` (5 t) → oma sisääntulo `arg0_w0` | 9 paikkaa (`arg0_w0_deref`, `arg0_w0_push`, `preamble_call_1_1_w0`, `preamble_call_2_2_w0_w1`, `RND`, `DOS`, `INPUT`, `_bfind_range`, `list.INSERT`) | 12 |
+| H24 | **uusi:** kahvan `H_PTR` → `GC_DEST` (`ldy #1 / lda (RV),y / sta GC_DEST+1 / dey / lda (RV),y / sta GC_DEST`, 11 t) | `array_new_cap`, `list_append`, `_lgts_done` | 12 |
+| H19 | Tyyppitesti `ldy #H_TYPE / lda (W0),y / cmp #TYPE_x` (6 t): INT 6 paikkaa, STR 5, DICT 5. Oma `w0_is_int` tms. säästää 3 t per paikka; pelkkä `w0_type` (ilman `cmp`iä) 1 t per paikka 35 paikassa | 16 paikkaa (`int_load_a`, `render`, `_gcc_loop`, `print_value`, `_sfor_loop`, `sub_read`, `led_dot`, …) | 8–11 per tyyppi |
+| H1 | `RV`:n hyötykuorman osoite `GC_DEST`iin (`ldy #0 / clc / lda (RV),y / adc #O_HEADER / sta GC_DEST / iny / lda (RV),y / adc #0 / sta GC_DEST+1`, 16 t) | `lexer_get_token_as_string`, `_span_str` | 9 |
+| H13 | `jsr array_at_w / sta W0 / stx W0+1` (7 t) → `array_at_w_w0` | `_r_item`, `_dsc_loop`, `_bsj_item`, `_le_recall` | 8 |
+| H14 | `jsr rs_peek2_w0_w1 / ldy #H_TYPE / lda (W0),y` (7 t) | `_vc_framed`, `array_merge`, `num_pair`, `led_star` | 8 |
+| H18 | `METHOD_RECEIVER` nollaksi (`lda #0 / sta $46 / sta $47`, 6 t) | `scope_new_root`, `parser_exec`, `_llp_str_prefix`, `_llp_code_call`, `_call_dispatch` | 8 |
+| H22 | Pienet, 8 tavua kukin: `SPLIT`in ja `REPLACE`n erotinargumentin luku (15 t ×2); `ldx #0 / ldy #2 / jsr _preamble_call / lda B7` (`RND`, `CURSOR`, `INPUT`); **uusi:** `jsr _item_push / lda LEX_TOKEN / cmp #TK_COMMA` (`_pft_loop`, `_nlp_item`, `_cd_arg_loop`, `_lc_loop`) | – | 8 kukin |
+| H21 | `ldy #2 / jsr rs_peek_at_w1` (5 t) → oma sisääntulo | 6 paikkaa (`array_slice`, `dict_set_x`, `SPLIT`, `REPLACE`, `sub_write`, `_lin_dict`) | 6 |
+| H25 | **uusi**, 5–6 tavua kukin: 16-bittinen vähennys `B5:B6 − B2:B3 → B0:B1` (`array_slice`, `_bfind_range`); `W2 += B6:B7` (`_gm_tailp`, vaikka `w2_add_b6` on olemassa); `W2 += B2:B3` (`seq_part`, `_bsr_next`); `CURRENT_SCOPE → W0` (`scope_push_child`, `name_find`, `_nn_as_store`); `jsr lexer_next / lda #LBP / jsr expr_value` (`nud_minus`, `nud_plus`, `nud_caret`); `jsr infix_eval / jsr num_pair` (`led_minus`, `led_slash`, `led_dslash`, `led_percent`); numeron luku `int_parse_dec`issä ja `_bin`issä (12 t ×2, ks. osio I) | – | 5–6 kukin |
 
-Kuumalla polulla ovat ainakin H2, H7, H9, H14, H15 ja H19 (lausekkeet, nimien luku): niissä 12 sykliä per käyttö pitää mitata `make profile`lla. Kylmiä ja siksi ensimmäisiä ehdokkaita ovat H3–H6, H10, H12 ja H17 (yhteensä noin 100 tavua).
+Kuumalla polulla ovat H2, H7, H23, H14, H15, H19 ja H24 (lausekkeet, nimien luku, `list_append`in nopea polku): niissä 12 sykliä per käyttö pitää mitata `make profile`lla. Kylmiä ja siksi ensimmäisiä ehdokkaita ovat H4, H16, H20, H1 ja H22 (yhteensä noin 70 tavua).
 
-Samassa yhteydessä kirjatut, ei tehdyt: hyppytaulun tiivistys (51 paikasta 24:ää ei käytä yksikään plugin, 72 tavua + 6 tavua täytettä; rikkoo ABI:n, vaatii päätöksen) ja varatut sanat `TRY` / `EXCEPT` / `FINALLY` / `RAISE` (noin 25 tavua nimitaulua).
+### Tehty tai poistunut
 
-## I — Moduulit, joilla ei ole ollut omaa katselmointikierrosta (kirjattu 2026-12-24)
+| # | Jono | Miten |
+|---|---|---|
+| H3 | Trampoliinien yhteinen alku (`sys_lcall`, `sys_gate`, `sys_ljmp`) | tehty 2026-12-24 `plugin_rt.asm`:n kierroksella: `sys_lcall` ja `sys_gate` ovat yksi runko, `sys_ljmp` käyttää `sys_lret`in loppua (285 → 204 t) |
+| H5 | `SH`:n haku dictistä kolmesti | tehty 2026-12-24 dict-kierroksella: `_sr_sh_root` / `_sr_sh` (`dict_search` + `dict_val`) |
+| H6 | Tiedoston avaus kolmesti | tehty 2026-12-24 levykierroksella: yksi `disk_open` |
+| H8 | Sana `(W2),y` → `W3` neljästi | poistunut GC-, array- ja assign-kierroksilla (0 esiintymää) |
+| H9 | Sana `(RSP),y` → `W0` auki kirjoitettuna | poistunut: kutsujat käyttävät `rs_peek_at_w0`:aa |
+| H10 | Pinojen nollaus lohkon loppuun | tehty 2026-12-24: `_tb_stacks` (task.asm) |
+| H11 | Sana `(W2)` → `W0` kolmesti | poistunut (yksi esiintymä jäljellä, `_vc_array_loop`) |
+| H12 | `RV` talteen `(W0)`:aan kolmesti | poistunut (yksi esiintymä jäljellä, `task_boot1`) |
+| H17 | Rivieditorin sarakelasku | tehty 2026-12-24: `lineedit.asm`, sarake lasketaan yhdessä paikassa (`_le_draw`) |
 
-Oman kierroksen (koko ja nopeus, apurutiinit, ylimääräinen ja puuttuva) ovat saaneet: lekseri, nimihaku ja nimitaulut (`scope.asm`, `dict_find`, `tst_builtins.asm`), parseri, builtinit ja renderöijä (`builtins.asm`, `print.asm`, `str.asm`), operaattorit (`int_*.asm`, `float.asm`, `val.asm`), GC:n merkintä, allokaattorin kehyksettömyys, task- ja konsolimalli (`task.asm`, `console.asm`, kirjoitettu uusiksi) sekä EDIT-plugin.
+### Samassa yhteydessä kirjatut, ei tehdyt
 
-Alla olevat on käyty läpi vain ensimmäisessä yleiskatselmoinnissa (2026-12-22, ennen kaikkia kierroksia), joten niistä **ei ole säästöarviota**. Koot ovat nykyisestä käännöksestä (22 402 tavua) assemblerin debug-dumpista tiedostoittain; makrolaajennusten kohdistus voi siirtää muutamia kymmeniä tavuja tiedostojen välillä.
+- **Hyppytaulun tiivistys.** 51 paikasta 6 on eläköity (4, 8, 37, 42, 44, 47) ja 19:ää ei käytä yksikään repon plugin (`SYS_PREAMBLE`, `SYS_PREAMBLE_CALL`, `SYS_POSTAMBLE`, `SYS_POSTAMBLE_PEEK_RV`, `SYS_POSTAMBLE_RET_NONE`, `SYS_POSTAMBLE_POP_RV`, `SYS_ARG_GET_W0`, `SYS_ARG_GET_W1`, `SYS_ARG0_W0_DEREF`, `SYS_ARG0_W0_PUSH`, `SYS_LJMP_AX`, `SYS_DICT_SET`, `SYS_DICT_ALLOC`, `SYS_LIST_ALLOC`, `SYS_LIST_APPEND`, `SYS_LIST_DEL`, `SYS_ALLOC`, `SYS_ALLOC_INLINE_INT`, `SYS_CONSOLE`): 75 tavua + 6 tavua datahakemiston täytettä. Rikkoo ABI:n (paikat numeroituvat uudelleen, levylle tallennetut plugin-oliot lakkaavat toimimasta); vaatii päätöksen.
+- **Vain hyppytaulun takana oleva koodi.** `list_alloc` (17 t, `SYS_LIST_ALLOC`), `list_del`in sisääntulo (2 t, `SYS_LIST_DEL`): ydin ei kutsu niitä eikä yksikään plugin käytä paikkoja. Muuta kuollutta koodia haku ei enää löydä.
+- **Varatut sanat** `TRY` / `EXCEPT` / `FINALLY` / `RAISE`: noin 25 tavua nimitaulua ilman toteutusta.
+
+## I — Moduulien katselmointitilanne (kirjattu 2026-12-24, päivitetty 2026-12-25)
+
+Koot ovat käännöksestä 2026-12-25 (commit `b284891`, ydin 20 712 tavua) assemblerin debug-dumpista tiedostoittain; makrolaajennusten kohdistus voi siirtää muutamia kymmeniä tavuja tiedostojen välillä.
+
+### Ilman omaa kierrosta
+
+Näistä **ei ole säästöarviota**, ellei rivillä toisin sanota.
 
 | Moduuli | Tavua | Sisältö | Huomio |
 |---|---|---|---|
-| `stacks.asm` | 1 049 | RS- ja FS-pinojen push / pop / peek, argumenttiapurit | Paljon pieniä sisääntuloja; H2, H7, H9, H20, H21 koskevat näitä |
-| `admiral.asm` | — | boot, `_heap_apply`, tuontilista | **Katselmoitu ja korjattu 2026-12-24** yhdessä `repl.asm`:n kanssa (ydin −563 t): paniikkiketju ja `error_handler` → `shell.asm`, IRQ / NMI → `keyboard.asm` |
-| `shell.asm` | 512 | `shell_main`, `shell_run`, `task_ground`, paniikkiketju, `error_handler`, `kmsg` | Uusi 2026-12-24 (`repl.asm`:n kuoripuoli + virhepolku) |
-| `lineedit.asm` | 416 | rivieditori `ledit_read` (`INPUT`) | Uusi 2026-12-24: ei kiinteitä soluja, rivi FS:llä, tila kutsujan rekistereissä |
-| `alloc.asm` | 576 | `alloc`, `alloc_str`, INT-allokaattorit, `heap_realloc`, `_relink_to_tail` | **Katselmoitu ja korjattu 2026-12-24** (osio J): 745 → 576 t |
-| `preamble.asm` | 577 | V4'-kehys: `preamble`, `postamble`, `_preamble_call`, `rs_check`, paluuapurit | A5a–c jäivät tekemättä nopeussyistä; kokoa ei ole katsottu |
-| `assign.asm` | 489 | `eval` / `eval_rv` / `eval_top`, `assign`, `sub_read`, `sub_write`, `name_find` | **Katselmoitu ja korjattu 2026-12-24** (osio K): 596 → 489 t, ei yhtään kehystä |
-| `dict.asm` | 507 | `dict_find`, `dict_chain`, `dict_set` / `dict_set_x` / `dict_ins_x`, `dict_slot` / `dict_val` | Katselmoitu 2026-12-24 (dict-kierros ja litteä rakenne, alla) |
-| `gc.asm` + `mem.asm` | 611 + 107 | merkintä, `gc_sweep`, `gc_compact`; `mem_copy_down` / `_up`, `mem_zero_w2` | **Katselmoitu ja korjattu 2026-12-24** (osio J): 739 → 718 t; G3 ja G4 tehty, G1 ja G2 avoimia |
-| `screen.asm` | 379 | tekstiruutu, vieritys, kursori, `view_apply` | `view_apply` (94 t) on uusi (2026-12-24) |
-| `plugin_rt.asm` | 285 | PIC-trampoliinit `sys_lenter` / `lcall` / `ljmp` / `gate` | H3 (yhteinen alku kolmesti) |
-| `statics.asm` | 274 | staattiset oliot (`NONE`, `TRUE`, `INT_0`, nimivakiot) | dataa; katsottava, onko käyttämättömiä vakioita |
-| `int_parse.asm` | 258 | `int_parse_dec` / `_hex` / `_bin` | Kolme jäsennintä, joilla on ainakin yhteinen alku (H4); runkojen yhdistämistä ei ole katsottu |
+| `task.asm` + `console.asm` | 701 + 92 | kahden shellin malli: `task_boot0` / `task_boot1`, `task_switch`, kontekstin vaihto, `con_service` | Kirjoitettu uusiksi 2026-12-23/24, mutta ei katselmoitu sen jälkeen; muut kierrokset ovat koskeneet vain yksittäisiin rutiineihin (`_tb_stacks`, `task_ground`, `con_base`). Suurin katselmoimaton |
+| `int_parse.asm` | 258 | `int_parse_dec` / `_hex` / `_bin`, `_acc_mul10`, `_acc_add_a` | Heksa- ja binäärisilmukka ovat sama runko eri siirtomäärällä, ja kaikilla kolmella on sama alku (H4) ja numeron luku (H25). Arvio koodin lukemisesta, ei käännetty: silmukoiden yhdistäminen 30–40 t, H4:n kanssa 45–55 t. `int_parse_hex` ja `_bin` ovat kylmiä; `int_parse_dec` on jokaisen kokonaislukuliteraalin polulla (`nud_int`), joten sen silmukkaan ei kannata lisätä kutsuja mittaamatta |
+| `str_to_float.asm` | 116 | `FLOAT("…")` | Lukujen jäsennys ei ollut operaattorikierroksen kohde |
 | `handle.asm` | 174 | deref-apurit | pieni |
-| `systab.asm` | 169 | hyppytaulu | 24 käyttämätöntä paikkaa, ks. osion H loppu |
-| `str_to_float.asm` | 116 | `FLOAT("…")` | pieni |
-| `keyboard.asm` | 61 | `kbd_getchar`, GETIN-pankinvaihto | pieni |
+| `statics.asm` | 174 | staattiset oliot (`NONE`, `TRUE`, `INT_0`, nimivakiot) | dataa; käyttämättömiä vakioita haku ei löytänyt (2026-12-25) |
+| `mem.asm` | 107 | `mem_copy_down` / `_up`, `mem_zero_w2` | uusi 2026-12-24 (osio J) |
+| `systab.asm` | 169 | hyppytaulu | ks. osion H loppu |
+| `plugins/sort.asm`, `plugins/gfx/*.asm` | – | levyltä ladattavia | eivät vie ytimen tavuja; HIRES- ja MC-kirjastojen metodit käytiin läpi 2026-12-24 toiminnallisesti, ei koon kannalta |
 
-Ytimen ulkopuolella katselmoimatta: `plugins/sort.asm` ja `plugins/gfx/*.asm` (levyltä ladattavia, eivät vie ytimen tavuja).
+### Kerran katselmoidut isot
+
+Näillä on ollut oma kierros, mutta ne ovat yhä ytimen suurimmat, ja niihin osuu suurin osa osion H avoimista kohdista. Toisesta kierroksesta ei ole arviota.
+
+| Moduuli | Tavua | Kierros |
+|---|---|---|
+| `parser.asm` | 3 883 (19 % ytimestä) | 2026-12-23 (lauseet kehyksettömiksi, `FLOW`), sen jälkeen `FOR`, operaattorit, hakasulkeet, `eval_top` |
+| `builtins.asm` | 2 300 | 2026-12-23 (siivous, renderöijä, merkkijonohaku, kehyksettömät pienet builtinit) |
+| `lexer.asm` | 1 326 | 2026-12-22 |
+| `tst_builtins.asm` | 626 | generoitu; taulumuoto 2026-12-23 (nimihaku) |
+
+### Katselmoitu
+
+| Moduuli | Tavua nyt | Kierros |
+|---|---|---|
+| `disk.asm` | 1 271 | 2026-12-24, ks. alla |
+| `array.asm` (+ `list.asm`, `tuple.asm`) | 1 157 (+ 42) | 2026-12-24, ks. alla |
+| `float.asm`, `int_*.asm` (ilman `int_parse.asm`:ää), `val.asm` | 732, noin 830, 508 | 2026-12-24 operaattorikierros |
+| `print.asm`, `str.asm` | 637, 203 | 2026-12-23 builtin-kierros (yksi renderöijä, `str_scan`) |
+| `gc.asm`, `alloc.asm` | 611, 564 | 2026-12-23 (merkintä), 2026-12-24 osio J |
+| `stacks.asm`, `preamble.asm` | 529, 514 | 2026-12-24: ydin −120 t; `fs_carve` ainoana isona FS-varauksena, FS-argumentit pois (`preamble_args(H)`), kehys 22 → 20 t ja 760 → 680 sykliä, kuollut koodi pois (`arg_get_rv`, `fs_push_w0/w2/w3`, `fs_push_byte_call`, `_fs_push_ax`, …). Jäi: `inc_w2_w` ja `dec_b01_w` ovat yhä `stacks.asm`:ssa; `rs_peek_w3` / `rs_pop_w3` (18 t kahdelle kutsulle) |
+| `dict.asm`, `scope.asm` | 493, 158 | 2026-12-23 nimihaku, 2026-12-24 dict-kierros ja litteä rakenne, ks. alla |
+| `assign.asm` | 484 | 2026-12-24 osio K |
+| `shell.asm`, `lineedit.asm`, `keyboard.asm`, `admiral.asm` | 482, 416, 264, 264 | 2026-12-24 `repl.asm`:n ja `admiral.asm`:n kierros (ydin −563 t): paniikkiketju ja `error_handler` → `shell.asm`, rivieditori uusiksi ilman kiinteitä soluja, IRQ / NMI → `keyboard.asm`, keko alkaa `kernel_end`istä ilman sivupyöristystä |
+| `screen.asm`, `plugin_rt.asm` | 380, 204 | 2026-12-24 (ydin −130 t): trampoliinit yhdeksi rungoksi (`lcall` + `rts` 374 → 252 sykliä), rivitaulut ruudun omina osoitteina, kursori yhtenä runkona, `view_apply` taulukosta. Jäi: käänteinen solu jää tavalliseksi, kun kursori poistuu sen päältä (kirjattu rutiinin kommenttiin) |
+
+### Kierrosten muistiinpanot (2026-12-24)
 
 `disk.asm` sai oman kierroksensa 2026-12-24 (yksi `disk_open` / `disk_close_*`, tilatavun `$90` tarkistava lukija `disk_rd`, järjestysnumeroihin perustuva tallennusmuoto, kaksivaiheinen `SAVE`, `DOS`-builtin): 1 276 tavua + 105 tavua `builtins.asm`issa, ydin 22 034 tavua, keko alkaa `$5F00`. Jäljelle jäi `SAVE`n lineaarinen haku (`_dk_find`, O(N²)): merkkibitti kahvassa tekisi siitä O(N):n, mutta bitti pitäisi siivota myös paniikin jälkeen.
 
@@ -425,7 +460,7 @@ Ytimen ulkopuolella katselmoimatta: `plugins/sort.asm` ja `plugins/gfx/*.asm` (l
 
 **Litteä dict tehtiin 2026-12-24** (`[k0, v0, k1, v1, …]`, `O_LEN` = paikat; prototyyppi ensin työpuun kopiossa, mittaukset sitä vasten). Lähtötilanne: puolet kutsuohjelmien data-allokaatioista oli pariobjekteja (`func` 326/655, `call2` 303/608, `call0` 103/208), merkintä vei 16 tavua (2 paikka + 8 kahva + 6 lohko), ja `FOR P IN D` antoi dictin oman parin, joka muuttui, kun arvo päivitettiin. Tulos: merkintä 4 tavua eikä yhtään allokaatiota lisäyksessä, jossa on tilaa — 40 nimen scope 1 553 → 1 099 t, 100 avaimen dict 2 530 → 1 350 t, 20 oliota × 5 attribuuttia 3 351 → 2 229 t (`MEM()`-erotus). Nopeus (`make profile`, edellinen dict-kierros vertailukohtana): `func` −15,7 %, `call2` −12,7 %, `vars` −10,9 %, `attr` −9,2 %, `count` −9,2 %, `call0` −8,3 %, `sub` −7,9 %, `names` −7,9 %, `member` −6,3 %, `bcall` −5,6 %, `loop` −4,8 %, `render` −4,6 %, `strm` −4,6 %; erilliset dict-ohjelmat: 200 lisäystä −20,5 %, `FOR K,V IN D` −34,7 % (suora sidonta, kehykset 1 212 → 13; pelkkä rakenne olisi −4 %), `FOR P IN D` −4,1 %, `KEYS` / `VALUES` −36,9 %, `DEL` −11,1 %, olio-ohjelma (`CREATE`, attribuutit, metodi) −15,3 %, 40 globaalin luku −14,1 %. Ainoa hidastuva tapaus: lisäys ison dictin *alkuun* (siirrettävää on kaksinkertaisesti): 50 merkintää −11,5 %, 200 +3,4 %, 600 +23,3 %. Hinta: ydin 21 762 → 21 876 tavua (+114; keko alkaa yhä `$5E00`): `dict.asm` 557 → 507, `FOR … IN` +111 (dict-haara ja suora `K,V`-sidonta), lisäys +42 (`_ains_n`: yksi rutiini listalle ja dictille, raon koko A:ssa, kahden alkion talletus auki kirjoitettuna — erillinen dict-lisäys olisi ollut +95 t ja noin 1 prosenttiyksikkö `func`issa), `array_del_n` +21, `DEL` +9, `LEN` +14, tulostus −29, `KEYS` / `VALUES` −4. Jaettuna pysyi kaikki, mikä käsittelee säiliötä kahvajonona (gc, `val_cmp` / `val_eq`, `SAVE` / `LOAD`, `_array_grow`); levyformaatissa dict-tietue on 2n REFiä eikä paritietueita (ennen tätä tallennetut dict-tiedostot eivät ole yhteensopivia — levykuvan esimerkit pakataan ytimellä itsellään). `dict_find` toimii tavusiirtyminä (`RV` = merkinnän paikka, 4 / merkintä). Nimet: `dict_pair` → `dict_slot`, `dict_pair_val` → `dict_val`, `pair_put_rs` → `dict_put_rs`. `_df_w3_ind` (talletetun avaimen ja sen lohkon nouto, kaksi kutsua koetta kohden) kirjoitettiin auki `dict_find`iin: +3 tavua (ydin 21 879), kaikki 13 ohjelmaa −0,8 … −2,5 % (`vars` −2,5 %, `func` −2,1 %, `attr` −1,9 %). Jäljelle jäi: `FOR`-haaran `_sfor_push_w2` / `_w3` yhdistäminen (noin 6 t), `dict_ins_x`in loppu `rs_drop(3)`:lla (+9 t; hyötyä ei mitattu erikseen).
 
-Järjestysehdotus, kun tavuja taas tarvitaan: `stacks.asm` + `preamble.asm` yhdessä (sama apurutiinikerros), sitten ~~`repl.asm` + `admiral.asm` yhdessä (käynnistys ja virhepolku)~~ (tehty 2026-12-24).
+Järjestysehdotus, kun tavuja taas tarvitaan: (1) `int_parse.asm` (arvio 45–55 t; heksa- ja binääripolku ovat kylmiä), (2) `task.asm` + `console.asm` omana kierroksenaan, (3) osion H kylmät kohdat (H4, H16, H20, H1, H22; noin 70 t), (4) toinen kierros `parser.asm`:lle ja `builtins.asm`:lle yhdessä osion H kuumien kohtien mittauksen kanssa. Tehty 2026-12-24: `disk.asm`, `array.asm`, `dict.asm`, `stacks.asm` + `preamble.asm`, `repl.asm` + `admiral.asm`, `alloc.asm` + `gc.asm`, `assign.asm`, `screen.asm` + `plugin_rt.asm`.
 
 ## J — Allokaattorin ja keräimen kierros (`alloc.asm`, `gc.asm`; 2026-12-24)
 

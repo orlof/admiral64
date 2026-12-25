@@ -553,12 +553,15 @@
 .const SCREEN_COLS = 40
 .const SCREEN_ROWS = 25
 
-// Default color theme: light-green chars + light-green border on dark-green
-// background. ($05 is the C64 palette's only mid/dark green; $0D is light
-// green.)
-.const COLOR_BORDER = $0D          // light green
-.const COLOR_BG     = $05          // dark (mid) green
-.const COLOR_FG     = $0D          // light green
+// The text view's colours, one pair per console (view_apply, screen.asm):
+// the background, and the text colour, which is the border's too — so the
+// screen says which console it is. Console 0: light green on dark green
+// ($05 is the C64 palette's only mid/dark green). Console 1: the C64's own
+// light blue on blue.
+.const COLOR_BG     = $05          // console 0: dark (mid) green
+.const COLOR_FG     = $0D          //            light green
+.const COLOR1_BG    = $06          // console 1: blue
+.const COLOR1_FG    = $0E          //            light blue
 
 // --- $01 banking modes -------------------------------------------------------
 // Steady state is MEM_NORMAL ($34) — BASIC + KERNAL + I/O all banked OUT.

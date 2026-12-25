@@ -24,8 +24,12 @@ from test_task import text, lines
 STEPS = 40_000_000
 F1 = 0x85
 ERR_BREAK = 0x08
-COLOR_FG = 0x0D
+COLOR_FG = 0x0D                    # console 0: light green on dark green
+COLOR_BG = 0x05
+COLOR1_FG = 0x0E                   # console 1: the C64's light blue on blue
+COLOR1_BG = 0x06
 COLOR_BASE = 0xD800
+VIC_BORDER = 0xD020
 SYS_CONSOLE = 0x0820 + 3 * 50      # sys.inc
 STAY = 'SLEEP(9999)\n'             # keeps a body from ending
 
@@ -56,6 +60,21 @@ def test_irq_chord_does_nothing_while_task0_is_alone(h):
     keys_row7(h, 0x24)                                  # CTRL + C=
     irq(h)
     assert mem(h, "CON_VIS") == 0 and mem(h, "CON_ON") == 0
+    assert mem(h, "TASK_SWITCH_PENDING") == 0
+
+
+def test_chord_is_served_at_the_next_statement_not_at_the_end_of_the_slice(h):
+    """A busy task calls task_switch only when TASK_SWITCH_PENDING is set —
+    once a slice. The chord sets it, so the screen follows at the running
+    task's next statement boundary."""
+    boot1(h, 'PRINT "T"\n' + STAY)
+    turn(h)
+    keys_row7(h, 0x24)
+    irq(h)                                              # the first tick of a slice of 6
+    assert mem(h, "TASK_TICKS") == 5 and mem(h, "CON_ON") == 0
+    run(h, 'X = 1\nX = 2\n')
+    assert mem(h, "CON_ON") == 1 and scr(h, 0, 0) == 0x14
+    assert h.mpu.memory[VIC_BORDER] == COLOR1_FG
 
 
 # --- output ------------------------------------------------------------------------
@@ -145,7 +164,45 @@ def test_switch_refills_colour_ram(h):
     boot1(h, STAY)
     h.mpu.memory[COLOR_BASE + 123] = 0
     show(h, 1)
+    assert h.mpu.memory[COLOR_BASE + 123] == COLOR1_FG
+    h.mpu.memory[COLOR_BASE + 123] = 0
+    show(h, 0)
     assert h.mpu.memory[COLOR_BASE + 123] == COLOR_FG
+
+
+def test_each_console_has_its_own_colours(h):
+    """Console 0 is light green on dark green, console 1 the C64's own light
+    blue on blue; the border is the text colour. The colours follow the
+    cells: they change when con_service has swapped them, not in the IRQ."""
+    m = h.mpu.memory
+    look = lambda: (m[VIC_BORDER], m[0xD021], bytes(m[COLOR_BASE:COLOR_BASE + 1000]))
+    green = (COLOR_FG, COLOR_BG, bytes([COLOR_FG]) * 1000)
+    blue = (COLOR1_FG, COLOR1_BG, bytes([COLOR1_FG]) * 1000)
+    h.call("view_apply", a=0)                           # screen_init's (the harness boots without it)
+    assert look() == green
+    boot1(h, STAY)
+    keys_row7(h, 0x24)                                  # CTRL + C=
+    irq(h)
+    assert mem(h, "CON_VIS") == 1 and look() == green   # nothing happens in the IRQ
+    turn(h)
+    assert mem(h, "CON_ON") == 1 and look() == blue
+    show(h, 0)
+    assert look() == green
+
+
+def test_text_view_takes_the_colours_of_the_console_in_0400(h):
+    """view_apply goes by CON_ON — where the cells are — not by CON_VIS,
+    which the IRQ may have flipped since."""
+    m = h.mpu.memory
+    poke(h, "CON_ON", 1)
+    poke(h, "CON_VIS", 0)
+    h.call("view_apply", a=0)
+    assert (m[VIC_BORDER], m[0xD021], m[COLOR_BASE + 999]) == (COLOR1_FG, COLOR1_BG, COLOR1_FG)
+    poke(h, "CON_ON", 0)
+    poke(h, "CON_VIS", 1)
+    h.call("view_apply", a=0)
+    assert (m[VIC_BORDER], m[0xD021], m[COLOR_BASE + 999]) == (COLOR_FG, COLOR_BG, COLOR_FG)
+    poke(h, "CON_VIS", 0)
 
 
 def test_pending_switch_is_served_at_a_statement_boundary(h):
@@ -166,7 +223,10 @@ def test_irq_chord_flips_con_vis_only(h):
     keys_row7(h, 0x24)                                  # CTRL + C=
     irq(h)
     assert mem(h, "CON_VIS") == 1 and mem(h, "CON_ON") == 0   # no swap in the IRQ
+    assert mem(h, "TASK_SWITCH_PENDING") != 0           # ... but the slice is over
+    poke(h, "TASK_SWITCH_PENDING", 0)
     irq(h)                                              # still held: no repeat
+    assert mem(h, "TASK_SWITCH_PENDING") == 0
     assert mem(h, "CON_VIS") == 1
     keys_row7(h, 0x00)
     irq(h)
@@ -365,8 +425,8 @@ def test_gc_during_an_edit_key_wait(hde):
 
 # --- the view: the bitmap over the consoles -----------------------------------------------
 
-COLOR_BG = 0x05
 TEXT_VIEW = (0x15, 0x1B, 0xC8, 0x03, COLOR_BG)      # $D018, $D011, $D016, bank, $D021
+TEXT_VIEW1 = TEXT_VIEW[:4] + (COLOR1_BG,)           # the same with console 1 in $0400
 VIEW_STALE = 0xFF
 
 
@@ -451,15 +511,18 @@ def test_cells_follow_the_keyboard_under_the_bitmap_too(h):
     describe(h)
     poke(h, "CON_VIS", 1)                               # the chord ...
     poke(h, "GFX_VIS", 1)                               # ... and F8
+    h.mpu.memory[VIC_BORDER] = 0x0B
     turn(h)
     assert mem(h, "CON_ON") == 1 and scr(h, 0, 0) == 0x14
     assert con_rows(h, 0)[0][0] == 0x01
     assert vic(h)[:4] == (0x78, 0x3B, 0xD8, 0x00) and mem(h, "VIC_ON") == 1
     assert colour_ram(h) == bytes([0x07]) * 1000
+    assert h.mpu.memory[VIC_BORDER] == 0x0B             # the bitmap view leaves the border
     poke(h, "GFX_VIS", 0)
     turn(h)
     assert mem(h, "CON_ON") == 1 and scr(h, 0, 0) == 0x14
-    assert vic(h) == TEXT_VIEW and colour_ram(h) == bytes([COLOR_FG]) * 1000
+    assert vic(h) == TEXT_VIEW1 and colour_ram(h) == bytes([COLOR1_FG]) * 1000
+    assert h.mpu.memory[VIC_BORDER] == COLOR1_FG
 
 
 def test_chord_leaves_the_bitmap_for_the_other_console(h):
@@ -475,7 +538,7 @@ def test_chord_leaves_the_bitmap_for_the_other_console(h):
     assert mem(h, "VIC_ON") == 1 and mem(h, "CON_ON") == 0    # nothing happens in the IRQ
     turn(h)
     assert mem(h, "CON_ON") == 1 and scr(h, 0, 0) == 0x14
-    assert vic(h) == TEXT_VIEW and mem(h, "VIC_ON") == 0
+    assert vic(h) == TEXT_VIEW1 and mem(h, "VIC_ON") == 0
 
 
 def test_chord_alone_keeps_the_bitmap(h):

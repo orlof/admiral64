@@ -20,8 +20,9 @@
 //     caller — the line itself in the first LEDIT_CAP, the line that was
 //     being typed when UP left it for the history in the rest;
 //   - its state in the caller's register file (the le_* cells below), which
-//     kbd_getchar's frame keeps across the key wait
-// — both per task by nature, so a task switch carries nothing for it.
+//     kbd_getchar leaves alone and the task's context carries across the
+//     key wait
+// — both per task by nature, so a task switch needs nothing more for it.
 //
 // History is not kernel state either: a TYPE_LIST of TYPE_STR the shell
 // keeps and appends to (W1 = its handle, 0 = none; rooted by the caller).

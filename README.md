@@ -83,11 +83,11 @@ One drive: the one Admiral was loaded from (device 8 otherwise). A file holds on
 
 Admiral always runs exactly two tasks, and both are shells: each has a fullscreen text console of its own (like two Linux virtual consoles), its own global scope, its own stacks and cursor. They are equals — the second one is started at boot, on the hidden console, and nothing starts or ends a task later. The heap, the disk and the system dict `SYS` are shared.
 
- - CTRL+C= shows the other console. The hidden one keeps receiving its shell's output and comes back exactly as it was left.
+ - CTRL+C= shows the other console. The hidden one keeps receiving its shell's output and comes back exactly as it was left. The first console is light green on dark green, the second the C64's own light blue on blue — border included — so you can see which shell you are talking to.
  - Only the shell of the shown console reads the keyboard: on the hidden one `INPUT`, `GETC()` and `EDIT` wait (without using any CPU time), `KEY()` returns `NONE`.
  - RUN/STOP breaks what runs on the shown console (error 8), and that shell starts again; the other one runs on.
  - The two are time-sliced: the jiffy IRQ asks for a switch about ten times a second and the interpreter honours it at the next statement boundary. A shell that waits at its prompt on the hidden console, or sleeps, costs the other one nothing.
- - `SLEEP(N)` — waits `N` jiffies (1/60 s) without consuming time slices. `SLEEP(0)` just lets the other shell have a turn.
+ - `SLEEP(N)` — waits `N` jiffies (1/60 s; `N` = 0..65535, about 18 minutes at most) without consuming time slices. `SLEEP(0)` just lets the other shell have a turn.
  - `IMPORT "NAME"` loads the disk library `NAME` into `SYS` unless it is already there. A name not found in a shell's own scopes is looked up in `SYS` last, so after `IMPORT "EDIT"` both shells can call `EDIT(...)` and they share one copy. Assigning `EDIT = ...` only shadows it in that shell; `DEL SYS["EDIT"]` drops the shared copy. Share stateless services this way and `LOAD()` private copies of anything with mutable state. `SYS` is also the one place where the two shells can hand each other a value (`SYS["BOX"] = L`).
  - `EDIT` draws on the console of the shell that called it and leaves a blank screen behind; the other shell keeps running while you edit.
  - `BITMAP()` is a machine-wide restart: it wipes the workspace of both shells.

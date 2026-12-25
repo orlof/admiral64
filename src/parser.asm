@@ -135,12 +135,9 @@ parser_stmt:
     jsr task_brk_check
     // Preemption: the IRQ sets TASK_SWITCH_PENDING; switch here, at a
     // statement boundary, where live state is on FS/RS (GC-safe) and the
-    // shared allocator ZP is idle. Cleared before the switch so the running
-    // task doesn't immediately re-trip on resume.
+    // shared allocator ZP is idle. task_switch clears the request.
     lda TASK_SWITCH_PENDING
     beq !nopre+
-    lda #0
-    sta TASK_SWITCH_PENDING
     jsr task_switch
 !nopre:
     .errorif TK_WHILE != TK_IF + 1 || TK_FOR != TK_IF + 2 || TK_BREAK != TK_IF + 3, "parser_stmt: the compound statements are the first three"

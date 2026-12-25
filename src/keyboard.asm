@@ -27,15 +27,17 @@
 
 // -----------------------------------------------------------------------------
 // kbd_getchar — blocking: yield until this task's console is the one in
-// $0400 and GETIN returns a non-zero PETSCII byte, then return it in A. V4'.
+// $0400 and GETIN returns a non-zero PETSCII byte, then return it in A.
 //   out: A = PETSCII byte (never 0). CON_ON = ts_cur.
+//   clobbers: X, Y. W0..W3 / B0..B7 are kept — with no frame: nothing here
+//   writes them, and across a switch they travel in the task's context
+//   (task.asm _ts_ctx_swap). The line editor and EDIT rely on it.
 // -----------------------------------------------------------------------------
 kbd_getchar:
     ldx ts_cur
     lda #0
     sta t_shell_retry,x              // interactive wait reached → this task's
                                      // shell restart (if any) succeeded
-    preamble_args(0)
 kbd_getchar_spin:
     // A break request ends the wait (ERR_BREAK). Left unpolled here, a
     // RUN/STOP pressed at an idle prompt stayed latched and broke the NEXT
@@ -56,8 +58,8 @@ _kgc_yield:
     jmp kbd_getchar_spin
 _kgc_read:
     jsr kbd_getin
-    beq _kgc_yield                   // no key: let the others run meanwhile
-    jmp postamble                    // postamble preserves A across the restore loop
+    beq _kgc_yield                   // no key: let the other task run meanwhile
+    rts
 
 // -----------------------------------------------------------------------------
 // kbd_getin — one KERNAL GETIN read, non-blocking. Leaf: no frame.
@@ -161,7 +163,8 @@ _irq_stop_same:
 _irq_cbm_same:
 
     // Preemptive multitasking time-slice: every TASK_SLICE_TICKS ticks,
-    // request a task switch at the next statement boundary. task_switch
+    // request a task switch at the next statement boundary (the chord above
+    // and F8 below make the same request at once). task_switch
     // returns at once when the other task cannot run (it waits for a key on
     // the hidden console, or sleeps), so an idle shell costs next to nothing.
     dec TASK_TICKS
@@ -195,7 +198,7 @@ _irq_wake_next:
     // taken out — what was typed before it stays — and flips GFX_VIS, in the
     // graphics configuration only: without it there is no bitmap to show
     // (F8 is the system's key in either configuration: no program gets it).
-    // One byte; the VIC follows at the next task_switch (con_service).
+    // Two bytes — the view and the request for a task_switch (con_service).
     ldx $C6
     beq _irq_no_f8
     lda $0277 - 1,x
@@ -204,6 +207,8 @@ _irq_wake_next:
     dec $C6
     lda GFX_CONFIG
     beq _irq_no_f8
+    sta TASK_SWITCH_PENDING           // (non-zero) the slice ends: the view
+                                      // follows at the next statement
     lda GFX_VIS
     eor #1
     sta GFX_VIS

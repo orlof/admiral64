@@ -10,9 +10,9 @@
 // CURRENT_SCOPE/ROOT_SCOPE, METHOD_RECEIVER), the lexer's indent cells and
 // the 6510 hardware stack (page $01). A line being edited needs nothing of
 // its own: it lies on the task's FS, the editor's state in the register
-// file (lineedit.asm). SHARED (never
-// swapped): the heap allocator + GC ($20-$30, $48), CON_VIS/CON_ON, the
-// view and the bitmap (GFX_VIS, VIC_ON, GFX_*: sys.inc).
+// file (lineedit.asm). SHARED (never swapped): the heap allocator + GC
+// ($20-$30, $48), CON_VIS/CON_ON, the view and the bitmap (GFX_VIS, VIC_ON,
+// GFX_*: sys.inc).
 //
 // Scheduling: a task gives way where it waits (a key, SLEEP), and the jiffy
 // IRQ preempts — it sets TASK_SWITCH_PENDING and parser_stmt switches at the
@@ -45,24 +45,19 @@
 .const ZPS_R1_HI = $20               // exclusive
 .const ZPS_R2_LO = $31
 .const ZPS_R2_HI = $48               // exclusive
-.const ZPS_N     = (ZPS_R1_HI - ZPS_R1_LO) + (ZPS_R2_HI - ZPS_R2_LO)   // 53
+.const ZPS_R1_N  = ZPS_R1_HI - ZPS_R1_LO                             // 30
+.const ZPS_N     = ZPS_R1_N + (ZPS_R2_HI - ZPS_R2_LO)                // 53
 // Where a ZP cell lands in the context image (task_boot1 seeds task 1's;
 // task_gc_mark_all reads the resting task's RSP).
-.const ZPO_FSP   = FSP - ZPS_R1_LO
 .const ZPO_RSP   = RSP - ZPS_R1_LO
-.const ZPO_FP    = FP - ZPS_R1_LO
-.const ZPO_RV    = RV - ZPS_R1_LO
-.const ZPO_SCOPE = (ZPS_R1_HI - ZPS_R1_LO) + CURRENT_SCOPE - ZPS_R2_LO
-.errorif ROOT_SCOPE != CURRENT_SCOPE + 2, "task_boot1 seeds the two scope cells as one run"
+.const ZPO_ROOT  = ZPS_R1_N + ROOT_SCOPE - ZPS_R2_LO
 
-ts_cur:      .byte 0                 // the running task: 0 or 1
-ts_next:     .byte 0                 // task_switch: the task being switched to
-ts_sp_tmp:   .byte 0
-// The task tables live in the datasette buffer (from $037C; $033C-$037B
-// before them is free — tape is never used), not in the PRG image. The first rows
-// are set by task_boot0; task_init clears the rest (from T_CLEAR), so nothing
-// relies on an assembler zero fill.
-.const T_TABLES = $037C
+// The task tables — every variable of this file — live in the datasette
+// buffer (from $0376; $033C-$0375 before them is free: tape is never used),
+// not in the PRG image. The first rows are set by task_boot0; task_init
+// clears the rest (from T_CLEAR), so nothing relies on an assembler zero
+// fill and a warm boot (BITMAP) starts from the same state as a cold one.
+.const T_TABLES = $0376
 // Addresses inside the task area, low and high bytes apart. [0] and [1] are
 // the tasks' stack blocks (X = task indexes them); [2] is the rest image and
 // [3] the hidden console's cells less SCREEN_BASE: what screen.asm adds to a
@@ -81,45 +76,41 @@ ts_sp_tmp:   .byte 0
 .label rs_floor    = T_TABLES + 10
 .errorif RSP != FSP + 2, "fs_check / rs_check index FSP and fs_floor alike"
 .label T_CLEAR     = T_TABLES + 12
+.label ts_cur      = T_CLEAR + 0     // the running task: 0 or 1
+.label ts_sp_tmp   = T_CLEAR + 1     // task_switch: the outgoing task's S
+// Preemption request: set by the IRQ — the slice is over, or the user asked
+// for another console or view (con_next, F8) — and polled by parser_stmt at
+// every statement boundary; task_switch consumes it.
+.label TASK_SWITCH_PENDING = T_CLEAR + 2
+// Ticks left in the current slice (defs.asm TASK_SLICE_TICKS; IRQ counts down).
+.label TASK_TICKS  = T_CLEAR + 3
+// IRQ edge latches: the CTRL+C= chord level (console switch) and the
+// RUN/STOP level seen by the previous tick (a press requests one break).
+.label CBM_LAST    = T_CLEAR + 4
+.label STOP_LAST   = T_CLEAR + 5
 // Shell-restart guard, per task (see shell_run): set when SH is started,
 // cleared when THAT task reaches an interactive key wait.
-.label t_shell_retry = T_CLEAR + 0
+.label t_shell_retry = T_CLEAR + 6
 // t_wake = jiffies left in SLEEP (the IRQ counts it down; 0 = awake).
-.label t_wake_lo   = T_CLEAR + 2
-.label t_wake_hi   = T_CLEAR + 4
+.label t_wake_lo   = T_CLEAR + 8
+.label t_wake_hi   = T_CLEAR + 10
 // t_brk = break request: non-zero → ERR_BREAK at the task's next statement
 // boundary or wait loop (task_brk_check). The IRQ sets it on a RUN/STOP
 // press, for the task of the shown console.
-.label t_brk       = T_CLEAR + 6
+.label t_brk       = T_CLEAR + 12
 // t_kwait = the task gave way inside kbd_getchar. It is then runnable only
 // while its console is the shown one (ts_pick_next). Set around that one
 // task_switch call, so it is never left behind.
-.label t_kwait     = T_CLEAR + 8
-.label ts_hwsp     = T_CLEAR + 10    // byte: S of the resting task
-.label ts_two      = T_CLEAR + 11    // byte: 0 until task 1 exists (task_boot1)
+.label t_kwait     = T_CLEAR + 14
+.label ts_hwsp     = T_CLEAR + 16    // byte: S of the resting task
+.label ts_two      = T_CLEAR + 17    // byte: 0 until task 1 exists (task_boot1)
 // The view (sys.inc; console.asm): GFX_VIS and VIC_ON are cleared with the
 // tables — a boot starts on the text view, which screen_init applies. The
 // cells after them (GFX_CONFIG, the bitmap view's description) are not: they
 // are set by cold / BITMAP and by _heap_apply, before task_init runs.
-.const T_TABLES_END = T_CLEAR + 14   // $0396; then GFX_CONFIG.., free from $039A
-.errorif GFX_VIS != T_CLEAR + 12 || VIC_ON != T_CLEAR + 13 || GFX_CONFIG != T_TABLES_END, "sys.inc's view cells follow the task tables: task_init clears GFX_VIS and VIC_ON, not GFX_CONFIG"
+.const T_TABLES_END = T_CLEAR + 20   // $0396; then GFX_CONFIG.., free from $039A
+.errorif GFX_VIS != T_CLEAR + 18 || VIC_ON != T_CLEAR + 19 || GFX_CONFIG != T_TABLES_END, "sys.inc's view cells follow the task tables: task_init clears GFX_VIS and VIC_ON, not GFX_CONFIG"
 .errorif indent_stack < T_TABLES_END || indent_stack + LEX_AUX_N > $03FC, "the lexer's indent state (lexer.asm) must follow the task tables inside the datasette buffer"
-
-// -----------------------------------------------------------------------------
-// _tb_end — W0 = end of task X's RS (A = 0) or FS (A = 1): the block base
-// plus a size whose low byte is 0. Leaf; clobbers A, Y; preserves X.
-// -----------------------------------------------------------------------------
-_tb_end:
-    tay
-    lda t_blk_lo,x
-    sta W0
-    lda t_blk_hi,x
-    clc
-    adc _tb_end_hi,y
-    sta W0+1
-    rts
-_tb_end_hi: .byte >TASK_BLOCK_SIZE, >TB_FS_SIZE
-.errorif (TASK_BLOCK_SIZE & $FF) != 0 || (TB_FS_SIZE & $FF) != 0, "_tb_end adds the high byte only"
 
 // _tb_set_floor — fs_floor / rs_floor of task X: the block's base +
 // FS_MARGIN, and the end of its FS + RS_MARGIN. Leaf; preserves X.
@@ -147,18 +138,16 @@ task_boot0:
     lda NEXT_HANDLE
     sbc #<TASK_AREA_SIZE
     sta NEXT_HANDLE
-    sta W0
     lda NEXT_HANDLE+1
     sbc #>TASK_AREA_SIZE
-    sta NEXT_HANDLE+1
-    sta W0+1                         // W0 = the area
+    sta NEXT_HANDLE+1                // NEXT_HANDLE = the area
     ldx #3
 !:
     clc
-    lda W0
+    lda NEXT_HANDLE
     adc _ta_lo,x
     sta t_blk_lo,x
-    lda W0+1
+    lda NEXT_HANDLE+1
     adc _ta_hi,x
     sta t_blk_hi,x
     dex
@@ -169,49 +158,34 @@ task_boot0:
 
 // -----------------------------------------------------------------------------
 // _tb_stacks — FSP = FP = the end of task X's FS, RSP = the end of its RS:
-// both stacks empty. The boot (above) and task_ground (shell.asm: the way
-// back from a panic). Clobbers A, Y, W0; keeps X.
+// both stacks empty. The boot (above) and task_ground (shell.asm: every
+// start of a task's shell, the way back from a panic included). A stack's
+// end is the block's base plus a size whose low byte is 0. Leaf; clobbers A;
+// keeps X, Y.
 // -----------------------------------------------------------------------------
+.errorif (TB_FS_SIZE & $FF) != 0 || (TB_RS_SIZE & $FF) != 0, "_tb_stacks / _tgma_end add the high byte only"
 _tb_stacks:
-    lda #1
-    jsr _tb_end                      // W0 = FS end
-    lda W0
+    lda t_blk_lo,x
     sta FSP
     sta FP
-    lda W0+1
+    sta RSP
+    clc
+    lda t_blk_hi,x
+    adc #>TB_FS_SIZE
     sta FSP+1
     sta FP+1
-    lda #0
-    jsr _tb_end                      // W0 = RS end
-    lda W0
-    sta RSP
-    lda W0+1
+    adc #>TB_RS_SIZE                 // (C = 0: the block does not wrap)
     sta RSP+1
     rts
 _ta_lo: .byte <TA_BLK0, <TA_BLK1, <TA_IMG, <((TA_CON - SCREEN_BASE) & $FFFF)
 _ta_hi: .byte >TA_BLK0, >TA_BLK1, >TA_IMG, >((TA_CON - SCREEN_BASE) & $FFFF)
-
-// Preemption flag: set by the IRQ, checked (and cleared) at parser_stmt.
-TASK_SWITCH_PENDING: .byte 0
-// Ticks left in the current slice (defs.asm TASK_SLICE_TICKS; IRQ counts down).
-TASK_TICKS:          .byte 0
-
-.label KROOTS_BASE = KROOTS          // (exported for the tests; code uses KROOTS)
-// IRQ edge latches: the CTRL+C= chord level (console switch) and the
-// RUN/STOP level seen by the previous tick (a press requests one break).
-CBM_LAST:   .byte 0
-STOP_LAST:  .byte 0
 
 // -----------------------------------------------------------------------------
 // task_init — boot: task 0 runs, alone, on console 0.
 // -----------------------------------------------------------------------------
 task_init:
     lda #0
-    sta ts_cur
-    sta TASK_SWITCH_PENDING
     sta FLOW                         // no BREAK / CONTINUE / RETURN under way
-    sta CBM_LAST
-    sta STOP_LAST
     sta CON_VIS                      // console 0 is the shown one
     sta CON_ON
     sta PAUSE_BLOCKED                // RESTORE pauses (zero page: not ours
@@ -223,7 +197,7 @@ task_init:
     bpl !-
     ldx #T_TABLES_END - T_CLEAR - 1
 !:
-    sta T_CLEAR,x
+    sta T_CLEAR,x                    // ts_cur = 0, no request, no latch, …
     dex
     bpl !-
     lda #TASK_SLICE_TICKS
@@ -233,11 +207,16 @@ task_init:
 // -----------------------------------------------------------------------------
 // task_boot1 — create task 1, the second shell (shell_main, once the heap
 // and SYS are up; runs in task 0). Its state is built where a resting task's
-// is — in the rest image — so the first switch to it is like any other:
-//   context   all zero (a clean lexer, cursor at 0,0)
-//             but FSP/FP (empty FS), RSP, RV = NONE and the two scope cells;
-//   RS        [root scope] — a fresh dict, as task 0's is (shell_main);
+// is — in the rest image — so the first switch to it is like any other. Only
+// what must be there before its first instruction runs:
+//   context   all zero (no source: the switch rebases nothing) but ROOT_SCOPE
+//             and RSP;
+//   RS        [root scope] — a fresh dict, as task 0's is (shell_main). It
+//             is the dict's GC root until the task runs;
 //   HW stack  one return address: task1_entry.
+// The rest of the ground state — FSP / FP, CURRENT_SCOPE, RS once more — is
+// task_ground's (shell.asm), which task1_entry reaches through shell_run
+// before anything reads a stack.
 // Clobbers A, X, Y, W0, W2, W3, RV. May GC (before anything is built).
 // -----------------------------------------------------------------------------
 task_boot1:
@@ -256,43 +235,32 @@ task_boot1:
 !:
     dey
     sta (W3),y
-    bne !-
-    ldx #1
-    txa
-    jsr _tb_end                      // W0 = FS end
-    .errorif ZPO_FSP != 0, "task_boot1: FSP is the first cell"
-    ldy #ZPO_FSP
-    jsr _tb1_w0                      // FSP = FS end: empty (Y = ZPO_RSP after)
-    ldy #ZPO_FP
-    jsr _tb1_w0                      // FP likewise
-    ldx #1
-    lda #0
-    jsr _tb_end                      // W0 = RS end
+    bne !-                           // (Y = 0 after)
     sec
-    lda W0
+    lda t_blk_lo+1
     sbc #2
     sta W0
-    bcs !+
-    dec W0+1
-!:
-    ldy #0
+    lda t_blk_hi+1
+    adc #>TASK_BLOCK_SIZE - 1        // + the carry: no borrow, the whole size
+    sta W0+1                         // W0 = the end of its RS less one slot
     lda RV
     sta (W0),y
     iny
     lda RV+1
     sta (W0),y                       // RS: [root scope]
-    iny                              // Y = ZPO_RSP
-    .errorif ZPO_RSP != 2, "task_boot1: RSP is the second cell"
-    jsr _tb1_w0                      // RSP
-    ldy #ZPO_RV
-    lda #<NONE
+    iny
+    .errorif ZPO_RSP != 2, "task_boot1: Y is at RSP's cell here"
+    lda W0
     sta (W3),y
     iny
-    lda #>NONE
+    lda W0+1
+    sta (W3),y                       // RSP
+    ldy #ZPO_ROOT
+    lda RV
     sta (W3),y
-    ldy #ZPO_SCOPE
-    jsr _tb1_rv                      // CURRENT_SCOPE
-    jsr _tb1_rv                      // ROOT_SCOPE
+    iny
+    lda RV+1
+    sta (W3),y                       // ROOT_SCOPE
     ldy #$FE                         // its first turn "returns" into the entry
     lda #<(task1_entry-1)
     sta (W2),y
@@ -303,22 +271,10 @@ task_boot1:
     sta ts_hwsp
     inc ts_two                       // it exists: schedulable, a GC root
     rts
-// _tb1_w0 / _tb1_rv — the context image's word at Y := W0 / RV; Y += 2.
-_tb1_rv:
-    ldx #RV
-    .byte $2C
-_tb1_w0:
-    ldx #W0
-    lda $00,x
-    sta (W3),y
-    iny
-    lda $01,x
-    sta (W3),y
-    iny
-    rts
 
 // task1_entry — task 1's first instruction. Its console starts blank (the
-// hidden cells were never written), then it is a shell like task 0.
+// hidden cells were never written; screen_clear uses no stack), then it is a
+// shell like task 0: shell_run begins with task_ground.
 task1_entry:
     jsr screen_clear
     jmp shell_run
@@ -376,76 +332,71 @@ _tpn_done:
 // -----------------------------------------------------------------------------
 // The task context: everything outside the stacks that belongs to one task
 // and lives at a fixed address, so a switch swaps it with the resting task's
-// copy in the rest image. `_ts_ctx_tab` IS the definition — add a segment
-// here and it is carried along. The image is contiguous from IMG_ZPSAVE on,
-// in table order.
+// copy in the rest image. The three loops of _ts_ctx_swap ARE the definition
+// — one per segment, and a new segment is a new loop (and a new IMG_* row in
+// defs.asm). The image is contiguous from IMG_ZPSAVE on:
+//   ZP $02-$1F   stack pointers, SB / LH, RV, the W/B file      (IMG_ZPSAVE)
+//   ZP $31-$47   RV2, the lexer, the cursor, the scopes, …
+//   indent_stack the lexer's non-ZP state, LEX_AUX_N bytes      (IMG_INDENT)
 //
 // ($08/$09 is SB, a per-task plugin register, and must round-trip intact.
-// TB_PTR is outside every segment, so the swap never clobbers a live cell.)
+// TB_PTR is outside every segment, so the swap never clobbers a live cell.
+// The W/B file travelling here is what keeps a caller's registers across a
+// wait: kbd_getchar and SLEEP need no frame for it.)
 // -----------------------------------------------------------------------------
-_ts_ctx_tab:
-    .word ZPS_R1_LO
-    .byte ZPS_R1_HI - ZPS_R1_LO      // ZP $02-$1F: stack pointers, W/B file, …
-    .word ZPS_R2_LO
-    .byte ZPS_R2_HI - ZPS_R2_LO      // ZP $31-$47: RV2, lexer, scopes, …
-    .word indent_stack
-    .byte LEX_AUX_N                  // the lexer's non-ZP state      (IMG_INDENT)
-_ts_ctx_tab_end:
 .label IMG_CTX_N = IMG_SIZE - IMG_ZPSAVE                             // 71
 .errorif IMG_INDENT != IMG_ZPSAVE + ZPS_N, "IMG_INDENT must follow the ZP image"
 .errorif IMG_INDENT + LEX_AUX_N != IMG_SIZE, "IMG_SIZE is the HW image plus the context image"
-.errorif IMG_CTX_N > 255, "context image: Y indexes it"
+.errorif IMG_CTX_N > 128, "_ts_ctx_swap: Y counts the image down to bpl"
+.errorif ZPS_R2_LO < ZPS_R1_N, "_ts_ctx_swap: the second range is addressed as (base - offset),y"
 
-// _ts_ctx_swap — swap the live context with the one in the rest image. Run
-// before the critical section (jsr-clean). The cells it works with are
-// outside every segment. Clobbers A, X, Y, TB_PTR.
+// _ts_ctx_swap — swap the live context with the one in the rest image, from
+// its last byte down. Y is the offset into the image all the way; each loop
+// addresses its segment as (address - the segment's offset),y, and X carries
+// the byte across. No stack (FSP itself is among the cells), no memory cell
+// of its own. Clobbers A, X, Y, TB_PTR.
 _ts_ctx_swap:
     lda ts_img_lo
     sta TB_PTR
     ldx ts_img_hi
     inx
     stx TB_PTR+1                     // TB_PTR = the context image
-    ldy #0                           // offset into the image
-    ldx #0                           // offset into the table
-_tsc_seg:
-    lda _ts_ctx_tab,x
-    sta _tsc_get + 1
-    sta _tsc_put + 1
-    lda _ts_ctx_tab + 1,x
-    sta _tsc_get + 2
-    sta _tsc_put + 2
-    lda _ts_ctx_tab + 2,x
-    sta _tsc_n
-    stx _tsc_x
-    ldx #0
-_tsc_get:
-    lda $FFFF,x                      // (operand patched: the segment)
-    sta _tsc_t
+    ldy #IMG_CTX_N - 1
+!:                                   // the lexer's non-ZP state
+    ldx indent_stack - ZPS_N,y
     lda (TB_PTR),y
-_tsc_put:
-    sta $FFFF,x                      // (operand patched)
-    lda _tsc_t
+    sta indent_stack - ZPS_N,y
+    txa
     sta (TB_PTR),y
-    iny
-    inx
-    cpx _tsc_n
-    bne _tsc_get
-    ldx _tsc_x
-    inx
-    inx
-    inx
-    cpx #_ts_ctx_tab_end - _ts_ctx_tab
-    bne _tsc_seg
+    dey
+    cpy #ZPS_N
+    bcs !-
+!:                                   // ZP $31-$47
+    ldx ZPS_R2_LO - ZPS_R1_N,y
+    lda (TB_PTR),y
+    sta ZPS_R2_LO - ZPS_R1_N,y
+    txa
+    sta (TB_PTR),y
+    dey
+    cpy #ZPS_R1_N
+    bcs !-
+!:                                   // ZP $02-$1F
+    ldx ZPS_R1_LO,y
+    lda (TB_PTR),y
+    sta ZPS_R1_LO,y
+    txa
+    sta (TB_PTR),y
+    dey
+    bpl !-
     rts
-_tsc_t:   .byte 0
-_tsc_n:   .byte 0
-_tsc_x:   .byte 0
 
 // -----------------------------------------------------------------------------
 // task_switch — serve a pending console switch, then give the other task its
 // turn if it can run; otherwise return at once. Every yield point comes
-// through here (parser_stmt preemption, kbd_getchar, SLEEP), so the screen
-// follows CON_VIS within a statement of the chord.
+// through here (parser_stmt preemption, kbd_getchar, SLEEP), and the chord
+// and F8 end the slice (TASK_SWITCH_PENDING), so the screen follows CON_VIS
+// within a statement of the key. The request is consumed here, whoever
+// called and whether or not the other task runs.
 //
 // The switch is a swap with the rest image, which holds the other task:
 //   1. the context. The four LEX_* payload pointers are absolute addresses
@@ -458,24 +409,26 @@ _tsc_x:   .byte 0
 //      IRQ mid-swap would push onto the stack being exchanged. S is moved to
 //      the deeper top FIRST: an NMI (RESTORE) is not masked by sei and pushes
 //      at S — there it lands below every live byte of both stacks.
+// ts_cur changes as soon as the choice is made: nothing between there and
+// the rts reads it (no output, and no interrupt handler looks at it).
 // The incoming task starts a full slice: a yield hands over the rest of the
 // outgoing one, not its leftovers.
 // -----------------------------------------------------------------------------
 task_switch:
+    lda #0
+    sta TASK_SWITCH_PENDING          // the request is served
     jsr con_service
     jsr ts_pick_next
     bne !+
     rts
 !:
-    stx ts_next
+    stx ts_cur                       // the other task, from here on
     jsr _lex_to_offsets
     jsr _ts_ctx_swap
     jsr _lex_from_offsets
     lda #TASK_SLICE_TICKS
     sta TASK_TICKS
-    lda #0
-    sta TASK_SWITCH_PENDING
-    ldx ts_next
+    ldx ts_cur
     jsr _tb_set_floor                // the stack guards follow the task
     lda ts_img_lo
     sta TB_PTR
@@ -493,23 +446,22 @@ task_switch:
     txs                              // S = the deeper top
     txa
     tay
-_tsw_swap:
     iny
-    beq _tsw_done
+    beq _tsw_done                    // both stacks empty
+_tsw_swap:
     lda $0100,y
     tax
     lda (TB_PTR),y
     sta $0100,y
     txa
     sta (TB_PTR),y
-    jmp _tsw_swap
+    iny
+    bne _tsw_swap
 _tsw_done:
     ldx ts_hwsp
     lda ts_sp_tmp
     sta ts_hwsp                      // the image now holds the outgoing task
     txs
-    lda ts_next
-    sta ts_cur
     cli
     rts
 
@@ -560,33 +512,35 @@ _tgma_kr:
     dex
     bpl _tgma_kr
     rts
-// GC_END = the end of task X's RS. Clobbers A, Y, W0.
+// GC_END = the end of task X's RS: its block's end. Clobbers A.
 _tgma_end:
-    lda #0
-    jsr _tb_end
-    lda W0
+    lda t_blk_lo,x
     sta GC_END
-    lda W0+1
+    clc
+    lda t_blk_hi,x
+    adc #>TASK_BLOCK_SIZE
     sta GC_END+1
     rts
 
 // =============================================================================
-// SLEEP(N) → NONE — wait for N jiffies (1/60 s); the IRQ counts down, and
-// the other task runs meanwhile. N is taken as a 16-bit count (low word of
-// the int). SLEEP(0) just gives way once. RUN/STOP ends it.
+// SLEEP(N) → NONE — wait for N jiffies (1/60 s), N = 0..65535 (anything else
+// is ERR_OVERFLOW; a BOOL counts as 1 / 0); the IRQ counts down, and the
+// other task runs meanwhile. SLEEP(0) just gives way once. RUN/STOP ends it.
+// No frame: the argument is read before the wait, and the caller's register
+// file comes back with the task (the context swap).
 // =============================================================================
 builtin_sleep:
-    jsr preamble_call_1_1_w0
-    cmp #TYPE_INT
+    jsr args1
+    jsr int_load_a                   // B0..B3 = N
+    lda B2
+    ora B3
     beq !+
-    jmp panic_type
+    jmp panic_overflow               // negative, or more than a word
 !:
     ldx ts_cur
-    ldy #H_PTR
-    lda (W0),y
+    lda B0
     sta t_wake_lo,x
-    iny
-    lda (W0),y
+    lda B1
     sta t_wake_hi,x
 _bsl_loop:
     jsr task_switch
@@ -597,4 +551,4 @@ _bsl_loop:
     jsr task_brk_check               // (panic_break cancels the sleep)
     jmp _bsl_loop
 _bsl_done:
-    jmp postamble_return_none
+    jmp rv_none

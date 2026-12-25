@@ -12,9 +12,9 @@
 // configuration — the bitmap, which belongs to neither task: both draw into
 // the same one. GFX_VIS is the view the user wants, VIC_ON the one that is
 // applied (view_apply, screen.asm); the consoles go on living under the
-// bitmap. Two keys, two bytes, both written by the IRQ and served by
-// con_service at the next task_switch — a statement boundary or a wait,
-// never inside the IRQ:
+// bitmap. Two keys, two bytes, both written by the IRQ — which also ends the
+// running task's slice — and served by con_service at the next task_switch:
+// a statement boundary or a wait, never inside the IRQ:
 //   CTRL+C=  con_next: the other console (CON_VIS ^= 1), and the text view;
 //   F8       the bitmap on / off (GFX_VIS ^= 1), over whichever console.
 //
@@ -29,16 +29,17 @@
 #importonce
 #import "defs.asm"
 #import "sys.inc"
-#import "stacks.asm"
-#import "preamble.asm"
 
 // -----------------------------------------------------------------------------
 // con_next — CON_VIS := the other console, shown: the chord leaves the
-// bitmap view. Two bytes: called from the IRQ. Clobbers A.
+// bitmap view. Three bytes — the third is the request for a task_switch, so
+// the running task serves it at its next statement, not at the end of its
+// slice. Called from the IRQ. Clobbers A.
 // -----------------------------------------------------------------------------
 con_next:
     lda ts_two
     beq con_open                     // (rts) task 1 is not there yet
+    sta TASK_SWITCH_PENDING          // (non-zero)
     lda #0
     sta GFX_VIS
     lda CON_VIS

@@ -161,6 +161,8 @@ def test_f8_toggles_the_bitmap_view_in_the_graphics_config(h):
     _f8(h)
     assert _gfx(h, "GFX_VIS") == 1 and m[0xC6] == 0     # consumed
     assert m[0xD011] == 0x1B and _gfx(h, "VIC_ON") == 0  # the IRQ writes no register
+    assert _gfx(h, "TASK_SWITCH_PENDING") != 0          # ... and ends the slice: the
+    m[h.sym["TASK_SWITCH_PENDING"]] = 0                 # view follows at the next statement
     _f8(h)
     assert _gfx(h, "GFX_VIS") == 0
 
@@ -168,6 +170,7 @@ def test_f8_toggles_the_bitmap_view_in_the_graphics_config(h):
 def test_f8_is_eaten_in_the_text_config(h):
     _f8(h)
     assert _gfx(h, "GFX_VIS") == 0 and h.mpu.memory[0xC6] == 0
+    assert _gfx(h, "TASK_SWITCH_PENDING") == 0          # nothing to serve
 
 
 def test_f8_leaves_what_was_typed_before_it(h):

@@ -396,7 +396,7 @@ free (`ERR_STACK` otherwise) — one block per call; the framed kernel
 routines a payload calls after it check for themselves. `plugins/edit.asm` is the worked
 example: 87 bytes — the clipboard and a few scalars; what its inner loops
 work on (six pointers into the text) stays in the ZP registers, which the
-framed kernel calls it makes (`SYS_KBD_GETCHAR`, `SYS_HEAP_REALLOC`) keep.
+kernel calls it makes (`SYS_KBD_GETCHAR`, `SYS_HEAP_REALLOC`) keep.
 
 ### Long-lived state: kernel root slots and fixed RAM
 

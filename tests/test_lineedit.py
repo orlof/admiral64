@@ -581,6 +581,7 @@ def test_editor_has_no_fixed_cells(h):
     """The line and the editor's state used to be fixed cells swapped on
     every task switch. They are on FS and in the register file now."""
     assert not [n for n in h.sym if n.startswith("repl_")]
-    before = bytes(h.mpu.memory[0x033C:0x037C])             # the old repl_line_buf
+    before = bytes(h.mpu.memory[0x033C:0x037C])             # the old repl_line_buf (from
+                                                            # $0376: t_blk, set at boot)
     _drive_read_line(h, [ord(c) for c in "SOME TEXT"] + [PET_UP], hist=[b"ENTRY"])
     assert bytes(h.mpu.memory[0x033C:0x037C]) == before

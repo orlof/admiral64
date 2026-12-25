@@ -4,13 +4,14 @@ from __future__ import annotations
 
 from conftest import free_list
 
+KROOTS = 0x02D0                  # sys.inc (a .const: not in the symbol file)
+
 
 def _slot(h, n):
-    return h.sym["KROOTS_BASE"] + 2 * n
+    return KROOTS + 2 * n
 
 
 def test_root_slots_are_fixed_ram_and_zeroed_at_boot(h):
-    assert h.sym["KROOTS_BASE"] == 0x02D0
     for n in range(4):
         h.write_word(_slot(h, n), 0xBEEF)
     h.call("task_init")

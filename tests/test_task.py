@@ -106,16 +106,40 @@ def test_boot1_builds_task1_in_the_rest_image(h):
     ctx = img + IMG_ZPSAVE
     root = root_scope(h, 1)
     assert h.mpu.memory[root + 6] == 0x26                      # a TYPE_DICT
-    assert h.read_word(ctx + 0) == blk + TB_FS_SIZE            # FSP: empty FS
-    assert h.read_word(ctx + 4) == blk + TB_FS_SIZE            # FP
     assert h.read_word(ctx + 2) == blk + TASK_BLOCK_SIZE - 2   # RSP: [root scope]
-    assert h.read_word(ctx + 47) == root and h.read_word(ctx + 49) == root
-    assert h.read_word(ctx + 12) == h.sym["NONE"]              # RV
+    assert h.read_word(blk + TASK_BLOCK_SIZE - 2) == root      # ... its GC root
+    assert h.read_word(ctx + 49) == root                       # ROOT_SCOPE
     assert h.read_word(img + 0xFE) == h.sym["task1_entry"] - 1
     assert mem(h, "ts_hwsp") == 0xFD
-    # everything else in the context is zero: a clean lexer, an empty editor
-    seeded = {0, 1, 2, 3, 4, 5, 12, 13, 47, 48, 49, 50}
+    # everything else in the context is zero — no source, a clean lexer: the
+    # stacks and the current scope are task_ground's, at the first turn
+    seeded = {2, 3, 49, 50}
     assert all(h.mpu.memory[ctx + i] == 0 for i in range(71) if i not in seeded)
+
+
+def test_task1_gets_its_ground_state_at_its_first_turn(h):
+    """task_boot1 seeds no FSP / FP / CURRENT_SCOPE: task1_entry reaches
+    task_ground (shell_run) before anything uses a stack. Seen from the rest
+    image once task 1 has run and sleeps: its stacks are in its own block,
+    its scope a child of its root."""
+    boot1(h, 'X = 5\nSLEEP(30000)\n')
+    turn(h)
+    blk, ctx = task_blk(h, 1), rest_image(h) + IMG_ZPSAVE
+    fsp, rsp, fp = (h.read_word(ctx + o) for o in (0, 2, 4))
+    assert blk + FS_MARGIN <= fsp <= fp <= blk + TB_FS_SIZE
+    assert blk + TB_FS_SIZE < rsp < blk + TASK_BLOCK_SIZE
+    root = root_scope(h, 1)
+    assert h.read_word(ctx + 49) == root and h.read_word(ctx + 47) not in (0, root)
+    assert lines(h, 1) == []                                   # its console was cleared
+
+
+def test_task1_survives_a_collection_before_its_first_turn(h):
+    """Between task_boot1 and its first turn the root scope lives on the one
+    RS slot the image's RSP points at."""
+    boot1(h, 'CURSOR(0, 4)\nPRINT "ALIVE"\n' + 'SLEEP(30000)\n')
+    _eval(h, 'J = "X" * 300\nJ = 0\nMEM()\nK = "Z" * 200\n0', max_steps=20_000_000)
+    turn(h)
+    assert text(con_rows(h, 1)[4]) == "ALIVE"
 
 
 def test_task1_runs_its_shell_on_a_blank_console_of_its_own(h):
@@ -259,13 +283,36 @@ def test_line_editor_is_not_in_the_context(h):
     """A line being edited used to be 71 bytes of every context swap (the
     buffer and the editor's cells). It lies on its task's FS now, the state
     in the register file — which the swap carries anyway: the context is the
-    zero-page file and the lexer's indent cells, nothing else."""
-    sym = h.sym
-    tab, end = sym["_ts_ctx_tab"], sym["_ts_ctx_tab_end"]
+    zero-page file and the lexer's indent cells, nothing else. Found by what
+    a swap changes below $0400, for two different images."""
+    boot1(h)
     m = h.mpu.memory
-    segs = [(h.read_word(a), m[a + 2]) for a in range(tab, end, 3)]
-    assert segs == [(0x02, 0x1E), (0x31, 0x17), (sym["indent_stack"], 18)]
-    assert sum(n for _, n in segs) == IMG_SIZE - 0x100 == 71
+    img = rest_image(h) + IMG_ZPSAVE
+    ind = h.sym["indent_stack"]
+    changed = set()
+    for fill in (0x5A, 0xA5):
+        for i in range(71):
+            m[img + i] = fill
+        before = bytes(m[0:0x400])
+        h.call("_ts_ctx_swap")
+        changed |= {a for a in range(0x400) if m[a] != before[a]}
+        assert bytes(m[img:img + 30]) == before[0x02:0x20]         # the image, in order
+        assert bytes(m[img + 30:img + 53]) == before[0x31:0x48]
+        assert bytes(m[img + 53:img + 71]) == before[ind:ind + 18]
+        h.call("_ts_ctx_swap")                                     # and back
+    changed -= {0x4D, 0x4E} | set(range(0x100, 0x200))             # TB_PTR, the harness's stack
+    assert changed == set(range(0x02, 0x20)) | set(range(0x31, 0x48)) | set(range(ind, ind + 18))
+    assert len(changed) == IMG_SIZE - 0x100 == 71
+
+
+def test_context_swap_cost(h):
+    """Three plain loops, 27-29 cycles a byte (it was a patched table loop at
+    39): about 2 000 cycles of every switch."""
+    boot1(h)
+    c0 = h.mpu.processorCycles
+    h.call("_ts_ctx_swap")
+    assert h.mpu.processorCycles - c0 < 2_100
+    h.call("_ts_ctx_swap")
 
 
 def test_two_inputs_at_once_keep_their_own_lines(hd):
@@ -324,7 +371,8 @@ def test_hw_stack_swap_is_nmi_safe(h, deeper):
     for _ in range(5_000_000):
         if h.mpu.pc == sentinel + 1:
             break
-        if h.mpu.pc == store and mem(h, "ts_cur") == 0:        # the way out
+        if h.mpu.pc == store and mem(h, "ts_cur") == 1:        # the way out (ts_cur
+                                                               # is the new task by now)
             assert h.mpu.sp == lowest, f"S=${h.mpu.sp:02X}, deeper top ${lowest:02X}"
             assert h.mpu.y > h.mpu.sp
             stores += 1
@@ -752,3 +800,156 @@ def test_runaway_code_ends_in_err_brk_and_the_shell_goes_on(hd):
     rows = [text(r) for r in con_rows(h, 0)]
     assert "?ERR 09" in rows and rows[rows.index("?ERR 09") + 1] == "?SH"
     assert h.read_word(FSP_ZP) == h.fs_end and m.sp >= 0xFD
+
+
+# --- the review round (2026-12-25) -------------------------------------------------
+# Nothing of the scheduler in the PRG image, one place for the ground state,
+# no frame where the context swap already keeps the register file, SLEEP's
+# argument, the request flag.
+
+ERR_OVERFLOW = 0x03
+ERR_TYPE = 0x05
+T_TABLES, T_TABLES_END = 0x0376, 0x0396          # task.asm (the datasette buffer)
+_BYTES = ["ts_cur", "ts_sp_tmp", "TASK_SWITCH_PENDING", "TASK_TICKS", "CBM_LAST",
+          "STOP_LAST", "ts_hwsp", "ts_two"]
+_PER_TASK = ["t_shell_retry", "t_wake_lo", "t_wake_hi", "t_brk", "t_kwait"]
+
+
+def test_scheduler_variables_are_outside_the_prg_image(h):
+    for name in _BYTES + _PER_TASK + ["t_blk_lo", "t_blk_hi", "fs_floor", "rs_floor"]:
+        assert T_TABLES <= h.sym[name] < T_TABLES_END, name
+    assert h.sym["GFX_VIS"] == T_TABLES_END - 2 and h.sym["GFX_CONFIG"] == T_TABLES_END
+
+
+def test_task_init_clears_the_scheduler_whatever_was_there(h):
+    """A warm boot (BITMAP) comes through task_init with the cells of the
+    session before: every one of them is set here, none by the PRG's fill."""
+    m = h.mpu.memory
+    set_at_boot = bytes(m[T_TABLES:h.sym["T_CLEAR"]])          # t_blk, the floors: task_boot0's
+    for a in range(h.sym["T_CLEAR"], T_TABLES_END):
+        m[a] = 0xEE
+    m[h.sym["GFX_CONFIG"]] = 0x77
+    h.call("task_init")
+    assert bytes(m[h.sym["T_CLEAR"]:T_TABLES_END]).replace(b"\x06", b"\x00", 1) == bytes(
+        T_TABLES_END - h.sym["T_CLEAR"])
+    assert mem(h, "TASK_TICKS") == 6                           # TASK_SLICE_TICKS
+    assert bytes(m[T_TABLES:h.sym["T_CLEAR"]]) == set_at_boot
+    assert m[h.sym["GFX_CONFIG"]] == 0x77                      # not task_init's
+    m[h.sym["GFX_CONFIG"]] = 0
+
+
+@pytest.mark.parametrize("task", [0, 1])
+def test_tb_stacks_sets_three_pointers_and_nothing_else(h, task):
+    m = h.mpu.memory
+    for a in range(0x02, 0x20):
+        m[a] = 0xC0 + a
+    h.call("_tb_stacks", x=task, y=0x77)
+    blk = task_blk(h, task)
+    assert h.read_word(FSP_ZP) == h.read_word(0x06) == blk + TB_FS_SIZE
+    assert h.read_word(RSP_ZP) == blk + TASK_BLOCK_SIZE
+    assert bytes(m[0x08:0x20]) == bytes(0xC0 + a for a in range(0x08, 0x20))   # W0 too
+    assert (h.mpu.x, h.mpu.y) == (task, 0x77)
+    h.call("_tb_stacks", x=0)                                  # (back on task 0's)
+
+
+def test_task_switch_consumes_the_request_when_it_stays(h):
+    """parser_stmt only polls the flag; task_switch clears it — also when the
+    other task cannot run, or does not exist."""
+    poke(h, "TASK_SWITCH_PENDING", 1)
+    turn(h)
+    assert mem(h, "TASK_SWITCH_PENDING") == 0
+    boot1(h, 'SLEEP(30000)\n')
+    turn(h)                                                    # task 1 sleeps
+    poke(h, "TASK_SWITCH_PENDING", 1)
+    _eval(h, 'X = 1\nX = 2\n0')                               # a statement boundary
+    assert mem(h, "TASK_SWITCH_PENDING") == 0 and mem(h, "ts_cur") == 0
+
+
+def _frames(h, src):
+    """Entries of the preamble family while src runs."""
+    entries = {a for n, a in h.sym.items() if n.startswith("preamble") or n == "_preamble_call"}
+    h.rs_push(__import__("test_str").place_str(h, h.scratch, list(src.encode("ascii"))))
+    for b in (0xFF, 0xFE):
+        h.mpu.memory[0x0100 + h.mpu.sp] = b
+        h.mpu.sp = (h.mpu.sp - 1) & 0xFF
+    h.mpu.pc = h.sym["parser_eval"]
+    n = 0
+    for _ in range(2_000_000):
+        if h.mpu.pc == 0xFFFF:
+            return n
+        n += h.mpu.pc in entries
+        h.mpu.step()
+    raise TimeoutError
+
+
+def test_sleep_builds_no_frame(h):
+    assert _frames(h, 'X = 1\nSLEEP(0)\nSLEEP(0)\n') == _frames(h, 'X = 1\n')
+
+
+@pytest.mark.parametrize("arg", ["-1", "65536", "70000", "-65536", "2147483647"])
+def test_sleep_takes_a_word_of_jiffies(h, arg):
+    """The count is 0..65535. The low word of anything else used to be
+    slept: SLEEP(-1) was 18 minutes."""
+    assert _panic(h, f"SLEEP({arg})\n") == ERR_OVERFLOW
+    assert mem(h, "t_wake_lo", 0) == 0 and mem(h, "t_wake_hi", 0) == 0   # nothing was started
+
+
+@pytest.mark.parametrize("arg", ['"1"', "NONE", "[1]", "(1,)"])
+def test_sleep_of_a_non_integer_is_a_type_error(h, arg):
+    assert _panic(h, f"SLEEP({arg})\n") == ERR_TYPE
+
+
+def test_sleep_of_a_float_is_a_type_error(hfp):
+    assert _panic(hfp, "SLEEP(1.5)\n") == ERR_TYPE
+
+
+def test_sleep_counts_both_bytes_down(h):
+    """300 jiffies = $012C: the high byte is part of the count (and TRUE is
+    one jiffy, as a BOOL is 1 wherever an integer is read)."""
+    run_preempted(h, 'SLEEP(300)\nSLEEP(TRUE)\nCURSOR(0, 3)\nPRINT "W"\n', every=200, ticks=True)
+    assert text(con_rows(h, 0)[3]) == "W"
+    seen = []
+    orig = h.mpu.memory[h.sym["t_wake_hi"]]
+    h.rs_push(__import__("test_str").place_str(h, h.scratch, list(b"SLEEP(65535)\n")))
+    for b in (0xFF, 0xFE):
+        h.mpu.memory[0x0100 + h.mpu.sp] = b
+        h.mpu.sp = (h.mpu.sp - 1) & 0xFF
+    h.mpu.pc = h.sym["parser_eval"]
+    for _ in range(200_000):
+        if h.mpu.pc == h.sym["_bsl_loop"]:
+            break
+        h.mpu.step()
+    assert (mem(h, "t_wake_lo", 0), mem(h, "t_wake_hi", 0)) == (0xFF, 0xFF) and orig == 0
+
+
+def test_key_wait_builds_no_frame_and_keeps_the_register_file(h):
+    """kbd_getchar used to open a frame to keep its caller's W/B across the
+    wait. Nothing in it writes them, and across a task switch they travel in
+    the context: the frame (20 bytes of FS, ~680 cycles a key) kept nothing."""
+    _stub_getin_queue(h, bytes([0, 0, ord("A")]))
+    m = h.mpu.memory
+    for a in range(0x10, 0x20):
+        m[a] = 0xC0 + a
+    fsp, rsp = h.read_word(FSP_ZP), h.read_word(RSP_ZP)
+    for a in range(fsp - 64, fsp):
+        m[a] = 0xEE
+    h.call("kbd_getchar")
+    assert h.mpu.a == ord("A")
+    assert bytes(m[0x10:0x20]) == bytes(0xC0 + a for a in range(0x10, 0x20))
+    assert (h.read_word(FSP_ZP), h.read_word(RSP_ZP)) == (fsp, rsp)
+    assert bytes(m[fsp - 64:fsp]) == bytes([0xEE]) * 64        # FS was not written
+    assert mem(h, "t_kwait", 0) == 0
+
+
+def test_key_wait_keeps_the_register_file_across_task_switches(h):
+    """The same with task 1 running between the polls (a real swap of the
+    context each way)."""
+    _stub_getin_queue(h, bytes([0, 0, 0, 0, ord("B")]))
+    boot1(h, 'I = 0\nWHILE I < 3:\n  SLEEP(0)\n  I += 1\nCURSOR(0, 2)\nPRINT I\nSLEEP(30000)\n')
+    m = h.mpu.memory
+    for a in range(0x10, 0x20):
+        m[a] = 0xA0 + a
+    h.call("kbd_getchar", max_steps=5_000_000)
+    assert h.mpu.a == ord("B") and mem(h, "ts_cur") == 0
+    assert bytes(m[0x10:0x20]) == bytes(0xA0 + a for a in range(0x10, 0x20))
+    assert text(con_rows(h, 1)[2]) == "3"                      # task 1 did run meanwhile
