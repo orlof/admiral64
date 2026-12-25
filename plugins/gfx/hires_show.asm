@@ -22,7 +22,7 @@ lib_base:
 // bitmap view is (GFX_MODE) and asks for it (GFX_VIS) — the registers follow
 // at the caller's next yield point, within a time slice. The view changes
 // only when the caller's task has the keyboard; from the other shell SHOW
-// sets the mode and the user gets there with F8. Nothing in the text
+// sets the mode and the user gets there with F5. Nothing in the text
 // configuration: there is no bitmap.
 HIRES_SHOW:
         lda GFX_CONFIG

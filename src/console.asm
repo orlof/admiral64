@@ -12,18 +12,19 @@
 // configuration — the bitmap, which belongs to neither task: both draw into
 // the same one. GFX_VIS is the view the user wants, VIC_ON the one that is
 // applied (view_apply, screen.asm); the consoles go on living under the
-// bitmap. Two keys, two bytes, both written by the IRQ — which also ends the
-// running task's slice — and served by con_service at the next task_switch:
-// a statement boundary or a wait, never inside the IRQ:
-//   CTRL+C=  con_next: the other console (CON_VIS ^= 1), and the text view;
-//   F8       the bitmap on / off (GFX_VIS ^= 1), over whichever console.
+// bitmap. Two keys, two bytes, both written by the IRQ — which takes the key
+// out of the key buffer and ends the running task's slice — and served by
+// con_service at the next task_switch: a statement boundary or a wait, never
+// inside the IRQ:
+//   F7   con_next: the other console (CON_VIS ^= 1), and the text view;
+//   F5   the bitmap on / off (GFX_VIS ^= 1), over whichever console.
 //
 // Keyboard: the task of CON_VIS is the only one that reads keys
 // (kbd_getchar, KEY()) and the one RUN/STOP breaks — under the bitmap too:
 // it is the task of the console the bitmap was opened from.
 //
-// Until task 1 exists (ts_two; task_boot1) there is one console and the
-// chord does nothing.
+// Until task 1 exists (ts_two; task_boot1) there is one console and F7
+// does nothing.
 // -----------------------------------------------------------------------------
 
 #importonce
@@ -31,7 +32,7 @@
 #import "sys.inc"
 
 // -----------------------------------------------------------------------------
-// con_next — CON_VIS := the other console, shown: the chord leaves the
+// con_next — F7. CON_VIS := the other console, shown: the key leaves the
 // bitmap view. Three bytes — the third is the request for a task_switch, so
 // the running task serves it at its next statement, not at the end of its
 // slice. Called from the IRQ. Clobbers A.

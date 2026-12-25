@@ -20,16 +20,17 @@ lib_base:
 // ===== HIRES_PLOT(x=W1 16-bit, y=W2, mode=W3): write the pixel bit ===========
 // mode (gfx.inc, "Draw mode"): 0 clears the pixel, 1 sets it, -1 flips it.
 HIRES_PLOT:
-        ldy #0
-        lda (W3),y
+        ldx #W1
+        jsr SYS_ARG_INT         // W1 = x
+        jsr SYS_ARG_INT         // W2 = y
+        jsr SYS_ARG_INT         // W3 = mode; A = its low byte
         sta B3                  // B3 = mode
-        lda (W1),y              // x lo
+        lda W1                  // x lo
         sta B6
-        iny
-        lda (W1),y              // x hi
+        lda W1+1                // x hi
         sta B7
         ldy #0
-        lda (W2),y              // y
+        lda W2                  // y
         sta B4
         and #$07
         sta B5                  // y & 7

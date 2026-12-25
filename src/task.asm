@@ -53,11 +53,11 @@
 .const ZPO_ROOT  = ZPS_R1_N + ROOT_SCOPE - ZPS_R2_LO
 
 // The task tables — every variable of this file — live in the datasette
-// buffer (from $0376; $033C-$0375 before them is free: tape is never used),
+// buffer (from $0377; $033C-$0376 before them is free: tape is never used),
 // not in the PRG image. The first rows are set by task_boot0; task_init
 // clears the rest (from T_CLEAR), so nothing relies on an assembler zero
 // fill and a warm boot (BITMAP) starts from the same state as a cold one.
-.const T_TABLES = $0376
+.const T_TABLES = $0377
 // Addresses inside the task area, low and high bytes apart. [0] and [1] are
 // the tasks' stack blocks (X = task indexes them); [2] is the rest image and
 // [3] the hidden console's cells less SCREEN_BASE: what screen.asm adds to a
@@ -79,37 +79,36 @@
 .label ts_cur      = T_CLEAR + 0     // the running task: 0 or 1
 .label ts_sp_tmp   = T_CLEAR + 1     // task_switch: the outgoing task's S
 // Preemption request: set by the IRQ — the slice is over, or the user asked
-// for another console or view (con_next, F8) — and polled by parser_stmt at
+// for another console or view (F7, F5: keyboard.asm) — and polled by parser_stmt at
 // every statement boundary; task_switch consumes it.
 .label TASK_SWITCH_PENDING = T_CLEAR + 2
 // Ticks left in the current slice (defs.asm TASK_SLICE_TICKS; IRQ counts down).
 .label TASK_TICKS  = T_CLEAR + 3
-// IRQ edge latches: the CTRL+C= chord level (console switch) and the
-// RUN/STOP level seen by the previous tick (a press requests one break).
-.label CBM_LAST    = T_CLEAR + 4
-.label STOP_LAST   = T_CLEAR + 5
+// The IRQ's edge latch: the RUN/STOP level seen by the previous tick (a
+// press requests one break).
+.label STOP_LAST   = T_CLEAR + 4
 // Shell-restart guard, per task (see shell_run): set when SH is started,
 // cleared when THAT task reaches an interactive key wait.
-.label t_shell_retry = T_CLEAR + 6
+.label t_shell_retry = T_CLEAR + 5
 // t_wake = jiffies left in SLEEP (the IRQ counts it down; 0 = awake).
-.label t_wake_lo   = T_CLEAR + 8
-.label t_wake_hi   = T_CLEAR + 10
+.label t_wake_lo   = T_CLEAR + 7
+.label t_wake_hi   = T_CLEAR + 9
 // t_brk = break request: non-zero → ERR_BREAK at the task's next statement
 // boundary or wait loop (task_brk_check). The IRQ sets it on a RUN/STOP
 // press, for the task of the shown console.
-.label t_brk       = T_CLEAR + 12
+.label t_brk       = T_CLEAR + 11
 // t_kwait = the task gave way inside kbd_getchar. It is then runnable only
 // while its console is the shown one (ts_pick_next). Set around that one
 // task_switch call, so it is never left behind.
-.label t_kwait     = T_CLEAR + 14
-.label ts_hwsp     = T_CLEAR + 16    // byte: S of the resting task
-.label ts_two      = T_CLEAR + 17    // byte: 0 until task 1 exists (task_boot1)
+.label t_kwait     = T_CLEAR + 13
+.label ts_hwsp     = T_CLEAR + 15    // byte: S of the resting task
+.label ts_two      = T_CLEAR + 16    // byte: 0 until task 1 exists (task_boot1)
 // The view (sys.inc; console.asm): GFX_VIS and VIC_ON are cleared with the
 // tables — a boot starts on the text view, which screen_init applies. The
 // cells after them (GFX_CONFIG, the bitmap view's description) are not: they
 // are set by cold / BITMAP and by _heap_apply, before task_init runs.
-.const T_TABLES_END = T_CLEAR + 20   // $0396; then GFX_CONFIG.., free from $039A
-.errorif GFX_VIS != T_CLEAR + 18 || VIC_ON != T_CLEAR + 19 || GFX_CONFIG != T_TABLES_END, "sys.inc's view cells follow the task tables: task_init clears GFX_VIS and VIC_ON, not GFX_CONFIG"
+.const T_TABLES_END = T_CLEAR + 19   // $0396; then GFX_CONFIG.., free from $039A
+.errorif GFX_VIS != T_CLEAR + 17 || VIC_ON != T_CLEAR + 18 || GFX_CONFIG != T_TABLES_END, "sys.inc's view cells follow the task tables: task_init clears GFX_VIS and VIC_ON, not GFX_CONFIG"
 .errorif indent_stack < T_TABLES_END || indent_stack + LEX_AUX_N > $03FC, "the lexer's indent state (lexer.asm) must follow the task tables inside the datasette buffer"
 
 // _tb_set_floor — fs_floor / rs_floor of task X: the block's base +
@@ -202,6 +201,8 @@ task_init:
     bpl !-
     lda #TASK_SLICE_TICKS
     sta TASK_TICKS
+    lda #KBD_ROOM + 1                // the key buffer's eleventh place: the
+    sta KBD_XMAX                     // system keys' way in (defs.asm KBD_*)
     rts
 
 // -----------------------------------------------------------------------------
@@ -393,9 +394,9 @@ _ts_ctx_swap:
 // -----------------------------------------------------------------------------
 // task_switch — serve a pending console switch, then give the other task its
 // turn if it can run; otherwise return at once. Every yield point comes
-// through here (parser_stmt preemption, kbd_getchar, SLEEP), and the chord
-// and F8 end the slice (TASK_SWITCH_PENDING), so the screen follows CON_VIS
-// within a statement of the key. The request is consumed here, whoever
+// through here (parser_stmt preemption, kbd_getchar, SLEEP), and F7 and F5
+// end the slice (TASK_SWITCH_PENDING), so the screen follows CON_VIS and
+// GFX_VIS within a statement of the key. The request is consumed here, whoever
 // called and whether or not the other task runs.
 //
 // The switch is a swap with the rest image, which holds the other task:

@@ -150,19 +150,17 @@ _is_seq_type:
 // -----------------------------------------------------------------------------
 array_index:
     jsr int_index_w1_b5b6        // B5:B6 = its low 16 bits; ERR_TYPE unless an INT
-    jsr deref_W0_to_W2           // A:X = O_LEN
-    pha
-    ldy #2                       // the high 16 bits must be all 0 or all 1
-    lda (W1),y
-    iny
-    cmp (W1),y
+    sty W2                       // the high 16 bits must be all 0 or all 1:
+    cmp W2                       // its two bytes are the same ...
     bne _aidx_bad
-    tay
-    pla                          // A = O_LEN low
-    cpy #0
+    pha
+    jsr deref_W0_to_W2           // A:X = O_LEN
+    tay                          // Y = O_LEN low
+    pla
     beq _aidx_unsigned
-    iny
-    bne _aidx_bad                // high word neither 0 nor $FFFF
+    cmp #$FF                     // ... and 0 or $FF
+    bne _aidx_bad
+    tya
     clc                          // negative: index += O_LEN
     adc B5
     sta B5
@@ -173,6 +171,7 @@ array_index:
 _aidx_bad:
     jmp panic_index
 _aidx_unsigned:
+    tya
     clc                          // O_LEN - 1 - index borrows when index >= O_LEN
     sbc B5
     txa
@@ -197,8 +196,7 @@ _aidx_ok:
 array_slice:
     ldy #4
     jsr rs_peek_at_w0            // W0 = the sequence
-    ldy #H_TYPE
-    lda (W0),y
+    jsr w0_type
     jsr _is_seq_type
     bne _asl_type
     sta B7                       // its type
@@ -274,12 +272,10 @@ seq_part:
 //   out: B5:B6 = the bound as an element position 0..len.
 //   clobbers: A, Y. (X is kept: builtin_str_find.)
 _asl_bound:
-    jsr int_index_w1_b5b6        // B5:B6 = low 16 bits; ERR_TYPE unless an INT
-    ldy #3
-    lda (W1),y                   // top byte of the 32-bit value
-    bmi _aslb_neg
-    dey
-    ora (W1),y                   // high word != 0 → far beyond the end
+    jsr int_index_w1_b5b6        // B5:B6 = low 16 bits, Y / A = bytes 2 / 3;
+    bmi _aslb_neg                // ERR_TYPE unless an INT
+    bne _aslb_len                // high word != 0 → far beyond the end
+    cpy #0
     bne _aslb_len
     lda B5
     cmp B0
@@ -294,9 +290,9 @@ _aslb_len:
 _aslb_done:
     rts
 _aslb_neg:
-    dey
-    and (W1),y
-    cmp #$FF                     // high word must be $FFFF, else far below 0
+    iny                          // high word must be $FFFF, else far below 0
+    bne _aslb_zero
+    cmp #$FF
     bne _aslb_zero
     clc                          // bound += len
     lda B5
@@ -729,11 +725,10 @@ array_merge:
     // The two types must be one, and a sequence's: B6 = it, the result's
     // type. (type_class: a number's class is no sequence.)
     jsr rs_peek2_w0_w1           // W0 = a, W1 = b
-    ldy #H_TYPE
-    lda (W0),y
+    jsr w0_type
     jsr type_class
     sta B6
-    lda (W1),y
+    jsr w1_type
     jsr type_class
     cmp B6
     bne _amrg_type
@@ -808,8 +803,7 @@ array_repeat_f:
 array_repeat:
     jsr rs_peek2_w0_w1           // W0 = the sequence, W1 = n
     jsr int_load_b               // B4..B7 = n
-    ldy #H_TYPE
-    lda (W0),y
+    jsr w0_type
     jsr _is_seq_type
     bne _amrg_type
     pha

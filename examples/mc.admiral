@@ -1,6 +1,6 @@
 # MC - multicolor 160x200 bitmap (needs BITMAP(TRUE) first).
 #   M = LOAD("MC")
-#   M.SHOW()                            the bitmap is multicolor; show it (F8 hides / shows)
+#   M.SHOW()                            the bitmap is multicolor; show it (F5 hides / shows)
 #   M.COLOR(C00=.., C01=.., C10=.., C11=..)   the four ink colours (00 is the
 #                                       background), each for the whole picture
 #   M.PLOT(X=80, Y=100, INK=2)          fat pixel (x 0..159, ink 0..3)

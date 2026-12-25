@@ -259,8 +259,7 @@ _r_rts:
 print_value:
     jsr out_screen
     jsr rs_pop_w0
-    ldy #H_TYPE
-    lda (W0),y
+    jsr w0_type
     cmp #TYPE_STR
     beq out_bytes
     // fall through
@@ -278,8 +277,7 @@ print_value:
 //   ERR_TYPE for a type that has no text (the lazy and internal ones).
 // -----------------------------------------------------------------------------
 render:
-    ldy #H_TYPE
-    lda (W0),y
+    jsr w0_type
     cmp #TYPE_INT
     beq _r_int
     cmp #TYPE_STR

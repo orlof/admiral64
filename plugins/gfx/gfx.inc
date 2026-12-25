@@ -10,9 +10,13 @@
 //
 // CALL convention (the TYPE_CODE ABI, parser.asm _llp_code_call): after the
 // SYS_LENTER signature, W0 = this routine's own entry address. Args (up to 5)
-// arrive as handle addresses in W1, W2, W3, B0:B1, B2:B3 ($12..$1B). An inline
-// int's value bytes live AT the handle, so (W1),0 is the first arg's low byte;
-// a 16-bit x is (W1),0/1. Return: C clear -> W0 is a 16-bit int result; C set
+// arrive as value words in W1, W2, W3, B0:B1, B2:B3 ($12..$1B): a handle, or
+// a small INT (an odd word — defs.asm, "Value words"), so nothing is read
+// through one as it comes. An integer argument goes through SYS_ARG_INT
+// first (X = the register's address; it leaves the low 16 bits of the value
+// in the register, the low byte in A and X at the next register — a row of
+// `jsr SYS_ARG_INT` takes the arguments in order; ERR_TYPE unless an INT).
+// A string argument is a handle. Return: C clear -> W0 is a 16-bit int result; C set
 // -> W0 is a handle. These routines all end `clc / rts` (result ignored by
 // the Admiral-level wrappers). Routines may clobber W0..W3 / B0..B7 / A / X /
 // Y. They write plain RAM ($01=$34); the TEXT routines bank in char ROM.
@@ -30,7 +34,7 @@
 // VIC register, the CIA2 bank bits or colour RAM. The SHOW routines set
 // GFX_MODE and ask for the view in GFX_VIS, MC_COLOR leaves ink 3 in
 // GFX_INK3, and the kernel applies it all at the next yield point. The
-// bitmap is one, shared by both tasks; F8 shows and hides it.
+// bitmap is one, shared by both tasks; F5 shows and hides it.
 //
 // Position-independence: only relative branches internally (bra() from
 // pic.inc for the unconditional ones); the DRAW routines reach their >127-byte

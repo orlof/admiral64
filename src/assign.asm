@@ -147,8 +147,9 @@ _ev_tup_rts:
 //   TYPE_REF    the attribute along the prototype chain; NONE when absent
 //   TYPE_SUB    sub_read
 //   TYPE_TUPLE with FLAG_LAZY: its items are forced in place, the flag goes
-//   anything else is a value already: 16 cycles of tests, nothing touched
-//   but A and Y.
+//   anything else is a value already — a small INT (an odd word) by its
+//   bit 0, before anything is read through it —: a few tests, nothing
+//   touched but A and Y.
 //
 //   clobbers (a lazy handle only): W0..W3, B0..B6. B7 is kept.
 // A REF / SUB / NAME is read without being rooted: nothing allocates before
@@ -159,8 +160,7 @@ eval_top:
     .errorif TYPE_SUB != TYPE_REF + 1 || TYPE_NAME != TYPE_REF + 2, "eval: REF, SUB, NAME must be consecutive"
     .errorif TYPE_TUPLE > TYPE_REF, "eval: TYPE_TUPLE must be below TYPE_REF"
     jsr rs_peek_rv
-    ldy #H_TYPE
-    lda (RV),y
+    jsr rv_type
     cmp #TYPE_TUPLE
     beq _et_force
     cmp #TYPE_REF
@@ -182,6 +182,9 @@ eval:
     jsr rs_pop_rv
 eval_rv:
     .errorif H_FLAGS != H_TYPE + 1, "eval_rv: H_FLAGS follows H_TYPE"
+    lda RV
+    lsr
+    bcs _ev_rts                      // a small INT: a value, and no handle
     ldy #H_TYPE
     lda (RV),y
     cmp #TYPE_TUPLE
@@ -211,8 +214,7 @@ eval_rv:
 //   the byte is read, so nothing needs rooting.
 // -----------------------------------------------------------------------------
 sub_read:
-    ldy #H_TYPE
-    lda (W0),y
+    jsr w0_type
     cmp #TYPE_DICT
     beq _sr_dict
     cmp #TYPE_STR
@@ -266,8 +268,7 @@ _sr_str:
 sub_write:
     ldy #4
     jsr rs_peek_at_w0                // W0 = the container
-    ldy #H_TYPE
-    lda (W0),y
+    jsr w0_type
     cmp #TYPE_DICT
     bne !+
     jmp dict_set_x                   // RS is [dict, key, value] already
@@ -306,8 +307,7 @@ assign:
     .errorif (TYPE_REF & 1) != 0 || TYPE_SUB != TYPE_REF + 1, "assign: REF / SUB differ in bit 0 only"
     ldy #2
     jsr rs_peek_at_w0                // W0 = the target
-    ldy #H_TYPE
-    lda (W0),y
+    jsr w0_type
     cmp #TYPE_NAME
     beq _as_name
     cmp #TYPE_TUPLE
@@ -362,8 +362,7 @@ _as_arity:
 
 _as_tuple:
     jsr rs_peek_w1                   // W1 = the value
-    ldy #H_TYPE
-    lda (W1),y
+    jsr w1_type
     cmp #TYPE_TUPLE
     beq !+
     cmp #TYPE_LIST

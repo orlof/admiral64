@@ -43,7 +43,7 @@ kbd_getchar_spin:
     // RUN/STOP pressed at an idle prompt stayed latched and broke the NEXT
     // command instead.
     jsr task_brk_check
-    // The chord may have given this task the keyboard since the last
+    // F7 may have given this task the keyboard since the last
     // task_switch (it ran on, hidden): its cells are not in $0400 yet.
     jsr con_service
     ldx ts_cur
@@ -79,7 +79,8 @@ kbd_getin:
 
 // -----------------------------------------------------------------------------
 // irq_handler — the 60 Hz timer interrupt, and what it carries: RUN/STOP, the
-// console chord, the time slice, the SLEEP timers, the KERNAL's key scan, F8.
+// time slice, the SLEEP timers, the KERNAL's key scan, the system's two keys
+// (F5 = the bitmap view, F7 = the other console).
 // Two ways in (boot points both vectors here, admiral.asm):
 //
 //   irq_handler — $FFFE in RAM ($01 = MEM_NORMAL / MEM_IO: no KERNAL). The
@@ -133,7 +134,6 @@ irq_kernal:
     sta $DC00                         // PRA = select row 7
     lda $DC01                         // PRB pin state
     eor #$FF                          // invert: pressed-bit becomes 1
-    tax                               // X = pressed bits (bit7=STOP, bit5=C=, bit2=CTRL)
     and #$80                          // keep only bit 7 → $80 if pressed
     cmp STOP_LAST
     beq _irq_stop_same                // same level as last tick: no change
@@ -143,28 +143,9 @@ irq_kernal:
     sta t_brk,y                       // press: break the shown console's task
 _irq_stop_same:
 
-    // The CTRL+C= chord shows the other console (con_next flips CON_VIS and
-    // leaves the bitmap view; the screen follows at the next task_switch).
-    // CTRL and C= sit in matrix row 7 (bit 2 = CTRL, bit 5 = C=), so the read
-    // above covers them. Modifiers alone produce no PETSCII — nothing lands
-    // in the key buffer. The same edge latch as RUN/STOP, through CBM_LAST:
-    // the level is $24 (both down) or 0.
-    txa
-    and #$24
-    cmp #$24
-    beq !+
-    lda #0
-!:
-    cmp CBM_LAST
-    beq _irq_cbm_same
-    sta CBM_LAST
-    bcc _irq_cbm_same                 // a release
-    jsr con_next
-_irq_cbm_same:
-
     // Preemptive multitasking time-slice: every TASK_SLICE_TICKS ticks,
-    // request a task switch at the next statement boundary (the chord above
-    // and F8 below make the same request at once). task_switch
+    // request a task switch at the next statement boundary (F5 and F7 below
+    // make the same request at once). task_switch
     // returns at once when the other task cannot run (it waits for a key on
     // the hidden console, or sleeps), so an idle shell costs next to nothing.
     dec TASK_TICKS
@@ -190,29 +171,48 @@ _irq_wake_next:
     dex
     bpl _irq_wake
 
-    jsr KERNAL_SCNKEY                 // populate $0277 buffer for kbd_getchar
+    jsr KERNAL_SCNKEY                 // one new key at most, appended at KBD_BUF
 
-    // F8 = the bitmap view on / off (console.asm). SCNKEY appends at most
-    // one PETSCII byte to the buffer at $0277 (count at $C6) and this runs
-    // after every scan, so a new F8 ($8C) is the buffer's last byte. It is
-    // taken out — what was typed before it stays — and flips GFX_VIS, in the
-    // graphics configuration only: without it there is no bitmap to show
-    // (F8 is the system's key in either configuration: no program gets it).
-    // Two bytes — the view and the request for a task_switch (con_service).
-    ldx $C6
-    beq _irq_no_f8
-    lda $0277 - 1,x
-    cmp #$8C
-    bne _irq_no_f8
-    dec $C6
+    // The system's two keys (console.asm): F5 = the bitmap view on / off,
+    // F7 = the other console. SCNKEY appends at most one PETSCII byte to the
+    // key buffer and this runs after every scan, so a new one is the buffer's
+    // last byte. It is taken out — what was typed before it stays — in either
+    // configuration and with one task or two: no program gets these keys.
+    // (The function keys do not repeat, so a held key is one press.)
+    //
+    // The buffer has one place more than a program can use (KBD_XMAX =
+    // KBD_ROOM + 1, task_init), so the two get through when a busy program
+    // has left ten keys unread — the moment to look at the other console.
+    // Any other key that lands in that place is dropped, as the KERNAL would
+    // have dropped it.
+    ldx KBD_N
+    beq _irq_keys_done
+    sec
+    lda KBD_BUF - 1,x
+    sbc #KEY_F5                       // 0 = F5, 1 = F7, 2.. = any other key
+    cmp #2
+    bcc _irq_take
+    cpx #KBD_ROOM + 1
+    bcc _irq_keys_done                // an ordinary key, and room for it
+_irq_take:
+    dec KBD_N
+    lsr                               // F5: A = 0, C = 0. F7: A = 0, C = 1
+    bne _irq_keys_done                // the key past the tenth: dropped
+    bcs _irq_f7
+    // F5 flips GFX_VIS, in the graphics configuration only: without it
+    // there is no bitmap to show. Two bytes — the view and the request for
+    // a task_switch (con_service): the view follows at the next statement.
     lda GFX_CONFIG
-    beq _irq_no_f8
-    sta TASK_SWITCH_PENDING           // (non-zero) the slice ends: the view
-                                      // follows at the next statement
+    beq _irq_keys_done
+    sta TASK_SWITCH_PENDING           // (non-zero)
     lda GFX_VIS
     eor #1
     sta GFX_VIS
-_irq_no_f8:
+    bcc _irq_keys_done                // (always: C is the lsr's)
+_irq_f7:
+    jsr con_next                      // CON_VIS ^= 1 and the same request
+_irq_keys_done:
+    .errorif KEY_F7 != KEY_F5 + 1, "irq_handler tells F5 from F7 by one subtraction"
 
     lda $DC0D                         // ack CIA1 timer-A IRQ source
     pla

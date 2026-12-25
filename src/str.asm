@@ -77,8 +77,7 @@ str_alloc_1_b0:
 //   clobbers: A, X, Y.
 // -----------------------------------------------------------------------------
 str_pair:
-    ldy #H_TYPE
-    lda (W1),y
+    jsr w1_type
     cmp #TYPE_STR
     beq !+
     jmp panic_type

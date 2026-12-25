@@ -1,6 +1,6 @@
 # TEXT - leave the bitmap view from a program: back to the text console.
 #   LOAD("TEXT").SHOW()
-# What F8 does from the keyboard. Like the other SHOWs it changes the view
+# What F5 does from the keyboard. Like the other SHOWs it changes the view
 # only for the shell that has the keyboard.
 # _SHOW is a TYPE_CODE plugin (plugins/gfx/text_show.asm). This file is packed
 # as a serialized object (OBJECT_EXAMPLES in the Makefile): tools/pack_object.py

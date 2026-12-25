@@ -106,15 +106,18 @@ dict_search:
 //        its bytes, B6 = 0; any other type as its handle, B6 != 0).
 //        clobbers: A, X, Y, W3.
 dict_key:
-    ldy #H_TYPE
-    lda (W1),y
+    jsr w1_type                  // (a small INT is a key like any number)
     cmp #TYPE_STR
     beq _dk_str
     cmp #TYPE_NAME
     beq _dk_str
     lda W1
-    ldx W1+1
-    bne _dk_set                  // always; Y = H_TYPE != 0: val_cmp decides
+    ldx W1+1                     // Y = H_TYPE != 0: val_cmp decides
+_dk_set:
+    sta W2
+    stx W2+1
+    sty B6
+    rts
 _dk_str:
     jsr deref_W1_to_W3           // W3 = the key's bytes, A:X = their length
     sta B0
@@ -122,11 +125,7 @@ _dk_str:
     lda W3
     ldx W3+1
     ldy #0
-_dk_set:
-    sta W2
-    stx W2+1
-    sty B6
-    rts
+    beq _dk_set                  // always
 
 _df_miss:                        // (here: within a branch of the loop's top)
     lda W0
@@ -192,6 +191,9 @@ _df_loop:
     stx W3                       // W3 = the stored key
     lda B6
     bne _df_generic
+    txa
+    lsr
+    bcs _df_upper                // a small INT: a number, below the key
     ldy #H_TYPE
     lda (W3),y
     cmp #TYPE_STR                // (a stored key is never a TYPE_NAME: assign)
@@ -319,8 +321,9 @@ dict_proto:
     ldx W0+1
     jsr dict_chain
     beq !+
-    jmp dict_val            // RV = the value; Z clear (a handle's high
-!:                               // byte is never 0)
+    jsr dict_val                 // RV = the value — any word: a small INT's
+    lda #1                       // high byte may be 0, so Z is cleared here
+!:
     rts
 
 // -----------------------------------------------------------------------------
@@ -384,8 +387,7 @@ _dc_dict:
     beq _dc_rts
     jsr dict_val            // RV = the linked value
     // Only a dict is a link (`LOCALS()["^"] = 5` is none).
-    ldy #H_TYPE
-    lda (RV),y
+    jsr rv_type
     cmp #TYPE_DICT
     bne _dc_end
     dec _dc_links

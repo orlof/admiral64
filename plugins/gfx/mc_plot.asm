@@ -27,12 +27,12 @@ lib_base:
 //   pixel bit-field = bits at position (3 - (x & 3)) * 2 within the byte
 MC_PLOT:
         // Read args.
-        ldy #0
-        lda (W1),y              // x_mc (0..159)
+        ldx #W1
+        jsr SYS_ARG_INT         // x_mc (0..159)
         sta B6
-        lda (W2),y              // y    (0..199)
+        jsr SYS_ARG_INT         // y    (0..199)
         sta B4
-        lda (W3),y              // ink  (0..3: the low two bits)
+        jsr SYS_ARG_INT         // ink  (0..3: the low two bits)
         and #$03
         sta B7
 

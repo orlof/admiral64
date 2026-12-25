@@ -42,11 +42,15 @@ lib_base:
 //   W3 (lo)  = the pen's part of the row (after the string is dereferenced).
 //   B6:B7    = PETSCII->screen offset table pointer (set once at entry).
 HIRES_TEXT:
-        // 0) The modes, before B0 and B2 (their handles) are reused.
-        ldy #0
-        lda (B0),y
+        // 0) The integer arguments: their value words → their values. The
+        // modes are taken at once, before B0 and B2 are reused.
+        ldx #W1
+        jsr SYS_ARG_INT              // W1 = col
+        jsr SYS_ARG_INT              // W2 = row
+        ldx #B0
+        jsr SYS_ARG_INT              // A = mode
         sta B4
-        lda (B2),y
+        jsr SYS_ARG_INT              // A = bgmode
         sta B5
 
         // 1) Compute the PETSCII table address inside this blob (PI: blob can
@@ -60,10 +64,9 @@ HIRES_TEXT:
         sta B7
 
         // 2) Read COL, ROW. Compute W0 = bitmap base for (col, row).
-        ldy #0
-        lda (W1),y                   // col (0..39)
+        lda W1                       // col (0..39)
         sta B0                       // stash col
-        lda (W2),y                   // row (0..24)
+        lda W2                       // row (0..24)
         asl                           // *2 = word index into YTBL
         tax
         lda YTBL,x

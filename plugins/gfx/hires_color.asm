@@ -19,14 +19,16 @@ lib_base:
 
 // ===== HIRES_COLOR(fg=W1, bg=W2): fill matrix with (fg<<4)|bg ================
 HIRES_COLOR:
-        ldy #0
-        lda (W1),y              // fg
+        ldx #W1
+        jsr SYS_ARG_INT         // W1 = fg
+        jsr SYS_ARG_INT         // W2 = bg
+        lda W1                  // fg
         asl
         asl
         asl
         asl
-        sta B4                  // B4 = fg<<4 (avoid clobbering W2 = bg arg)
-        lda (W2),y              // bg
+        sta B4                  // B4 = fg<<4
+        lda W2                  // bg
         and #$0F
         ora B4
         sta B4                  // B4 = color byte

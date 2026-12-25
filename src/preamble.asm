@@ -307,9 +307,7 @@ preamble_call_1_1_w0:
     jsr _preamble_call
     ldy #ARGV_Y0
     jsr arg_get_w0
-    ldy #H_TYPE                  // most callers dispatch on the type next
-    lda (W0),y
-    rts
+    jmp w0_type                  // most callers dispatch on the type next
 
 preamble_call_2_2_w0_w1:
     ldx #2

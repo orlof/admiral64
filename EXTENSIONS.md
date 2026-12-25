@@ -27,13 +27,16 @@ from disk. `TYPE_CODE` records saved under an older framing fail with
 
 - **`code`** — any `TYPE_CODE` value. Admiral SMC-patches a JSR with the
   payload's first byte and jumps to it.
-- **`arg1..arg6`** — 0 to 6 positional arguments. Each argument's **handle
-  address** is placed in one of the ZP registers below.
+- **`arg1..arg6`** — 0 to 6 positional arguments. Each argument's **value
+  word** is placed in one of the ZP registers below: a handle address (even),
+  or — for an integer -16384..16383 — the odd word `2n + 1`, which is the
+  value itself and no address (see "Reading arguments").
 - **Returns** — end with `clc; rts` and the 16-bit value in `W0` (zero-
-  extended to a non-negative inline integer 0..65535), or `sec; rts` with a
-  handle address in `W0` to return that value verbatim. A set carry with a
-  non-handle in `W0` panics `ERR_TYPE` — so always `clc` before a plain
-  return; carry is otherwise whatever your last instruction left.
+  extended to a non-negative integer 0..65535), or `sec; rts` with a value
+  word in `W0` — a handle address, or an argument handed straight back — to
+  return that value verbatim. A set carry with anything else in `W0` panics
+  `ERR_TYPE` — so always `clc` before a plain return; carry is otherwise
+  whatever your last instruction left.
 
 | Slot | Holds |
 |------|-------|
@@ -70,18 +73,31 @@ BASIC FP workspace (`$57-$70`) are load-bearing. Staying inside `W`/`B`/`A`/`X`/
 
 ### Reading arguments
 
-Each arg slot holds the **handle address** of the argument. How you read the
-data depends on the argument's type:
+Each arg slot holds the argument's **value word**. A value word is a handle
+address — always even — or a *small INT*: an integer -16384..16383 is the odd
+word `2n + 1` and has no handle at all (0 is `$0001`, 1 is `$0003`, -1 is
+`$FFFF`). **Never read through a slot before you know it is a handle**: the
+odd words point into zero page.
 
-- **Integer** — the value lives *inline* in the handle: 4 little-endian bytes at
-  `(slot)+0..3` (low byte first). For a small int just read the low byte:
+- **Integer** — call `SYS_ARG_INT` (`$08B9`, slot 51 of the jump table) with
+  `X` = the slot's zero-page address. It replaces the word in the slot with
+  the integer's low 16 bits — whichever form the integer came in — and returns
+  the low byte in `A` and `X` moved on to the next slot, so consecutive
+  integer arguments are a row of calls. Anything that is no INT is `ERR_TYPE`.
+  It clobbers `Y` and allocates nothing.
 
   ```asm
-  ldy #0
-  lda (W1),y          ; low byte of int arg 1
+  ldx #W1             ; $12
+  jsr SYS_ARG_INT     ; W1 = arg 1 (16 bits), A = its low byte, X = W2
+  jsr SYS_ARG_INT     ; W2 = arg 2
   ```
 
-- **String** (or list/dict/tuple) — the handle's first two bytes are a pointer
+  (Before small INTs an argument was always a handle and the value was read at
+  `(slot),y`. A blob written that way must be changed: its slots now hold odd
+  words for most integers.)
+
+- **String** (or list/dict/tuple) — a handle (test bit 0 of the slot's low byte
+  if the caller may pass anything). The handle's first two bytes are a pointer
   to the heap object; the object's payload starts `O_HEADER` (2) bytes in, with
   a 16-bit length at offset 0:
 
@@ -96,7 +112,7 @@ data depends on the argument's type:
 ### Returning a value
 
 Leave a 16-bit result in `W0` (`$10` lo, `$11` hi) and `RTS`. The dispatcher
-reads it and hands back a non-negative inline int. If your routine is a pure
+reads it and hands back a non-negative integer. If your routine is a pure
 side-effect (e.g. plotting a pixel), wrap the user-facing method body to
 discard the result — see how the wrappers in `examples/hires.admiral` end with
 `RETURN NONE` to keep the shell quiet.
@@ -167,19 +183,22 @@ F = CODE("\xA9\x2A\x85\x10\xA9\x00\x85\x11\x60")
 F()                          -- 42
 ```
 
-**Double an int argument** — `arg1` is in `W1`:
+**Double an int argument** — `arg1`'s value word is in `W1`; `SYS_ARG_INT`
+(`$08B9`) makes it the integer and leaves the low byte in `A`:
 
 ```
-;  LDY #0 ; LDA ($12),Y ; ASL ; STA $10 ; LDA #0 ; STA $11 ; RTS
-F = CODE("\xA0\x00\xB1\x12\x0A\x85\x10\xA9\x00\x85\x11\x60")
+;  LDX #$12 ; JSR $08B9 ; ASL ; STA $10 ; LDA #0 ; STA $11 ; RTS
+F = CODE("\xA2\x12\x20\xB9\x08\x0A\x85\x10\xA9\x00\x85\x11\x60")
 F(21)                        -- 42
 ```
 
-**Add two int arguments** — `arg1` in `W1`, `arg2` in `W2`:
+**Add two int arguments** — `arg1` in `W1`, `arg2` in `W2` (the second call
+finds `X` at `W2` already):
 
 ```
-;  LDY #0 ; LDA ($12),Y ; CLC ; ADC ($14),Y ; STA $10 ; LDA #0 ; STA $11 ; RTS
-F = CODE("\xA0\x00\xB1\x12\x18\x71\x14\x85\x10\xA9\x00\x85\x11\x60")
+;  LDX #$12 ; JSR $08B9 ; JSR $08B9 ; LDA $12 ; CLC ; ADC $14 ; STA $10 ;
+;  LDA #0 ; STA $11 ; RTS
+F = CODE("\xA2\x12\x20\xB9\x08\x20\xB9\x08\xA5\x12\x18\x65\x14\x85\x10\xA9\x00\x85\x11\x60")
 F(30, 12)                    -- 42
 ```
 
@@ -251,10 +270,10 @@ There is one bitmap and both shells share it: either can draw into it and
 neither owns it. What the VIC shows — a text console or the bitmap — is the
 user's choice, and the kernel applies it:
 
-- **F8** shows / hides the bitmap, over whichever console you are on. The
+- **F5** shows / hides the bitmap, over whichever console you are on. The
   keyboard and RUN/STOP stay with that console's shell while the bitmap is
   up, so a drawing program can read keys.
-- **CTRL+C=** always goes to a console: from the bitmap, to the other one.
+- **F7** always goes to a console: from the bitmap, to the other one.
 - An error (a RUN/STOP break too) in the shell that has the keyboard brings
   its console back.
 - `SHOW()` of a library selects the mode and — when its shell is the one
@@ -307,7 +326,7 @@ Two ways to invoke each operation:
 ```
 BITMAP(TRUE)                 -- enter the graphics config (do this first)
 H = LOAD("HIRES")            -- mono 320x200 — file IS the dict, no ()
-H.SHOW()                     -- the bitmap is hi-res, and on show (F8 hides it)
+H.SHOW()                     -- the bitmap is hi-res, and on show (F5 hides it)
 H.COLOR(FG=1, BG=6)          -- kwarg form, shell-quiet
 H.CLEAR()                    -- zero the bitmap   (CLS is a reserved word)
 H.PLOT(X=160, Y=100, MODE=1) -- MODE: 1 sets the pixel, 0 clears it, -1 flips it
@@ -319,7 +338,7 @@ H.TEXT(COL=5, ROW=3, S="HELLO", MODE=1, BGMODE=0)
                              -- BGMODE for the rest of its cell: 1 sets,
                              -- 0 clears, -1 leaves what is there (a text
                              -- does not flip). 1 and 0: an opaque letter
-LOAD("TEXT").SHOW()          -- back to the text console (what F8 does)
+LOAD("TEXT").SHOW()          -- back to the text console (what F5 does)
 ```
 
 Multicolor (160×200, 4 colors per cell — `00`=`$D021` bg, `01`/`10` from the
@@ -440,8 +459,8 @@ with, is kept in the table and does nothing.)
 1. Define `lib_base:` as the first label, holding the `jsr SYS_LENTER`.
 2. Call the kernel **only** through the `SYS_*` jump-table slots and read
    kernel statics only through the `SYSD_*` directory and the fixed RAM
-   constants (`src/sys.inc`, table at `$0810-$08B8` — fixed, append-only;
-   51 slots). Six slots are retired (4, 8, 37, 42, 44, 47 — once
+   constants (`src/sys.inc`, table at `$0810-$08BB` — fixed, append-only;
+   52 slots). Six slots are retired (4, 8, 37, 42, 44, 47 — once
    `SYS_POSTAMBLE_ARG0_RV`, `SYS_ARG_GET_RV`, `SYS_DICT_GET`,
    `SYS_LIST_GET`, `SYS_LIST_LEN`, `SYS_FS_PUSH_AX`):
    they have no name in `sys.inc` and end in `ERR_NAME`. Slot 47 pushed an
@@ -456,6 +475,16 @@ with, is kept in the table and does nothing.)
 4. Structure: `#import "defs.asm"`, `"sys.inc"`, `"pic.inc"`, the
    `cmdLineVars` base preamble, and the 3-byte header — copy the top of
    `plugins/sort.asm`.
+5. **A value word is not always a handle.** An argument, a list / tuple /
+   dict slot and anything a kernel slot returns in `RV` is a value word: 0
+   (empty), an even handle address, or an odd word — a small INT, `2n + 1`
+   for -16384..16383, with no object behind it. Test bit 0 before reading a
+   type through a word (`plugins/sort.asm`, `plugins/edit.asm`), take an
+   integer argument with `SYS_ARG_INT`, and leave everything else to the
+   kernel: `SYS_VAL_CMP`, `SYS_VAL_TRUTHY` and the container slots take
+   either form. `SYSD_INT0` / `SYSD_INT1` hold the value words of 0 and 1
+   (`$0001`, `$0003`), `SYS_ALLOC_INLINE_INT` returns the small form
+   whenever the value fits.
 
 Build: `python3 tools/build_plugin.py plugins/foo.asm build/plugin_foo.bin`
 

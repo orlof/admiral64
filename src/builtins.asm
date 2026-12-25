@@ -98,9 +98,7 @@ args1:
     lda #1
     jsr argc_is
     jsr rs_pop_w0
-    ldy #H_TYPE
-    lda (W0),y
-    rts
+    jmp w0_type
 args0:
     lda #0
 argc_is:
@@ -139,10 +137,9 @@ builtin_abs:
     jmp panic_type
 
 _babs_int:
-    ldy #3
-    lda (W0),y                   // the top byte: bit 31 is the sign
-    bpl rv_w0
     jsr int_load_a
+    lda B3                       // the top byte: bit 31 is the sign
+    bpl rv_w0
     jsr neg_b0
     jmp alloc_int_b0
 
@@ -386,10 +383,10 @@ builtin_rnd:
     jmp postamble
 
 _brnd_bounded:
-    // Normalise to RS: [args, start, end]; rnd(end) = rnd(INT_0, end).
+    // Normalise to RS: [args, start, end]; rnd(end) = rnd(0, end).
     cmp #2
     beq _brnd_two
-    rs_push_const(INT_0)
+    rs_push_const(SMALL_INT_0)
     jsr _brnd_push_arg0
     jmp _brnd_common
 _brnd_two:
@@ -430,8 +427,7 @@ _brnd_float:
 _brnd_push_arg0:
     arg_get(0, W0)
 _brnd_push_num:
-    ldy #H_TYPE
-    lda (W0),y
+    jsr w0_type
     cmp #TYPE_INT
     beq _brnd_num_ok
     cmp #TYPE_FLOAT
@@ -602,8 +598,7 @@ builtin_wset:
     bne _bws_done                // outside the screen
 
     arg_get(2, W0)
-    ldy #H_TYPE
-    lda (W0),y
+    jsr w0_type
     cmp #TYPE_STR
     bne _bws_done
     jsr deref_W0_to_W2
@@ -813,7 +808,7 @@ builtin_exec:
 // workspace is wiped (it's a restart) — programs/data persist on disk.
 // (Named for the VIC's bitmap mode the reservation enables; this function
 // only sets up the memory map. The restart comes up on the text view, with
-// a cleared bitmap behind it: F8 — or HIRES.SHOW() / MC.SHOW() — brings it
+// a cleared bitmap behind it: F5 — or HIRES.SHOW() / MC.SHOW() — brings it
 // on show, see "The view" in sys.inc.)
 // =============================================================================
 builtin_bitmap:
@@ -1000,8 +995,7 @@ _bin_no_prompt:
     cmp #2
     bcc _bin_edit
     jsr rs_peek_w1
-    ldy #H_TYPE
-    lda (W1),y
+    jsr w1_type
     cmp #TYPE_LIST
     beq _bin_edit
     jmp panic_type
@@ -1056,16 +1050,14 @@ w2_add_b6:
     sta W2+1
     rts
 
-// need_str_w0 / need_str_w1 — ERR_TYPE unless the handle in W0 / W1 is a
+// need_str_w0 / need_str_w1 — ERR_TYPE unless the value in W0 / W1 is a
 // TYPE_STR.
 //   clobbers: A, Y.
 need_str_w0:
-    ldy #H_TYPE
-    lda (W0),y
+    jsr w0_type
     bne _need_str                     // always (type tags are non-zero)
 need_str_w1:
-    ldy #H_TYPE
-    lda (W1),y
+    jsr w1_type
 // need_str_a — the same for a type tag in A (preamble_call_1_1_w0 leaves it).
 need_str_a:
 _need_str:
@@ -1456,8 +1448,7 @@ _bsr_done:
 // ERR_TYPE for anything else, and for an item that is not a string.
 builtin_str_join:
     jsr preamble_call_2_2_w0_w1
-    ldy #H_TYPE
-    lda (W1),y
+    jsr w1_type
     cmp #TYPE_LIST
     beq !+
     cmp #TYPE_TUPLE

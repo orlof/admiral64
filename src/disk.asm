@@ -325,16 +325,20 @@ disk_cmd:
 //                        2 * entries): value, key, value, key … from the
 //                        last entry down; an entry has no record of its own
 // A REF (2 bytes, as every word here: low byte first):
-//   0     the object of the next record nothing has referred to yet
-//   1..3  NONE, FALSE, TRUE
-//   n     the object of record n - 3 (the first record is 4), which a 0 has
-//         referred to before
+//   0        the object of the next record nothing has referred to yet
+//   odd      a small INT: the value word itself, 2n + 1 (defs.asm) — it has
+//            no record
+//   2, 4, 6  NONE, FALSE, TRUE
+//   2n       the object of record n - 3 (the first record is 8), which a 0
+//            has referred to before
 // So a record carries no number, an object met twice is one record and two
-// REFs (shared references and cycles come back as they were), and the three
-// singletons are the statics again after LOAD.
+// REFs (shared references and cycles come back as they were), the three
+// singletons are the statics again after LOAD, and an INT record is an
+// integer outside -16384..16383 (LOAD takes any: the handle it fills in was
+// referred to before its value was known).
 //
 // Both sides keep the same list — NONE, FALSE, TRUE, then the objects in
-// the order their first REF comes — and a REF n is entry n - 1 of it. LOAD
+// the order their first REF comes — and a REF 2n is entry n - 1 of it. LOAD
 // indexes it. SAVE has to find an object in it by its handle (_dk_find, a
 // linear search: N objects cost O(N^2) compares, as on the DCPU) — once per
 // child while the list is built; while the stream is written only for a
@@ -437,7 +441,8 @@ _dkn_rts:
 // _dk_seed  — RS: [list] = [NONE, FALSE, TRUE], the entries of REFs 1..3.
 // _dk_add   — append the word A:X to the list on RS top.
 // _dk_queue — append the word B0:B1 to it.
-// _dk_visit — the object B0:B1 joins the list unless it is in it.
+// _dk_visit — the object B0:B1 joins the list unless it is in it (a small
+//             INT is no object).
 //   May collect. clobbers: A, X, Y, W1 (_dk_visit: W1..W3); _dk_seed and
 //   _dk_add also B0:B1.
 _dk_seed:
@@ -462,9 +467,13 @@ _dk_queue:
     jmp list_append
 
 _dk_visit:
+    lda B0
+    lsr
+    bcs !+
     jsr rs_peek_w1
     jsr _dk_find
     bcc _dk_queue
+!:
     rts
 
 // -----------------------------------------------------------------------------
@@ -652,11 +661,17 @@ _dse_done:
     lda #0                            // the end of the stream
     jmp disk_byte_w
 
-// _dsv_ref — write the REF of the object B0:B1: 0 when it is the next entry
-// nothing has referred to (first REFs come in list order — that is how the
-// list was built), else its index + 1.
+// _dsv_ref — write the REF of the value word B0:B1: the word itself for a
+// small INT; 0 when it is the next entry nothing has referred to (first REFs
+// come in list order — that is how the list was built), else twice its
+// index + 1.
 //   clobbers: A, X, Y, W1..W3.
 _dsv_ref:
+    lda B0
+    ldx B1
+    lsr
+    lda B0
+    bcs _dsr_out
     lda B4
     cmp RV
     bne !+
@@ -689,8 +704,11 @@ _dsr_find:
     bne !+
     inc W1+1
 !:
+    lda W1+1
+    asl W1
+    rol
+    tax
     lda W1
-    ldx W1+1
 _dsr_out:
     jsr disk_byte_w
     txa
@@ -719,21 +737,24 @@ disk_load:
 //
 // `handles` (RS top) is the list of the format: NONE, FALSE, TRUE, then one
 // handle per object in the order of its first REF. A REF 0 enters an
-// inline-INT placeholder (no payload); the object's record then makes that
-// same handle what it says — an INT gets its value, anything else a payload
-// and its type — so the references made before the record hold. The list
-// is also what keeps everything loaded so far alive.
+// inline-INT placeholder (a handle with no payload: alloc_int_zbox); the
+// object's record then makes that same handle what it says — an INT gets
+// its value, anything else a payload and its type — so the references made
+// before the record hold. The list is also what keeps everything loaded so
+// far alive.
 //
-//   B6:B7 = the index of the next record's handle, B5 = TYPE, B4 = the
-//   index of the stream's object, B2:B3 = bytes / children still to read,
-//   W0 = the handle of the record.
+//   B6:B7 = the index of the next record's handle, B5 = TYPE, B2:B3 = bytes
+//   / children still to read, W0 = the handle of the record. The stream's
+//   object — its value word — waits on the HW stack.
 // -----------------------------------------------------------------------------
 disk_deserialize:
     preamble_args(0)
     jsr _dk_seed                      // RS: [handles]
-    jsr _dld_ref                      // the object: B0:B1 = its index (0..3)
-    lda B0
-    sta B4
+    jsr _dld_ref                      // W1 = the object
+    lda W1
+    pha
+    lda W1+1
+    pha
     lda #3
     sta B6
     lda #0
@@ -799,11 +820,10 @@ _dld_end:
     bne _dld_bad                      // a REF 0 whose record never came
     cpx B7
     bne _dld_bad
-    lda B4
-    ldx #0
-    jsr array_at_w
+    pla
+    sta RV+1
+    pla
     sta RV
-    stx RV+1
     jmp postamble
 _dld_bad:
     jmp disk_fail
@@ -874,8 +894,8 @@ _dld_at:
     jmp array_at_w
 
 // _dld_ref — read a REF.
-//   out: W1 = the handle it stands for, B0:B1 = that handle's index.
-//   W0 and B2..B7 are kept. clobbers: A, X, Y, W2, W3. May collect.
+//   out: W1 = the value word it stands for.
+//   W0 and B2..B7 are kept. clobbers: A, X, Y, B0:B1, W2, W3. May collect.
 _dld_ref:
     lda W0
     pha
@@ -887,20 +907,25 @@ _dld_ref:
     jsr rs0_deref_w2                  // a new object: the next entry
     sta B0
     stx B1
-    lda #0
-    jsr alloc_int_a                   // RV = the placeholder
+    jsr alloc_int_zbox                // RV = the placeholder
     jsr rs_dup
     jsr rs_push_rv
     jsr list_append                   // (rooted now)
     jmp _dlr_get
 _dlr_old:
-    lda B0                            // entry REF - 1
+    lda B0
+    ldx B1
+    lsr B1
+    ror B0                            // REF / 2; C = 1: a small INT, the
+    bcs _dlr_set                      //   word itself
+    lda B0                            // entry REF / 2 - 1
     bne !+
     dec B1
 !:
     dec B0
 _dlr_get:
     jsr _dld_at
+_dlr_set:
     sta W1
     stx W1+1
     pla

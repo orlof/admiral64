@@ -40,10 +40,16 @@ MC_TEXT:
         adc #>(_mt_petscii - MC_TEXT)
         sta B7
 
-        // BG -> pattern in B4. Do BG FIRST: it doesn't touch B3, so
-        // (B2:B3) stays a valid handle pointer for the read below.
-        ldy #0
-        lda (B2),y
+        // The integer arguments: their value words → their values.
+        ldx #W1
+        jsr SYS_ARG_INT              // W1 = col
+        jsr SYS_ARG_INT              // W2 = row
+        ldx #B0
+        jsr SYS_ARG_INT              // B0 = ink
+        jsr SYS_ARG_INT              // B2 = bg
+
+        // BG -> pattern in B4. Do BG FIRST: the ink's pattern goes to B3.
+        lda B2
         and #$03
         sta B4
         asl
@@ -57,9 +63,8 @@ MC_TEXT:
         ora B4
         sta B4
 
-        // INK -> pattern in B3. This clobbers B3 (= high byte of the BG
-        // handle pointer), which is fine — BG has already been consumed.
-        lda (B0),y
+        // INK -> pattern in B3.
+        lda B0
         and #$03
         sta B3
         asl
@@ -76,10 +81,9 @@ MC_TEXT:
         // COL, ROW into W0 = bitmap base. ROW->charrow*8 lookup; COL*8 add.
         // (MC bytes are 8 per cell same as HIRES — the doubling is only in
         // the X-pixel direction, not byte layout.)
-        ldy #0
-        lda (W1),y
+        lda W1
         sta B0                       // col (we've consumed B0:B1 as INK already)
-        lda (W2),y
+        lda W2
         asl
         tax
         lda YTBL,x

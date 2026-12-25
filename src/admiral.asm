@@ -12,16 +12,16 @@
 
 * = $0801 "Stub"
 
-// BASIC upstart stub: 10 SYS2233  → SYS $08B9 → label `cold`. The gap
-// between the stub and $08B9 holds the fixed-address system table
+// BASIC upstart stub: 10 SYS2236  → SYS $08BC → label `cold`. The gap
+// between the stub and $08BC holds the fixed-address system table
 // (systab.asm) that disk-loaded TYPE_CODE plugins link against.
-// Layout: [link $080B][line 10][SYS $9E]["2233"][eol $00][eop $00 $00].
-.byte $0B, $08, $0A, $00, $9E, $32, $32, $33, $33, $00, $00, $00
+// Layout: [link $080B][line 10][SYS $9E]["2236"][eol $00][eop $00 $00].
+.byte $0B, $08, $0A, $00, $9E, $32, $32, $33, $36, $00, $00, $00
 
 #import "systab.asm"
 
 * = SYS_TAB_END "Code"
-.if (* != $08B9) .error "kernel code must start at $08B9 (BASIC stub SYS target)"
+.if (* != $08BC) .error "kernel code must start at $08BC (BASIC stub SYS target)"
 
 // vec(addr, target) — point the vector at `addr` to `target`.
 .macro vec(addr, target) {
@@ -133,6 +133,7 @@ HEAP_BASE:  .word 0          // data-heap floor (alloc_init / gc_compact)
 // The rule: without the graphics mode the heap — handle table and data
 // together — is 32 KB. What the kernel and the task area (defs.asm) leave
 // between HEAP_BASE and the handle ceiling must be that much.
+.errorif ((HEAP_HANDLE_START | HEAP_HANDLE_START_GFX | TASK_AREA_SIZE | SIZEOF_HANDLE | STR_SH_NAME) & 1) != 0, "handles must be at even addresses: an odd value word is a small INT"
 .errorif HEAP_HANDLE_START - TASK_AREA_SIZE - HEAP_BASE_DEFAULT < $8000, "the text-config heap must be at least 32 KB: shrink the kernel or the task area"
 
 _heap_apply:
@@ -192,7 +193,7 @@ _ha_yloop:
 
     // The matrix $DC00-$DFE7 := $16 (high nibble white, low nibble blue per
     // 8x8 cell: fg/bg in mono, ink 1 / ink 2 in multicolor), then the bitmap
-    // $E000-$FF3F := 0 — it held heap data until now, and F8 shows it before
+    // $E000-$FF3F := 0 — it held heap data until now, and F5 shows it before
     // any program has cleared it. One run: the 24 bytes between the two are
     // nobody's. Plain RAM at $01=$34 — no banking needed.
     inx                                // X = 0

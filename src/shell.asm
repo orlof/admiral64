@@ -133,6 +133,7 @@ _sr_sh:
     rts
 
 // "SH" — the shell's name (shell_run looks it up, shell_main imports it).
+    .align 2
 STR_SH_NAME:
     .word STR_SH_NAME_OBJ
     .word 4
@@ -331,8 +332,7 @@ _err_line:
     sta W0+1
     ora W0
     beq _el_rts
-    ldy #H_TYPE
-    lda (W0),y
+    jsr w0_type
     cmp #TYPE_STR
     bne _el_rts
     jsr deref_W0_to_W2                // W2 = the text, A:X = its length

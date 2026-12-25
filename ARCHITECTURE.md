@@ -53,17 +53,17 @@ The whole kernel is one `admiral.prg` assembled from `src/admiral.asm`, which `#
 | `$0100-$01FF` | 6510 hardware stack — the *running* task's; the other task's is in the rest image |
 | `$0200-$03FF` | KERNAL workspace and vectors, with five areas of ours: `$0200-$0258` `DISK_BUF` (BASIC's input buffer: the file name or DOS command a disk operation hands to the KERNAL, which must be able to read it with its ROM banked in), `$02A8-$02C7` `OUT_BUF` (the first 32 bytes of a string being built by `STR` & co — scratch, see "The renderer"), `$02D0-$02D7` `KROOTS` (4 GC root slots), `$0300` BASIC's error vector → `fp_rom_error`, `$033C-$03DA` the datasette buffer (below) |
 | `$0400-$07E7` | VIC-II text screen (screen codes) — the console that is currently shown |
-| `$0801-$080C` | BASIC stub: `10 SYS2233` |
-| `$0810-$081F` | Plugin ABI **data directory**: addresses of `NONE`, `TRUE`, `FALSE`, `INT_0`, `INT_1` |
-| `$0820-$08B8` | Plugin ABI **jump table**: 51 three-byte `jmp` slots (`sys.inc`, `systab.asm`). Append-only |
-| `$08B9 … kernel_end` | Kernel code and its variables. Currently ends at `$5FFA` (22 523 bytes) |
-| `HEAP_BASE … NEXT_DATA` | Heap **data**, growing up. `HEAP_BASE` = `kernel_end` rounded up to a page (currently `$5F00`) |
-| `NEXT_HANDLE … ceiling − $192F` | **Handle table**, growing down |
-| `ceiling − $192F … ceiling` | The **task area** (6 447 bytes): the stacks of the two tasks, the rest image, the hidden console's cells |
+| `$0801-$080C` | BASIC stub: `10 SYS2236` |
+| `$0810-$081F` | Plugin ABI **data directory**: addresses of `NONE`, `TRUE`, `FALSE`, then the value words of 0 and 1 (`$0001`, `$0003`: small INTs, no addresses) |
+| `$0820-$08BB` | Plugin ABI **jump table**: 52 three-byte `jmp` slots (`sys.inc`, `systab.asm`). Append-only |
+| `$08BC … kernel_end` | Kernel code and its variables. Currently ends at `$5A34` (21 043 bytes) |
+| `HEAP_BASE … NEXT_DATA` | Heap **data**, growing up. `HEAP_BASE` = `kernel_end` itself, no rounding (currently `$5A34`) |
+| `NEXT_HANDLE … ceiling − $1930` | **Handle table**, growing down. Every handle is at an even address |
+| `ceiling − $1930 … ceiling` | The **task area** (6 448 bytes — 6 447 and a pad byte that keeps the handle table even): the stacks of the two tasks, the rest image, the hidden console's cells |
 | `$FFF8` | Handle ceiling in the text configuration |
 | `$FFFA-$FFFF` | The CPU's vectors, in RAM: boot sets NMI (`$FFFA`) and IRQ / BRK (`$FFFE`). The ROM's copies are used when KERNAL is banked in — they lead back to us through `$0314` / `$0316` / `$0318` — and always for RESET: a reset maps the ROM in, so `$FFFC` in RAM is never read and never set |
 
-The heap spans the RAM under BASIC ROM (`$A000`), the `$C000` gap, the RAM under I/O (`$D000`) and under KERNAL (`$E000`) — all plain RAM in the steady state. Handles and data share what is left between `HEAP_BASE` and the task area: 34 434 bytes now. **The rule: at least 32 KB in the text configuration** — an `.errorif` in `admiral.asm` fails the build when the kernel or the task area grows past it.
+The heap spans the RAM under BASIC ROM (`$A000`), the `$C000` gap, the RAM under I/O (`$D000`) and under KERNAL (`$E000`) — all plain RAM in the steady state. Handles and data share what is left between `HEAP_BASE` and the task area: 35 988 bytes now. **The rule: at least 32 KB in the text configuration** — an `.errorif` in `admiral.asm` fails the build when the kernel or the task area grows past it.
 
 `BITMAP(TRUE)` restarts the system with the ceiling at `$DC00` (`HEAP_HANDLE_START_GFX`), leaving `$DC00-$FFFF` to a colour matrix, an 8000-byte bitmap and a row table for the graphics libraries (`plugins/gfx/`). `_heap_apply` moves the ceiling (`GFX_CONFIG`), builds the row table, fills the matrix and clears the bitmap. Drawing is user-space code; showing the bitmap is the kernel's (see *Consoles*: the view).
 
@@ -73,9 +73,9 @@ Tape is never used, so its buffer holds state that must not depend on the PRG's 
 
 | Range | Content |
 |---|---|
-| `$033C-$0375` | Free (the line editor's buffer was here; a line being edited lies on its task's FS now) |
-| `$0376-$0381` | Set by `task_boot0`: `t_blk` (the two stack blocks, the rest image `ts_img`, the hidden console's cells `con_base`), `fs_floor` / `rs_floor` (the stack guards of the running task) |
-| `$0382-$0393` | Cleared by `task_init` — every other variable of `task.asm`, none of them in the PRG image: `ts_cur`, `ts_sp_tmp`, `TASK_SWITCH_PENDING`, `TASK_TICKS`, the IRQ's edge latches `CBM_LAST` / `STOP_LAST`, then `t_shell_retry`, `t_wake`, `t_brk`, `t_kwait` (one entry per task), `ts_hwsp`, `ts_two` |
+| `$033C-$0376` | Free (the line editor's buffer was here; a line being edited lies on its task's FS now) |
+| `$0377-$0382` | Set by `task_boot0`: `t_blk` (the two stack blocks, the rest image `ts_img`, the hidden console's cells `con_base`), `fs_floor` / `rs_floor` (the stack guards of the running task) |
+| `$0383-$0393` | Cleared by `task_init` — every other variable of `task.asm`, none of them in the PRG image: `ts_cur`, `ts_sp_tmp`, `TASK_SWITCH_PENDING`, `TASK_TICKS`, the IRQ's RUN/STOP edge latch `STOP_LAST`, then `t_shell_retry`, `t_wake`, `t_brk`, `t_kwait` (one entry per task), `ts_hwsp`, `ts_two` |
 | `$0394-$0399` | The view (`sys.inc`, an address the graphics plugins use): `GFX_VIS`, `VIC_ON` — cleared by `task_init` with the tables —, `GFX_CONFIG` (set by `cold` / `BITMAP`, survives the warm boot), `GFX_MODE`, `GFX_BG`, `GFX_INK3` (set by `_heap_apply` on a graphics boot) |
 | `$039A-$03C7` | Free |
 | `$03C8-$03D9` | The lexer's state outside zero page: `indent_stack` (16), `indent_depth`, `lex_pdepth` (per task: part of the context) |
@@ -170,6 +170,20 @@ Both stacks are guarded. FS gives out room in bulk only through `fs_carve` (a fr
 
 ## Values
 
+### Value words
+
+Whatever holds a value — a register (`W0`, `RV`), an RS entry, a slot of a list, tuple or dict — holds a 16-bit **value word**:
+
+| Word | Is |
+|---|---|
+| `0` | Nothing: an empty slot, the end of a list |
+| even, non-zero | The address of a **handle** (below). Every handle is at an even address: the table is carved in 8-byte steps from an even ceiling, the statics are `.align 2`, and `.errorif`s hold both |
+| odd | A **small INT**: `2n + 1` for n = -16384..16383 (0 is `$0001`, 1 is `$0003`, -1 is `$FFFF`). No handle, no allocation, nothing for the collector to see |
+
+Nothing may read through a value word before it knows the word is a handle. The type is asked with `w0_type` / `w1_type` / `rv_type` (handle.asm: an odd word is `TYPE_INT`, anything else `(Wn),H_TYPE`; C and X survive), never with a bare `ldy #H_TYPE / lda (W0),y`; a routine that knows it holds an object — it just allocated it, or checked its type — reads through it as before. The words `$0001..$00FF` are the integers 0..127: a zero high byte does not mean "no value" — test the whole word.
+
+A small INT is its own identity: `5 IS 5` is `TRUE` and `ID(5)` is 11. The form is decided by the value alone, in one place (`alloc_int_x`), so equal small integers are always the same word; an integer outside the range is an object as before and `70000 IS 70000` is `FALSE`. `PLANS/small-ints.md` has the design and its measurements.
+
 ### Handle (8 bytes)
 
 | Offset | Name | Meaning |
@@ -194,7 +208,7 @@ Both stacks are guarded. FS gives out room in bulk only through `fs_carve` (a fr
 
 | Tag | Value | Representation |
 |---|---|---|
-| `TYPE_INT` | `$20` | 32-bit two's complement **inline in the handle**. No data block |
+| `TYPE_INT` | `$20` | 32-bit two's complement. -16384..16383: no handle at all, the value word is `2n + 1` ("Value words"). Wider: **inline in the handle**, no data block |
 | `TYPE_STR` | `$21` | Raw bytes (PETSCII by convention). Callable: a string is a function body |
 | `TYPE_BOOL` | `$22` | The statics `TRUE` / `FALSE`; one payload byte |
 | `TYPE_NONE` | `$23` | The static `NONE` |
@@ -212,7 +226,7 @@ Both stacks are guarded. FS gives out room in bulk only through `fs_carve` (a fr
 
 ### Integers
 
-Fixed 32-bit, signed, wrapping mod 2³² — a decision recorded in `PLANS/fixed-32-integers.md`. Only division by zero traps (and a negative shift count: `ERR_OVERFLOW`); float → int conversion wraps too. An operation loads its operands into `B0..B3` and `B4..B7` (`int_load_a`, `int_load_b` — INT, or BOOL as 1/0, anything else `ERR_TYPE`), computes in place and boxes the result with `alloc_int_b0` / `alloc_int_x`, which take a handle and nothing from the data heap. Every binary operation (`int_add`, `int_sub`, `int_mul`, `int_div`, `int_mod`, `int_pow`, the bitwise ones, the shifts) builds **no frame**: `int_enter2` takes both operands off RS, and the operation runs in the caller's register file, all of which it may clobber — what the parser's LEDs want. A caller with something to keep parks it on RS (`RND`).
+Fixed 32-bit, signed, wrapping mod 2³² — a decision recorded in `PLANS/fixed-32-integers.md`. Only division by zero traps (and a negative shift count: `ERR_OVERFLOW`); float → int conversion wraps too. **An integer has two forms**: -16384..16383 is a value word of its own (above), anything wider is a `TYPE_INT` handle with the value inline. The makers pick the form by the value and every reader takes either — a handle that holds a small value is legal (`LOAD`'s placeholders are such) and equal to the word. An operation loads its operands into `B0..B3` and `B4..B7` (`int_load_a`, `int_load_b` — a small word is sign-extended, a handle copied; INT, or BOOL as 1/0, anything else `ERR_TYPE`), computes in place and returns through `alloc_int_b0` / `alloc_int_x`: a word when the result fits, else a handle — nothing from the data heap either way. `int_add` and `int_sub` add or subtract two odd words as they are (the tag bits cancel: `a + b - 1`, `a - b + 1`) and take the long way only when the 16-bit result overflows or an operand is no small word; `led_plus` jumps straight there for two small words. Every binary operation (`int_add`, `int_sub`, `int_mul`, `int_div`, `int_mod`, `int_pow`, the bitwise ones, the shifts) builds **no frame**: `int_enter2` takes both operands off RS, and the operation runs in the caller's register file, all of which it may clobber — what the parser's LEDs want. A caller with something to keep parks it on RS (`RND`).
 
 The arithmetic itself is on raw values, so a routine that multiplies or divides more than once makes one object, at its end: `mul32` (`int_mul.asm`; shift-add that stops when the multiplier runs out of bits) and `divmod32` (`int_divmod.asm`; restoring division of the magnitudes that skips the dividend's leading zero bytes, then the signs). **Division is floored**, like Python's and like the float operations: the quotient rounds toward minus infinity and the remainder has the divisor's sign (`-7 // 2` is `-4`, `-7 % 3` is `2`); `/` on two integers is the same operation. `int_div` and `int_mod` are `divmod32` plus one allocation each. `int_pow` squares through `mul32` with its running power in `OUT_BUF`; a negative exponent gives 0 (1 or -1 for those bases, `ERR_DIV_ZERO` for 0). A decimal literal is accumulated by `int_parse_dec`, in one byte while the value is below 26.
 
@@ -343,7 +357,9 @@ The routines below exist so that a sequence is written once. Reach for them befo
 | `rs_push_const_ax` (stacks) | Push an immediate word on RS |
 | `preamble_call_0_0`, `preamble_call_1_1_w0` (preamble) | Builtin openers |
 | `args0`, `args1`, `args2`, `argc_is`, `rv_w0` (builtins) | Openers of a frameless builtin: arity check, arguments off RS; RV = W0 |
-| `alloc_int_a`, `alloc_int_ax`, `alloc_int_sa` (alloc) | A new INT from A (0..255), A:X (0..65535), a signed byte in A |
+| `alloc_int_a`, `alloc_int_ax`, `alloc_int_sa` (alloc) | An INT from A (0..255), A:X (0..65535), a signed byte in A — a value word in `RV`; only A:X of `$4000` or more takes a handle |
+| `w0_type`, `w1_type`, `rv_type`, `rs_peek_w0_type` (handle) | A = the type of a value word (`TYPE_INT` for an odd one), Z by a compare of the caller's; C and X kept |
+| `arg_int_x` (int_util) | The value word at zero-page X → its low 16 bits in place, A = the low byte, X += 2; INT or `ERR_TYPE` (`SYS_ARG_INT`: a payload's integer arguments) |
 | `out_char`, `out_begin`, `out_str`, `out_screen`, `out_bytes`, `out_mem` (print) | The output sink: one byte; collect a string / finish it; to the screen; the bytes of a string / of a memory range |
 | `out_hex_a`, `out_dec_ax`, `out_dec_b0` (print) | A byte as two hex digits; A:X / B0..B3 in decimal — through the sink, no object, nothing allocated (the error report, the banner, `HEX`) |
 | `kmsg` (shell) | One of the kernel's own texts (`MSG_*`) to the screen: the banner, `?ERR `, ` IN `, `?SH` |
@@ -371,7 +387,7 @@ The routines below exist so that a sequence is written once. Reach for them befo
 | `mul32` (int_mul), `divmod32` (int_divmod) | 32-bit multiply / floored divide + remainder on raw values in B0..B7: no RS, no allocation |
 | `num_pair` (parser) | The two operands of an arithmetic operator: Z = 1 when one is a FLOAT |
 | `_num_w0_to_fac1`, `_num_w0_to_fac2` (float) | Any number (INT / BOOL / FLOAT) in W0 into FAC1 / FAC2, no allocation, no ROM |
-| `int_load_a`, `int_load_b` (int_util) | W0 → B0..B3, W1 → B4..B7, type-checked |
+| `int_load_a`, `int_load_b` (int_util) | W0 → B0..B3, W1 → B4..B7, either form of an INT, type-checked |
 | `shl_b0`, `neg_b0`, `int_abs_b0` (int_util) | 32-bit shift, negate, absolute value of B0..B3 |
 | `array_index` (array) | Checked subscript |
 | `array_at_w`, `array_set_leaf_w` (array) | Read / store the element at a 16-bit index of the container in W0 |
@@ -414,7 +430,8 @@ Data is bump-allocated upward from `HEAP_BASE`; handles are carved downward from
 |---|---|
 | `alloc` | `ALLOC_SIZE` + `ALLOC_TYPE` (zero page, set immediately before the call) → `RV`. Takes a free handle or carves one, bumps `NEXT_DATA`, appends to the reserved list. No frame: A, X, Y, `RV` and the allocator's own zero page only, so W0..W3 / B0..B7 of the caller survive as they did when it had one |
 | `alloc_str` | `alloc` with `TYPE_STR` |
-| `alloc_inline_int`, `alloc_int_b0`, `alloc_int_x` | W2:W3 / B0..B3 / the four zero-page bytes at X → a `TYPE_INT` handle. No data, no frame |
+| `alloc_inline_int`, `alloc_int_b0`, `alloc_int_x` | W2:W3 / B0..B3 / the four zero-page bytes at X → an INT in `RV`: the value word `2n + 1` when the value is -16384..16383 (no handle, no tick towards a collection), else a `TYPE_INT` handle. No data, no frame |
+| `alloc_int_box`, `alloc_int_zbox` | Always a handle: the four bytes at X / the value 0. For an INT that must be an object — `LOAD`'s placeholder, which a later record retypes in place |
 | `heap_realloc` | Resize the object on RS top to `ALLOC_SIZE` bytes. Larger: in place when it is the topmost block, otherwise a new block at `NEXT_DATA`, copy and `_relink_to_tail`; returns A = 0 instead of panicking when there is no room. Smaller: `H_SIZE` is lowered, which cannot fail — the tail of the topmost block is free at once (`NEXT_DATA` comes down, and the block is still the topmost when it grows again), the tail of a buried one at the next compaction. List growth and the editor's buffer use it (the editor returns its buffer cut to the text), and `LOAD` turns a placeholder into an object with it: an inline INT 0 reads as an empty block, so it gets a fresh one |
 | `_relink_to_tail` | Move a handle whose `H_PTR` just became the highest to the tail of the reserved list, keeping the list sorted. A walk from `RES_ANCHOR` finds the handle before it; the append is `_handle_take`'s |
 
@@ -432,7 +449,7 @@ Data is bump-allocated upward from `HEAP_BASE`; handles are carved downward from
 
 1. **Mark** — a depth-first walk from every root that sets `FLAG_MARKED`, with pointer reversal (Deutsch–Schorr–Waite): no stack, no worklist, no byte added to any object.
    - *Roots* (`task_gc_mark_all`): the RS of both tasks (the live `RSP` for the running one, the `RSP` in the rest image for the other), then the four `KROOTS` slots. Scopes, the lexer's source string and a shell's body are roots because they sit on that task's RS.
-   - *Walk* (`gc_mark_w3`, one call per root): the slots of the current container are read from the last one down. A leaf child is just marked; an unmarked container child (`TUPLE`, `LIST`, `DICT`, `REF`, `SUB`) is marked and becomes the current one. The way back is kept in the container that is left: the slot gets the handle of that container's own parent, `O_LEN` gets the byte offset of the slot, and the length waits in the block's last two bytes when the block has slack (`H_SIZE > 2 + 2·O_LEN`; bit 0 of the saved offset says so) — a full block's length is simply `(H_SIZE − 2) / 2`. A level needs three words and a container has two to lend (the slot, whose content is in a register, and `O_LEN`); the third comes from the capacity `H_SIZE` records. When the slots run out the parent's `O_LEN` and slot are put back and its scan goes on.
+   - *Walk* (`gc_mark_w3`, one call per root): the slots of the current container are read from the last one down. An odd word is a small INT — no handle, nothing to mark — and is stepped over like an empty slot (`_gm_visit` for a root, `_gm_slot` for a slot). A leaf child is just marked; an unmarked container child (`TUPLE`, `LIST`, `DICT`, `REF`, `SUB`) is marked and becomes the current one. The way back is kept in the container that is left: the slot gets the handle of that container's own parent, `O_LEN` gets the byte offset of the slot, and the length waits in the block's last two bytes when the block has slack (`H_SIZE > 2 + 2·O_LEN`; bit 0 of the saved offset says so) — a full block's length is simply `(H_SIZE − 2) / 2`. A level needs three words and a container has two to lend (the slot, whose content is in a register, and `O_LEN`); the third comes from the capacity `H_SIZE` records. When the slots run out the parent's `O_LEN` and slot are put back and its scan goes on.
    - Every live container is entered once and every slot read once: a run costs O(live slots), whatever the depth or the allocation order, and garbage is never looked at (18 000 cycles in the profile programs; the list-scanning marker it replaced took 78 000 there and 4.3 M for 150 nested lists). The price is ~600 cycles per container entered, so a wide structure full of small containers is no faster than before.
    - While a walk runs, the containers between the root and the current one have a wrong `O_LEN` and one wrong slot. Nothing else may read a container during `gc_mark` — no interrupt handler does — and an unused capacity slot may be left holding a stale length. The collector clobbers W0..W3 and B0..B7; every caller is framed or reloads.
 2. **Sweep** — one walk of the reserved list: survivors lose their mark and stay, the rest go to the free list. A survivor that follows a survivor is linked to it already; a link is written only after garbage (about 60 cycles a surviving handle).
@@ -504,7 +521,7 @@ A Pratt parser with no tree: `nud_*` (prefix) and `led_*` (infix) handlers take 
 - **Loops** take one lexer snapshot at the loop head and return to it (`lexer_reload`) for each iteration.
 - **Control flow** is one byte, `FLOW` (`$03DB`): `BREAK`, `CONTINUE` and `RETURN` set it, every suite stops as soon as it is non-zero, and the loop (`_loop_flow`) or the call (`run_stmts`) it belongs to clears it. `RETURN`'s value stays in `RV`. Nothing is allocated, and a statement's result is never tested for being a control marker. `BREAK` / `CONTINUE` that reach the end of a function body or of the program are `ERR_SYNTAX`; a top-level `RETURN` ends the program. The byte is 0 whenever a task can be switched out — at a statement boundary and inside an expression — so one cell serves every task; `task_init` and `error_handler` clear it.
 - **List and dict literals** share `[` (`nud_lbrack`): `[]` and `[a, b]` are lists, `[:]` and `[k: v, ...]` dicts. The first item is parsed before anything is allocated; a `:` after it makes it the first key. Each container then has its own loop (`list_append` / `dict_set` per item, the container rooted on RS), so `[1, 2: 3]` and `[1: 2, 3]` are `ERR_SYNTAX` at the token that does not fit. `<`, `>`, `<<`, `>>` are operators and nothing else — `_lbp_cur` is a table read. (Until 2026-12 a dict was written `<k: v>`: the parser had to tell a closing `>` from a comparison by nesting depth, split `>>` in two, and tell the lexer that a line end inside one was white space. All of that is gone.)
-- **Slices** are `led_lbrack`'s: `c[a:b]` pushes `[container, start, stop]` for `array_slice`. An end that is left out is a static INT — `INT_0` for the start, `INT_MAX` for the stop, which `array_slice` clips to the length like any bound past the end — so `c[a:]`, `c[:b]` and `c[:]` allocate the slice and nothing else. In NUD position `[:]` is the empty dict; the two never meet.
+- **Slices** are `led_lbrack`'s: `c[a:b]` pushes `[container, start, stop]` for `array_slice`. An end that is left out is a constant — the word of 0 (`SMALL_INT_0`) for the start, `INT_MAX` for the stop, which `array_slice` clips to the length like any bound past the end — so `c[a:]`, `c[:b]` and `c[:]` allocate the slice and nothing else. In NUD position `[:]` is the empty dict; the two never meet.
 - `X NOT IN C` is an operator of its own (`led_not`, the comparison level); `NOT X IN C` still works.
 - Nothing of the comparison level chains: after its right operand a comparison (`<` `<=` `>` `>=` `==` `<>`), `IN` / `NOT IN` and `IS` / `IS NOT` check the next token (`_cmp_end`), and another operator of the level is `ERR_SYNTAX` — `A < B < C` would otherwise compare the truth value of `A < B` with `C`, and `X IN L == TRUE` would be no clearer.
 - After a `.` any keyword is an attribute name (`O.IN`, `O.PRINT`).
@@ -571,25 +588,25 @@ Exactly two tasks, and both are shells: task 0 and task 1, each with its own con
 - **Start.** `task_boot0` carves the task area and puts the boot code on task 0's stacks. `task_boot1` — called by `shell_main` once the root scope and `SYS` exist — allocates task 1's root scope, writes a blank context into the rest image — all zero but `ROOT_SCOPE` and an `RSP` with `[root scope]` on RS, the dict's GC root until the task runs — and a hardware-stack image that returns into `task1_entry` (clear the console, `shell_run`), and sets `ts_two`. The rest of a task's ground state (`FSP` / `FP`, `CURRENT_SCOPE`) is `task_ground`'s, which `shell_run` begins with: it is set in one place, for both tasks. Until then task 0 is alone: `task_switch` only serves the console.
 - **Context.** `_ts_ctx_swap` has one loop per segment of a task's context. A new per-task variable at a fixed address outside those is a new loop there (and a new `IMG_*` row). The W/B file is part of it, which is what keeps a caller's registers across a wait: `kbd_getchar` and `SLEEP` build no frame.
 - **Switch** (`task_switch`). Clear the request (`TASK_SWITCH_PENDING`), serve a pending console switch; if the other task can run (`ts_pick_next`): turn the lexer's pointers into offsets, swap the context with the rest image (`_ts_ctx_swap`), turn the offsets back into pointers (the source string may have moved since this task last ran), give the task a full time slice and its stack guards, then — interrupts off, no `jsr` — swap the hardware stack with its image. S is first set to the *deeper* of the two stack tops and only the bytes above it are exchanged, so an NMI in the middle pushes below everything live on either side.
-- **When.** At statement boundaries only: the jiffy IRQ sets `TASK_SWITCH_PENDING` every `TASK_SLICE_TICKS` (6) ticks — and at once on the CTRL+C= chord and on F8, so the screen follows within a statement of the key — and `parser_stmt` acts on it. Blocking operations give way in a loop: `kbd_getchar`, `SLEEP`. A builtin therefore runs atomically.
+- **When.** At statement boundaries only: the jiffy IRQ sets `TASK_SWITCH_PENDING` every `TASK_SLICE_TICKS` (6) ticks — and at once on F7 and F5, so the screen follows within a statement of the key — and `parser_stmt` acts on it. Blocking operations give way in a loop: `kbd_getchar`, `SLEEP`. A builtin therefore runs atomically.
 - **Runnable.** Not sleeping (`t_wake` = 0), and not waiting for a key on the hidden console (`t_kwait`, set by `kbd_getchar` around its `task_switch`) — or with a break request pending. An idle shell is therefore never switched to: the busy one keeps the whole CPU.
 - **Break.** `t_brk[x]` is a request. The IRQ sets it for the task of the shown console on a RUN/STOP *press*. `task_brk_check` — at every statement, in every wait loop — turns it into `ERR_BREAK`, and the shell starts again.
 
 ### Interrupts (`admiral.asm`)
 
-- **IRQ** (jiffy, ~60 Hz): poll RUN/STOP directly from the CIA, detect the CTRL+C= chord (`con_next`), run KERNAL's `SCNKEY` (which also flips the character-set bit of `$D018` on SHIFT+C=), take F8 out of the key buffer (`GFX_VIS ^= 1` in the graphics configuration), count the time slice and the `SLEEP` timers down. It only writes bytes — no allocation, no screen copy.
+- **IRQ** (jiffy, ~60 Hz): poll RUN/STOP directly from the CIA, count the time slice and the `SLEEP` timers down, run KERNAL's `SCNKEY` (which also flips the character-set bit of `$D018` on SHIFT+C=), then take the system's two keys out of the key buffer when the scan has just appended one: F7 (`con_next`) and F5 (`GFX_VIS ^= 1` in the graphics configuration). Both are eaten in either configuration and with one task or two — no program gets them; every other function key is a program's. The buffer has an eleventh place for them (`KBD_XMAX` = 11, set by `task_init`; `$0281`, the KERNAL's unused bottom-of-memory pointer): when a busy program has left ten keys unread, F7 and F5 still get through, and any other key that lands there is dropped by the same code, as the KERNAL would have dropped it — `GETIN` never sees more than ten. It only writes bytes — no allocation, no screen copy.
 - **NMI** (RESTORE): pause everything with a red border until pressed again; ignored while a disk channel is open (`PAUSE_BLOCKED`, set by `disk_open` and cleared by `disk_close_*`).
 
 ## Consoles (`console.asm`, `screen.asm`)
 
 One fullscreen 40×25 text console per task; console N belongs to task N, for good. Nothing names a console: a task prints on its own, and there is no call that opens or closes one (`SYS_CONSOLE`, the plugin slot from the time a task had to ask, is an `rts`). Two zero-page bytes: `CON_VIS`, the console the user wants shown and the only one whose task reads keys, and `CON_ON`, the console whose cells are actually in `$0400`. The cells of the other one are in the task area (`con_base`).
 
-- The CTRL+C= chord only flips `CON_VIS`, clears `GFX_VIS` and ends the running task's slice (`con_next`, in the IRQ). `con_service` — the first thing `task_switch` does — acts when `CON_VIS ≠ CON_ON`: it swaps the 1000 screen cells with the hidden ones in place, then applies the view, which refills colour RAM.
+- F7 only flips `CON_VIS`, clears `GFX_VIS` and ends the running task's slice (`con_next`, in the IRQ). `con_service` — the first thing `task_switch` does — acts when `CON_VIS ≠ CON_ON`: it swaps the 1000 screen cells with the hidden ones in place, then applies the view, which refills colour RAM.
 - `screen.asm` writes through `scr_row_offset_to_w2`, which picks `$0400` or the hidden cells *on every row access* (`ts_cur == CON_ON`): the row tables hold the screen's own addresses, and `con_base` — the hidden cells' distance from `$0400` — is added for the hidden console only. No pointer is cached, and the hidden cells are not a heap object, so neither the GC nor a switch leaves anything to refresh.
 - Keyboard: `kbd_getchar` serves a pending switch itself (`con_service`) and gives way until `ts_cur == CON_ON` — so a task that got a key from it has its cells in `$0400` (the one case in which a plugin may write the screen directly; `EDIT` itself goes through the row slot). `KEY()` goes by `CON_VIS` and returns `NONE` on the hidden console.
 - **The view.** In the graphics configuration the VIC shows either the text screen or the bitmap. There is one bitmap and it belongs to neither task: both draw into it. `GFX_VIS` is the view wanted, `VIC_ON` the view applied; `con_service` compares them after the cell swap and calls `view_apply` (screen.asm), the only code that writes the VIC mode registers, the CIA2 bank bits and colour RAM. Text: bank 0, `$D018` = `$15`, and the colours of the console in `$0400` (`CON_ON`) — its background, and its text colour in colour RAM and in the border: console 0 is light green on dark green (`COLOR_BG` / `COLOR_FG`), console 1 the C64's own light blue on blue (`COLOR1_*`), so the screen says which shell it is. Bitmap (the border stays as the console under it set it): bank 3, `$D018` = `$78`, `$D016` = `GFX_MODE`, `$D021` = `GFX_BG`, colour RAM = `GFX_INK3`. Colour RAM cannot be moved and both views need it, so it is refilled on every change — which is why multicolor ink 3 is one colour, not one per cell.
 - **The character set** is bit 1 of `$D018` and nothing else: 0 = upper case + graphics, 1 = lower + upper case. The kernel keeps no copy and never reads it to decide anything — a byte is the same byte in both sets (`petscii_to_screen_code` has one mapping), and `UPPER` / `LOWER` / `ISALPHA` go by PETSCII's letters (`$41-$5A` unshifted, `$C1-$DA` shifted) whichever set is shown. Three writers: the KERNAL's `SCNKEY` on SHIFT+C= (its own edge detection, in the IRQ), `screen_put_char` on `CHR(14)` / `CHR(142)` (no cell written), and `view_apply`, which carries the bit over in both views — `$15 | bit`, `$78 | bit`; the bitmap view ignores it — so a console or view switch keeps the set. The line editor takes `$20-$7E` and `$A0-$FF`; the lexer refuses a byte above `$7F` outside a string (`ERR_LEX`).
-- Who changes `GFX_VIS`: F8 (IRQ; toggles, over whichever console), the chord (clears: it always shows a console), `error_handler` (clears, when the failing task is the one with the keyboard — the message is on its console), and the graphics libraries' `SHOW` (sets / clears, only when the calling task has the keyboard). A library that changes `GFX_MODE` or `GFX_INK3` stores `VIEW_STALE` in `VIC_ON`, and the view is applied again.
+- Who changes `GFX_VIS`: F5 (IRQ; toggles, over whichever console), F7 (clears: it always shows a console), `error_handler` (clears, when the failing task is the one with the keyboard — the message is on its console), and the graphics libraries' `SHOW` (sets / clears, only when the calling task has the keyboard). A library that changes `GFX_MODE` or `GFX_INK3` stores `VIEW_STALE` in `VIC_ON`, and the view is applied again.
 - Under the bitmap nothing else changes: both tasks print on their consoles, `CON_VIS` still names the task that reads keys and that RUN/STOP breaks, and that task's cells are in `$0400`.
 
 ## Disk (`disk.asm`)
@@ -614,13 +631,14 @@ body:  INT    4 bytes               FLOAT   5 bytes
                            (a dict: its slots, 2 an entry — value, key, …)
 
 REF (2 bytes):  0 = the object of the next record nothing has referred to yet
-                1, 2, 3 = NONE, FALSE, TRUE
-                n = the object of record n - 3, which a 0 has introduced before
+                odd = a small INT: the value word itself (2n + 1), no record
+                2, 4, 6 = NONE, FALSE, TRUE
+                2n = entry n - 1 of the list: the first record's object is 8
 ```
 
-Both sides keep the same list — `NONE`, `FALSE`, `TRUE`, then every object in the order of its first REF — and a REF `n` is entry `n - 1` of it. Records carry no number, the singletons need no record and come back as the statics, and no REF can point forward.
+A REF is a value word in which a list index stands where the handle would: odd words are the same integers on disk as in memory. Both sides keep the same list — `NONE`, `FALSE`, `TRUE`, then every object in the order of its first REF — and an even REF `2n` is entry `n - 1` of it. Records carry no number, the singletons need no record and come back as the statics, and no REF can point forward. `SAVE` writes an INT record only for an integer outside the small range; `LOAD` takes any value in one. A stream of one STR or CODE record (what the build tools write) has no REF but the leading 0, so it is the same bytes as before small INTs; a stream with containers or integers saved by an older kernel is not readable (its REFs 1..3 are small INTs now).
 
-- **`LOAD`** indexes the list. A REF 0 appends an inline-INT placeholder; the object's record later gives that same handle its value, or a payload and its type (`_dld_morph`, through `heap_realloc`), so earlier references hold. O(N). A record nothing refers to, a REF past the list, a REF 0 whose record never comes, an unknown type or a stream that ends early is `ERR_DISK`.
+- **`LOAD`** indexes the list. A REF 0 appends an inline-INT placeholder (`alloc_int_zbox`: a handle, whatever the value); the object's record later gives that same handle its value, or a payload and its type (`_dld_morph`, through `heap_realloc`), so earlier references hold. O(N). A record nothing refers to, a REF past the list, a REF 0 whose record never comes, an unknown type or a stream that ends early is `ERR_DISK`.
 - **`SAVE`** runs two passes, because the file is opened save-and-replace and a panic in mid-stream would leave half a file in place of the old one. `_dsv_collect` builds the list — the only allocation — looking every child up by its handle (`_dk_find`, linear: O(N²) compares, about 16 s of CPU for 1000 objects). `_dsv_emit` then writes the stream holding raw pointers into the list; a first REF is recognised without a search (it is the list's next unreferenced entry), so only a second or later REF to an object is looked up.
 
 `examples/*.admiral` are packed into this format at build time by `tools/pack_str_record.py` (one string each) and `tools/pack_object.py` (dicts with embedded code).
@@ -629,7 +647,8 @@ Both sides keep the same list — `NONE`, `FALSE`, `TRUE`, then every object in 
 
 A plugin is a `TYPE_CODE` object: machine code loaded from disk (`EDIT`, `SORT`, the graphics primitives) or built at run time with `CODE()`. `EXTENSIONS.md` is the full contract; the architecture in brief:
 
-- **One fixed interface.** Plugins call the kernel only through the jump table at `$0820` and read five static handle addresses from `$0810`. The table is append-only.
+- **One fixed interface.** Plugins call the kernel only through the jump table at `$0820` and read five words from `$0810` — the addresses of `NONE`, `TRUE`, `FALSE` and the value words of 0 and 1. The table is append-only.
+- **Arguments are value words.** A payload gets what the caller wrote: a handle, or the odd word of a small INT. It takes an integer with `SYS_ARG_INT` (slot 51: the word in an argument register becomes the low 16 bits, either form accepted, nothing allocated) and tests bit 0 before it reads a type through anything else.
 - **Never pinned.** The payload is position-independent and may move while it runs. `LH` holds the plugin's *handle*; the trampolines (`sys_lcall`, `sys_ljmp`, …) derive the current base from it on every use. Slots that can allocate are reached through `SYS_GATE`, which keeps a payload-relative return address on the stack. A trampoline moves nothing on the HW stack: the caller's A, X, Y and P wait in zero page (`PIC_A`…), the return address is rewritten where it lies and the way out is an `rts` — a call and its return cost ~250 cycles, a gated call ~240 on top of the slot's own.
 - **State.** Mutable state lives in a locals block on FS addressed through `SB`; long-lived heap objects are parked in `KROOTS` slots 1–3.
 - **Build.** `tools/build_plugin.py` assembles each plugin at three base addresses and fails on any byte that depends on the load address, and rejects a bare `jsr` to a gated slot.
@@ -667,7 +686,7 @@ A plugin is a `TYPE_CODE` object: machine code loaded from disk (`EDIT`, `SORT`,
 | `src/str.asm` | String allocation, the substring search (`str_scan`), `str_build` |
 | `src/array.asm`, `src/list.asm`, `src/tuple.asm`, `src/dict.asm` | The container substrate, two allocators, and the dict's search layer |
 | `src/val.asm` | `val_eq`, `val_cmp`, `val_truthy` |
-| `src/statics.asm` | Static handles: `INT_0`, `INT_1`, `TRUE`, `FALSE`, `NONE`, `FLOAT_ONE`, the strings the renderers and scopes need |
+| `src/statics.asm` | Static handles (each at an even address): `TRUE`, `FALSE`, `NONE`, `INT_MAX`, `FLOAT_ONE`, the strings the renderers and scopes need |
 | `src/lexer.asm` | Tokenizer, indent tracking, block skip, snapshots |
 | `src/parser.asm` | Expressions, statements, calls, method dispatch, `IMPORT` |
 | `src/assign.asm` | `eval` and `assign` over lazy values |

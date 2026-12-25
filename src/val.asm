@@ -3,7 +3,8 @@
 // top of it (val_eq), truthiness, and the byte-string compare they share.
 //
 // val_cmp's dispatch:
-//   1. Two INTs → signed 32-bit, straight from the handles (no frame).
+//   1. Two INTs → signed: two small ones as their words, otherwise 32-bit
+//      from the handles, a small one unpacked first (no frame).
 //   2. Different type classes → the class tags decide (no frame).
 //   3. The same handle → equal (no frame).
 //   4. One class → its body:
@@ -29,10 +30,19 @@
 //
 // Rules:
 //   NONE                                → False
-//   BOOL / INT / FLOAT                  → any payload byte non-zero → True
+//   INT                                 → not 0 (a small INT: not the word
+//                                         $0001; a handle: its four bytes)
+//   BOOL / FLOAT                        → the payload's first byte non-zero
 //   STR / LIST / TUPLE / DICT           → O_LEN != 0 → True
 // =============================================================================
 val_truthy:
+    lda W0
+    lsr
+    bcc _vt_handle
+    ora W0+1                     // a small INT: false for the word $0001 (0)
+    bne _vt_true
+    rts                          // A = 0
+_vt_handle:
     ldy #H_TYPE
     lda (W0),y
     cmp #TYPE_NONE
@@ -157,8 +167,10 @@ val_eq:
 //
 // The frameless front decides what needs no look at a payload, in A, Y, RV
 // and GC_DEST only:
-//   two INTs               every `I < N`: straight from the handles (the
-//                          value is inline, H_PTR + H_SIZE)
+//   two INTs               every `I < N`: two small INTs (odd words) are
+//                          compared as words; an INT handle gives its four
+//                          bytes (H_PTR + H_SIZE), a small INT next to one
+//                          is unpacked into VC_TMP
 //   different type classes `X == NONE`, `K != ""` with K a number: the tags
 //   one object             `X == NONE` with X none, `F == TRUE`: equal
 // Everything else — strings, containers, a FLOAT or a BOOL among two numbers —
@@ -166,12 +178,49 @@ val_eq:
 // =============================================================================
 val_cmp:
     jsr _val_ab                  // RV = a, GC_DEST = b
+    lda RV
+    and GC_DEST
+    lsr
+    bcc _vc_handle               // not two small INTs
+    // Two small INTs — every `I < N`: the words 2n + 1 order as their values
+    // do, as signed 16-bit numbers.
+    jsr rs_drop2                 // both consumed
+    lda RV+1
+    eor GC_DEST+1
+    bpl !+
+    lda GC_DEST+1
+    bmi _vci_gt                  // b negative, a not: a > b
+    bpl _vci_lt
+!:
+    lda RV+1
+    cmp GC_DEST+1
+    bne _vci_diff
+    lda RV
+    cmp GC_DEST
+    bne _vci_diff
+    beq _vci_eq                  // (always)
+
+    // A handle among the two. Two INTs still need no frame: a small one is
+    // unpacked into VC_TMP and its register pointed there, so the compare
+    // below reads four value bytes on either side.
+_vc_handle:
     ldy #H_TYPE
+    lda GC_DEST
+    lsr
+    bcs _vc_b_small
+    lda (GC_DEST),y
+    cmp #TYPE_INT
+    bne _vc_other
+    lda RV
+    lsr
+    bcc !+
+    ldy #RV                      // a is the small one
+    bne _vc_unpack               // (always)
+!:
     lda (RV),y
     cmp #TYPE_INT
     bne _vc_other
-    cmp (GC_DEST),y
-    bne _vc_other
+_vc_boxed:
     jsr rs_drop2                 // both consumed
     // Signed 32-bit: differing sign bits decide; else unsigned from the top.
     ldy #3
@@ -187,6 +236,33 @@ _vci_bytes:
     bne _vci_diff
     dey
     bpl _vci_bytes
+    bmi _vci_eq                  // (always)
+_vc_b_small:
+    lda (RV),y                   // (a is a handle: the two were not both small)
+    cmp #TYPE_INT
+    bne _vc_other
+    ldy #GC_DEST
+_vc_unpack:                      // the small INT in the ZP word at Y → VC_TMP
+    lda $0001,y
+    cmp #$80                     // C = the sign
+    ror
+    sta VC_TMP+1
+    lda $0000,y
+    ror
+    sta VC_TMP
+    lda VC_TMP+1
+    ora #$7F                     // $FF negative, $7F not
+    bmi !+
+    lda #0
+!:
+    sta VC_TMP+2
+    sta VC_TMP+3
+    lda #VC_TMP
+    sta $0000,y
+    lda #0
+    sta $0001,y
+    beq _vc_boxed                // (always)
+
 _vci_eq:
     lda #0
     rts
@@ -202,10 +278,16 @@ _vci_gt:
     // Not two INTs. b's class is patched into the compare (nothing yields
     // in here), so the front needs no register.
 _vc_other:
+    lda GC_DEST
+    lsr
+    lda #TYPE_INT
+    bcs !+                       // (a small INT has no handle to ask)
+    ldy #H_TYPE
     lda (GC_DEST),y
     jsr type_class
+!:
     sta _vc_bclass + 1
-    lda (RV),y
+    jsr rv_type
     jsr type_class
 _vc_bclass:
     cmp #$00                     // (patched) a's class - b's class
@@ -231,8 +313,7 @@ _vc_framed:
     jsr rs_peek2_w0_w1
 
     // One class, two objects. A = the class tag.
-    ldy #H_TYPE
-    lda (W0),y
+    jsr w0_type
     jsr type_class
     cmp #TYPE_INT
     beq _vc_num
@@ -257,10 +338,10 @@ _vc_pos:
 // Otherwise (INT with BOOL, two BOOLs — two INTs never get here) as signed
 // 32-bit integers, a BOOL being 1 / 0.
 _vc_num:
-    lda (W0),y
+    jsr w0_type
     cmp #TYPE_FLOAT
     beq _vc_float
-    lda (W1),y
+    jsr w1_type
     cmp #TYPE_FLOAT
     beq _vc_float
     jsr int_load_a               // B0..B3 = a

@@ -59,25 +59,25 @@ HIRES_DRAW:
         sta DLOOP+1
 
         // --- read args into ARG_* scratch (then ZP regs are free to reuse) ---
-        ldy #0
-        lda (W1),y                  // x0 lo
-        sta ARG_X0
-        iny
-        lda (W1),y                  // x0 hi
-        sta ARG_X0+1
-        ldy #0
-        lda (W2),y                  // y0
-        sta ARG_Y0
-        lda (W3),y                  // x1 lo
-        sta ARG_X1
-        iny
-        lda (W3),y                  // x1 hi
-        sta ARG_X1+1
-        ldy #0
-        lda (B0),y                  // y1   (arg 4 → B0:B1 indirect)
-        sta ARG_Y1
-        lda (B2),y                  // mode (arg 5 → B2:B3 indirect)
+        ldx #W1
+        jsr SYS_ARG_INT             // W1 = x0
+        jsr SYS_ARG_INT             // W2 = y0
+        jsr SYS_ARG_INT             // W3 = x1
+        jsr SYS_ARG_INT             // B0:B1 = y1
+        jsr SYS_ARG_INT             // B2:B3 = mode; A = its low byte
         sta B4
+        lda W1                      // x0 lo
+        sta ARG_X0
+        lda W1+1                    // x0 hi
+        sta ARG_X0+1
+        lda W2                      // y0
+        sta ARG_Y0
+        lda W3                      // x1 lo
+        sta ARG_X1
+        lda W3+1                    // x1 hi
+        sta ARG_X1+1
+        lda B0                      // y1
+        sta ARG_Y1
 
         // --- dx = |x1-x0|, Xi in {0,$FF}; dy = |y1-y0|, Yi in {0,$FF} ---
         ldx #0                       // Xi default = right

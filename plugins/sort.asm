@@ -67,6 +67,9 @@ _dir_done:
     sta W0
     lda W1+1
     sta W0+1
+    lda W0                            // an argument is a value word: an odd
+    lsr                               // one is a small INT, not a handle
+    bcs _sort_type
     ldy #H_TYPE
     lda (W0),y
     cmp #TYPE_STR
@@ -75,6 +78,7 @@ _dir_done:
     beq _sort_tuple
     cmp #TYPE_LIST
     beq _sort_list
+_sort_type:
     jmp SYS_PANIC_TYPE
 
 _sort_str:
@@ -112,7 +116,7 @@ _sort_list:
 
 // --- shared tails / helpers --------------------------------------------------
 
-// Push args[0] handle and the static INT_1 onto RS (array_repeat's inputs).
+// Push args[0] handle and the value word of 1 onto RS (array_repeat's inputs).
 _push_arg1_and_one:
     lda W1
     sta W0

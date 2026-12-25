@@ -18,7 +18,7 @@ lib_base:
         jsr SYS_LENTER          // +0 signature (W0 := entry = TEXT_SHOW)
 
 // ===== TEXT_SHOW: leave the bitmap view — back to the text console ==========
-// What F8 does from the keyboard. Only for the task that has the keyboard:
+// What F5 does from the keyboard. Only for the task that has the keyboard:
 // the other shell does not change what the user is looking at. The kernel
 // applies the view (sys.inc, "The view").
 TEXT_SHOW:

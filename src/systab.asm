@@ -3,7 +3,7 @@
 //
 // Emitted at $0810, right after the BASIC stub, BEFORE all kernel code, so
 // its addresses never move when the kernel is reassembled. Append-only;
-// 51 slots ($0820-$08B8). A retired slot keeps its place and panics with
+// 52 slots ($0820-$08BB). A retired slot keeps its place and panics with
 // ERR_NAME: the routine behind it had no caller, in the kernel or in a plugin.
 // -----------------------------------------------------------------------------
 #importonce
@@ -16,8 +16,8 @@
 .word NONE
 .word TRUE
 .word FALSE
-.word INT_0
-.word INT_1
+.word SMALL_INT_0                // (value words: small INTs, no objects)
+.word SMALL_INT_1
 .word 0, 0, 0                       // reserved → pad to SYS_TAB ($0820)
 
 // --- jump slots ($0820) ------------------------------------------------------
@@ -72,5 +72,6 @@ jmp panic_name                      // 47 retired (was SYS_FS_PUSH_AX)
 jmp kbd_getchar                     // 48 SYS_KBD_GETCHAR
 jmp sys_task_cur                    // 49 SYS_TASK_CUR
 jmp con_open                        // 50 SYS_CONSOLE (an rts)
+jmp arg_int_x                       // 51 SYS_ARG_INT
 
 .if (* != SYS_TAB_END) .error "systab size drifted — table must end at SYS_TAB_END"

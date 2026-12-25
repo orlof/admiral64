@@ -58,16 +58,16 @@ MC_DRAW:
         sta DLOOP+1
 
         // Read args into ARG_* (reuses HIRES_DRAW's scratch cells).
-        ldy #0
-        lda (W1),y
+        ldx #W1
+        jsr SYS_ARG_INT
         sta ARG_X0
-        lda (W2),y
+        jsr SYS_ARG_INT
         sta ARG_Y0
-        lda (W3),y
+        jsr SYS_ARG_INT
         sta ARG_X1
-        lda (B0),y
+        jsr SYS_ARG_INT
         sta ARG_Y1
-        lda (B2),y                   // ink
+        jsr SYS_ARG_INT              // ink
         and #$03
 
         // pattern = ink replicated 4 times = ink | ink<<2 | ink<<4 | ink<<6.

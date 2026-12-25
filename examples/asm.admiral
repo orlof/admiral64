@@ -3,8 +3,10 @@
 # TURNS ASSEMBLY TEXT INTO A TYPE_CODE VALUE YOU CAN CALL DIRECTLY:
 #
 #   A = LOAD("ASM")()
-#   CODE = A.GO(SRC="LDY #0\nLDA ($12),Y\nASL\nSTA $10\nLDA #0\nSTA $11\nRTS")
-#   PRINT CODE(21)              -- 42  (doubles its int argument; W1 = arg1)
+#   CODE = A.GO(SRC="LDX #$12\nJSR $08B9\nASL\nSTA $10\nLDA #0\nSTA $11\nRTS")
+#   PRINT CODE(21)              -- 42  (DOUBLES ITS INT ARGUMENT: W1 = ARG1'S
+#                                  VALUE WORD, $08B9 = SYS_ARG_INT MAKES IT
+#                                  THE INTEGER AND LEAVES ITS LOW BYTE IN A)
 #
 # SYNTAX (DELIBERATELY SMALL):
 #   - ONE INSTRUCTION OR ONE "LABEL:" PER LINE; ";" STARTS A COMMENT.

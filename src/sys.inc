@@ -2,7 +2,7 @@
 // sys.inc — the plugin ABI: fixed addresses of the system jump table.
 //
 // This file is the ONLY contract between the kernel and disk-loaded
-// TYPE_CODE plugins. The table lives at $0810-$08B8, between the BASIC
+// TYPE_CODE plugins. The table lives at $0810-$08BB, between the BASIC
 // stub and the kernel code (see systab.asm). Entries are APPEND-ONLY:
 // never renumber or remove a slot — plugins on user disks were assembled
 // against these addresses. (Renumbered once, when the window manager was
@@ -13,7 +13,7 @@
 //     lda SYSD_NONE     // lo byte of NONE's handle address
 //     ldx SYSD_NONE+1
 //
-// Jump slots ($0820-$08B8): 3-byte `jmp` thunks to kernel routines.
+// Jump slots ($0820-$08BB): 3-byte `jmp` thunks to kernel routines.
 // Register/ZP contracts are identical to the target routines' own
 // contracts (see their home files).
 //
@@ -31,8 +31,8 @@
 .const SYSD_NONE  = SYSD_BASE + 0    // .word NONE   (statics.asm)
 .const SYSD_TRUE  = SYSD_BASE + 2    // .word TRUE
 .const SYSD_FALSE = SYSD_BASE + 4    // .word FALSE
-.const SYSD_INT0  = SYSD_BASE + 6    // .word INT_0
-.const SYSD_INT1  = SYSD_BASE + 8    // .word INT_1
+.const SYSD_INT0  = SYSD_BASE + 6    // the value word of 0
+.const SYSD_INT1  = SYSD_BASE + 8    // the value word of 1
                                      // $081A-$081F reserved (zero)
 
 // Kernel root slots: 4 handle words at KROOTS (fixed RAM, zeroed at boot)
@@ -55,7 +55,7 @@
 // (con_service → view_apply, screen.asm). Fixed RAM in the datasette buffer,
 // after the task tables (task.asm).
 //   GFX_VIS    the view wanted: 0 = text (console CON_VIS), 1 = the bitmap.
-//              F8 toggles it (IRQ; graphics configuration only), CTRL+C= and
+//              F5 toggles it (IRQ; graphics configuration only), F7 and
 //              an error drop it. A plugin may write it when its task has the
 //              keyboard (SYS_TASK_CUR == CON_VIS) and GFX_CONFIG is set.
 //   VIC_ON     the view the VIC is showing: 0 / 1. A plugin that changes
@@ -155,4 +155,10 @@
 .const SYS_TASK_CUR             = SYS_TAB + 3*49  // → A = the running task's index, 0 or 1 (leaf)
 .const SYS_CONSOLE              = SYS_TAB + 3*50  // does nothing: every task has its console (a
                                                   //  plugin once asked for one here). Slot kept.
-.const SYS_TAB_END              = SYS_TAB + 3*51  // = $08B9 (kernel code start)
+.const SYS_ARG_INT              = SYS_TAB + 3*51  // an integer argument: the value word at the ZP
+                                                  //  address X (W1, W2, W3, B0, B2, B4 — as the
+                                                  //  call passed it) becomes the low 16 bits of
+                                                  //  the INT it stands for; ERR_TYPE unless an
+                                                  //  INT. → A = the low byte, X = X + 2 (the next
+                                                  //  argument). Clobbers Y, RV. No allocation.
+.const SYS_TAB_END              = SYS_TAB + 3*52  // = $08BC (kernel code start)

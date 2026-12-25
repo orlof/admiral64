@@ -23,21 +23,21 @@ lib_base:
 // the matrix's nibbles, filled here. All four are one colour for the whole
 // picture.
 MC_COLOR:
-        ldy #0
-        lda (W1),y              // c00
+        ldx #W1
+        jsr SYS_ARG_INT         // A = c00
         and #$0F
         sta GFX_BG
-        lda (W2),y              // c01
+        jsr SYS_ARG_INT         // A = c01
         asl
         asl
         asl
         asl
         sta B4
-        lda (W3),y              // c10
+        jsr SYS_ARG_INT         // A = c10
         and #$0F
         ora B4
         sta B4                  // matrix byte = (c01<<4)|c10
-        lda (B0),y              // c11
+        jsr SYS_ARG_INT         // A = c11
         and #$0F
         sta B5                  // color-RAM byte
         // fill matrix $DC00-$DFE7 (1000) with B4

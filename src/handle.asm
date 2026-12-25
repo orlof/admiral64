@@ -102,11 +102,40 @@ rv_to_w0:
     sta W0+1
     rts
 
-// rs_peek_w0_type — W0 = RS top (not popped), A = its type tag. Y = H_TYPE.
+// -----------------------------------------------------------------------------
+// w0_type / w1_type / rv_type — the type tag of the value word in W0 / W1 / RV.
+//   out: A = the tag (N and Z from it), Y = H_TYPE. Keeps X and C.
+// A value word is a handle (even, not 0) or a small INT (odd: 2n + 1, no
+// object behind it — defs.asm, "Value words"). **These three are the only
+// way to ask a value of unknown type what it is**: nothing may read through
+// a word before it knows the word is a handle.
+// rs_peek_w0_type — W0 = RS top (not popped), then w0_type.
+// -----------------------------------------------------------------------------
+w1_type:
+    ldy #H_TYPE
+    lda W1
+    and #1
+    bne _wt_int
+    lda (W1),y
+    rts
+rv_type:
+    ldy #H_TYPE
+    lda RV
+    and #1
+    bne _wt_int
+    lda (RV),y
+    rts
 rs_peek_w0_type:
     jsr rs_peek_w0
+w0_type:
     ldy #H_TYPE
+    lda W0
+    and #1
+    bne _wt_int
     lda (W0),y
+    rts
+_wt_int:
+    lda #TYPE_INT
     rts
 
 deref_W1_to_W3:
@@ -134,18 +163,32 @@ _deref_finish_W3:
     rts
 
 // -----------------------------------------------------------------------------
-// int_to_unsigned_byte_W0 — read a TYPE_INT/TYPE_BOOL handle as an unsigned
+// int_to_unsigned_byte_W0 — read an INT (either form) or a BOOL as an unsigned
 // 0..255 byte. Used by builtins that take small bounded ints (screen
 // coordinates, char codes, ...) and want to reject negatives + values >= 256
 // uniformly without each writing the same length-walk.
 //
-//   in:  W0 = handle
+//   in:  W0 = the value word
 //   out: C = 1, A = value (0..255)        — non-negative int that fits in a byte
 //        C = 0                            — negative / value > 255
 //   panics: ERR_TYPE when the handle is not a number at all.
 //   clobbers: A, X, Y, W2.
 // -----------------------------------------------------------------------------
 int_to_unsigned_byte_W0:
+    lda W0
+    lsr
+    bcc _itub_handle
+    tay                          // a small INT, 2n + 1: n is 0..255 when the
+    lda W0+1                     // word's high byte is 0 or 1
+    lsr
+    bne _itub_fail
+    tya
+    bcc !+
+    ora #$80                     // (the high byte's bit 0 is n's bit 7)
+!:
+    sec
+    rts
+_itub_handle:
     ldy #H_TYPE
     lda (W0),y
     cmp #TYPE_INT

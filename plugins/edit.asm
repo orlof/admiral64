@@ -3,10 +3,12 @@
 // Usage from Admiral:   IMPORT "EDIT"       (or E = LOAD("EDIT"))
 //                       S = EDIT()          an empty text
 //                       S = EDIT(TEXT)      TEXT to begin with
-// F1 ends the session and returns the text; F3 gives up and returns the
-// argument (or ""). F5 cuts from the cursor to the end of the line into the
+// F1 ends the session and returns the text; F2 gives up and returns the
+// argument (or ""). F3 cuts from the cursor to the end of the line into the
 // clipboard — at the end of a line, the line end itself — and consecutive
-// F5s add to it; F7 pastes. The clipboard lives for one EDIT() session.
+// F3s add to it; F4 pastes. The clipboard lives for one EDIT() session.
+// (F5 and F7 are the system's — the bitmap view, the other console — and
+// never get here.)
 //
 // THE MODEL: a gap buffer whose gap IS the cursor. The text is one TYPE_STR
 // payload [BS, BE): the bytes left of the cursor are [BS, GS), the bytes
@@ -46,6 +48,10 @@
 .const EDIT_GROW     = 1024         // the gap a new or a full buffer gets
 .const EDIT_CLIP_CAP = 80
 .const CR            = $0D
+.const KEY_SAVE      = $85          // F1
+.const KEY_CANCEL    = $89          // F2
+.const KEY_CUT       = $86          // F3
+.const KEY_PASTE     = $8A          // F4
 .const LAST_ROW      = SCREEN_ROWS - 1
 .const ZP            = 0            // `lda ZP,x`: the pointer whose address is in X
 
@@ -77,7 +83,7 @@
 .label lv_argc     = 0              // 0 or 1
 .label lv_handle   = 1              // the buffer's handle (word)
 .label lv_shift    = 3              // the column the view starts at (word)
-.label lv_clip_cut = 5              // the last key was F5: the next one adds
+.label lv_clip_cut = 5              // the last key was F3: the next one adds
 .label lv_clip_len = 6
 .label lv_clip     = 7              // EDIT_CLIP_CAP bytes
 .const LV_SIZE     = lv_clip + EDIT_CLIP_CAP
@@ -111,17 +117,21 @@ entry:
     sts(lv_argc)
     tax
     beq _en_alloc                     // no seed: A / X = 0, the length of no text
+    lda W1                            // an argument is a value word: an odd
+    lsr                               // one is a small INT, not a handle
+    bcs !+
     ldy #H_TYPE
     lda (W1),y
     cmp #TYPE_STR
-    beq !+
+    beq !++
+!:
     jmp SYS_PANIC_TYPE
 !:
     lda W1
     sta W0
     lda W1+1
     sta W0+1
-    jsr SYS_RS_PUSH_W0                // RS: [seed] — what F3 returns
+    jsr SYS_RS_PUSH_W0                // RS: [seed] — what F2 returns
     jsr SYS_DEREF_W0_TO_W2            // A / X = its length
 _en_alloc:
     // The buffer: the text and EDIT_GROW bytes of gap. (No text is long
@@ -227,7 +237,7 @@ _loop:
     jsr SYS_SCREEN_HIDE_CURSOR
     lcall(edit_rebase)
     pla
-    cmp #$87                          // F5
+    cmp #KEY_CUT
     bne !+
     lcall(edit_key_kill)
     bra(_loop)
@@ -236,7 +246,7 @@ _loop:
     lda #0
     sts(lv_clip_cut)                  // any other key ends a run of cuts
     txa
-    cmp #$88                          // F7
+    cmp #KEY_PASTE
     bne !+
     lcall(edit_key_yank)
     bra(_loop)
@@ -271,9 +281,9 @@ _loop:
     lcall(edit_key_left)
     bra(_again)
 !:
-    cmp #$85                          // F1
+    cmp #KEY_SAVE
     beq _save
-    cmp #$86                          // F3
+    cmp #KEY_CANCEL
     beq _cancel
     and #$7F                          // printable: $20-$7E, $A0-$FE
     cmp #$20
@@ -916,7 +926,7 @@ _nl_done:
     rts
 
 // -----------------------------------------------------------------------------
-// edit_key_kill — F5: cut from the cursor to the end of the line into the
+// edit_key_kill — F3: cut from the cursor to the end of the line into the
 // clipboard; at the end of a line, cut the line end. A run of F5s fills one
 // clipboard (lv_clip_cut; the key loop clears it on any other key). What
 // the clipboard has no room for stays in the text.
@@ -972,7 +982,7 @@ _kk_line:
     ljmp(edit_mark_line)
 
 // -----------------------------------------------------------------------------
-// edit_key_yank — F7: the clipboard goes into the text at the cursor.
+// edit_key_yank — F4: the clipboard goes into the text at the cursor.
 //   clobbers: A, X, Y, W2, RV.
 // -----------------------------------------------------------------------------
 edit_key_yank:

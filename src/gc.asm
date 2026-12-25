@@ -27,7 +27,8 @@
 // reachable from the roots.
 //
 // The walk (gc_mark_w3). A container is TUPLE / LIST / DICT / REF / SUB: a
-// block of O_LEN, then O_LEN two-byte handle slots (0 = empty). The slots of
+// block of O_LEN, then O_LEN two-byte value words (0 = empty, odd = a small
+// INT, which is skipped: defs.asm, "Value words"). The slots of
 // the current container CUR are read from the last one down. A leaf child is
 // just marked. An unmarked container child is marked and becomes CUR; the
 // way back is kept inside the container we leave:
@@ -85,14 +86,17 @@ _gmrr_loop:
     inc W0+1
     bne _gmrr_loop                   // (always: RS is not in page 0)
 
-// _gm_visit — mark the root handle in W3 (0 = none; no handle lives in page
-// 0). The slots of a container are visited by the same steps written out in
+// _gm_visit — mark the root in W3: a handle, 0 (none; no handle lives in
+// page 0) or a small INT (an odd word: nothing to mark). The slots of a container are visited by the same steps written out in
 // the scan loop (_gm_slot), where a call per slot would cost a fifth of the
 // walk.
 //   out: C clear = it was unmarked and is a container; C set = nothing more
 //        to do (none, marked before, or a leaf).
 //   clobbers: A, Y.
 _gm_visit:
+    lda W3
+    lsr
+    bcs _gv_rts                      // a small INT: no object (C is set)
     lda W3+1
     beq _gv_no
     ldy #H_FLAGS
@@ -228,13 +232,14 @@ _gm_test:                            // Y = B3, Z from it
     lda B2
     beq _gm_up                       // OFF = 0: CUR is done
 _gm_slot:
-    iny
-    lda (W2),y                       // the high byte first:
-    beq _gm_step                     // an empty slot
-    sta W3+1
-    dey
     lda (W2),y
     sta W3
+    lsr
+    bcs _gm_step                     // a small INT (an odd word): no object
+    iny
+    lda (W2),y
+    beq _gm_step                     // an empty slot
+    sta W3+1
     ldy #H_FLAGS
     lda (W3),y
     bmi _gm_step                     // marked: seen before (also ends cycles)
