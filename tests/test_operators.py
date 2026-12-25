@@ -5,6 +5,8 @@
   - comparisons of floats by sign / exponent / mantissa (no subtraction, so
     no overflow), `-F` as a sign flip
   - the ROM's zero-page writes: `_basic_zp_tab` is all of them
+  - the text of a number (`FLOAT("...")`, a literal): what FIN takes, what is
+    `ERR_TYPE`, the buffer in low RAM, one allocation and no frame
   - nothing of the comparison level chains (`==`, `<`, `IN`, `IS`, ...)
   - `**`, the shifts and unary `+` at their edges
   - a line end inside brackets is white space
@@ -221,6 +223,78 @@ def test_a_float_operation_makes_one_object_and_no_frame(hfp, built):
     assert ops["_fp_alloc"] - base["_fp_alloc"] == 6
 
 
+# --- the text of a number: FLOAT("...") and a literal -----------------------------------
+
+FIN_END, FIN_MAX = 0x0376, 58          # defs.asm: the text lies right below FIN_END
+
+
+@pytest.mark.parametrize("text, shown", [
+    ("2.5", "2.5"), ("-2.5E2", "-250.0"), ("+.5", ".5"), ("1.", "1.0"), ("0", "0.0"), ("-0", "0.0"),
+    ("1E3", "1000.0"), ("1E+3", "1000.0"), ("1E-3", "1E-03"), ("1E38", "1E+38"), ("1E-99", "0.0"),
+    (" 7", "7.0"), ("7 ", "7.0"), ("1E", "1.0"),                   # FIN's own: blanks, an empty exponent
+    ("0" * (FIN_MAX - 4) + "12.5", "12.5"),                        # the longest text
+])
+def test_float_of_text_values(hfp, text, shown):
+    assert out(hfp, 'PRINT REPR(FLOAT("%s"))\n' % text) == [shown]
+
+
+@pytest.mark.parametrize("text", [
+    "", " ", "-", "+", ".", "E", "-.", "+E", "  ",          # not one digit: FIN would say 0
+    "AB", "1.5X", "X1", "1..", "1.5.5", "1E5E5", "--1", "1-", "1:", "1,5",
+    "1e5", "1.5e2",                                          # FIN knows the E of the keyboard only
+    "1" * (FIN_MAX + 1), "1" * 200, "1" * 300,               # too long (and past a byte's count)
+])
+def test_float_of_text_that_is_no_number(hfp, text):
+    assert err(hfp, 'S="%s"\nX=FLOAT(S)\n' % text) == ERR_TYPE
+
+
+@pytest.mark.parametrize("src, code", [
+    ('X=FLOAT("1E99")\n', ERR_OVERFLOW), ('X=FLOAT("2E38")\n', ERR_OVERFLOW), ("X=2E38\n", ERR_OVERFLOW),
+    ("X=1." + "0" * FIN_MAX + "\n", ERR_TYPE),              # a literal longer than the buffer
+    # FIN gathers every digit into the mantissa before it scales: more than 38
+    # of them overflow whatever the value is.
+    ("X=1." + "0" * 40 + "\n", ERR_OVERFLOW), ('X=FLOAT("1' + "0" * 39 + 'E-39")\n', ERR_OVERFLOW),
+    ("X=1e5\n", ERR_LEX), ("X=1.5e2\n", ERR_LEX),          # $65 is no letter of the language
+])
+def test_float_text_errors(hfp, src, code):
+    assert err(hfp, src) == code
+
+
+def test_a_float_literal_is_one_allocation_and_no_frame(hfp, built):
+    """The literal's text goes to FIN from the source as it lies: no string
+    is made of the span, and float_parse builds no frame."""
+    labels = ["alloc", "preamble", "lexer_get_token_as_string"]
+    base = _count(_fresh_fp(built), "X=1\nY=2\nZ=3\n", labels)
+    lit = _count(_fresh_fp(built), "X=1.5\nY=2.5E3\nZ=.25\n", labels)
+    assert lit["alloc"] - base["alloc"] == 3
+    assert lit["preamble"] == base["preamble"]
+    assert lit["lexer_get_token_as_string"] == base["lexer_get_token_as_string"]
+    base = _count(_fresh_fp(built), 'S="1.5"\nX=S\n', labels)
+    conv = _count(_fresh_fp(built), 'S="1.5"\nX=FLOAT(S)\n', labels)
+    assert conv["alloc"] - base["alloc"] == 1 and conv["preamble"] == base["preamble"]
+    assert out(hfp, "X=1.5\nY=2.5E3\nZ=.25\nPRINT X, Y, Z, X+Y*Z\n") == ["1.5 2500.0 .25 626.5"]
+
+
+def test_the_number_text_lies_in_the_datasette_buffer(hfp):
+    """FIN reads with the ROMs banked in, so the text is copied to low RAM:
+    right-aligned against a 0 at FIN_END, nothing written on either side —
+    the task tables start at the next byte."""
+    m = hfp.mpu.memory
+    lo, hi = FIN_END - FIN_MAX, FIN_END + 0x30
+    for a in range(lo - 8, FIN_END + 1):
+        m[a] = 0xEE
+    after = bytes(m[FIN_END + 1:hi])
+    assert out(hfp, 'PRINT FLOAT("12.5")\n') == ["12.5"]
+    assert bytes(m[FIN_END - 4:FIN_END + 1]) == b"12.5\x00"
+    assert set(m[lo - 8:FIN_END - 4]) == {0xEE}
+    run = "0" * (FIN_MAX - 1) + "1"
+    hfp.mpu.memory[0x0400:0x0428] = [0x20] * 40
+    out(hfp, 'X=FLOAT("%s")\n' % run)
+    assert bytes(m[lo:FIN_END + 1]) == run.encode() + b"\x00"
+    assert set(m[lo - 8:lo]) == {0xEE} and bytes(m[FIN_END + 1:hi]) == after
+    assert not (hfp.sym["str_to_float"] <= FIN_END < hfp.sym["kernel_end"])      # no buffer in the PRG
+
+
 # --- float comparison ----------------------------------------------------------------
 
 FCMP = [0.0, 1.0, -1.0, 0.5, -0.5, 1.5, 2.0, -2.0, 1e-10, -1e-10, 1e10, -1e10, 1e38, -1e38,
@@ -249,7 +323,7 @@ def test_float_cmp_calls_no_rom(hfp, built):
     """Sign, exponent, mantissa: the difference is never computed, so the
     far ends of the range compare without an overflow."""
     n = _count(_fresh_fp(built), "A=1E38\nB=-1E38\nX=A>B\nY=B<A\nZ=A==B\nW=A<>B\nPRINT X,Y,Z,W\n", ["_fp_basic_envelope"])
-    assert n["_fp_basic_envelope"] == 0
+    assert n["_fp_basic_envelope"] == 2                  # FIN for the two literals, nothing else
     assert out(hfp, "PRINT 1E38>-1E38, -1E38<1E38, 1E38==-1E38, 1E38<=-1E38, -1E38>=1E38\n") == \
         ["TRUE TRUE FALSE FALSE FALSE"]
 
@@ -278,9 +352,8 @@ def test_a_mixed_comparison_allocates_nothing(hfp, built):
 # --- the ROM's zero page -------------------------------------------------------------
 
 ROM_ENTRIES = ["BASIC_FADDT", "BASIC_FSUBT", "BASIC_FMULTT", "BASIC_FDIVT", "BASIC_FPWRT", "BASIC_INT",
-               "BASIC_FOUT", "BASIC_EXP", "BASIC_LOG", "BASIC_SQR", "BASIC_SIN", "BASIC_COS", "BASIC_TAN",
-               "BASIC_ATN"]
-ROM_FIN = 0xBCF3            # str_to_float.asm
+               "BASIC_FOUT", "BASIC_FIN", "BASIC_EXP", "BASIC_LOG", "BASIC_SQR", "BASIC_SIN", "BASIC_COS",
+               "BASIC_TAN", "BASIC_ATN"]
 
 
 def _zp_tab(h):
@@ -305,7 +378,7 @@ def test_basic_zp_tab_is_every_rom_write_below_48(hfp):
     defs = _defs()
     for name in ROM_ENTRIES:
         assert name in defs, name
-    used = {v for k, v in defs.items() if 0xA000 <= v <= 0xFFFF} | {ROM_FIN}
+    used = {v for k, v in defs.items() if 0xA000 <= v <= 0xFFFF}
     in_rom = lambda pc: 0xA000 <= pc < 0xC000 or 0xE000 <= pc <= 0xFFFF
     writes, seen, todo = {}, set(), sorted(used)
     while todo:

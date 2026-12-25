@@ -161,7 +161,7 @@ def test_punct_single(h, ch, kind):
 
 
 def test_dot_is_dot_when_not_followed_by_digit(h):
-    toks = _drive(h, ".x")
+    toks = _drive(h, ".X")
     assert toks[0][0] == TK_DOT
     assert toks[1][0] == TK_NAME
 
@@ -218,10 +218,10 @@ def test_chars_that_are_no_token(h, ch):
 
 def test_plus_followed_by_non_eq(h):
     """`+x` should lex `+` then `x`, not `+=`."""
-    toks = _drive(h, "+x")
+    toks = _drive(h, "+X")
     assert toks[0][0] == TK_PLUS
     assert toks[1][0] == TK_NAME
-    assert toks[1][1] == b"x"
+    assert toks[1][1] == b"X"
 
 
 # --- C: numbers --------------------------------------------------------------
@@ -233,14 +233,14 @@ def test_int_decimal(h, text):
     assert toks[0][1] == text.encode()
 
 
-@pytest.mark.parametrize("text", ["0x0", "0xff", "0xFF", "0xDeadBeef", "0X1A"])
+@pytest.mark.parametrize("text", ["0X0", "0XFF", "0XDEADBEEF", "0X1A"])
 def test_int_hex(h, text):
     toks = _drive(h, text)
     assert toks[0][0] == TK_HEX
     assert toks[0][1] == text.encode()
 
 
-@pytest.mark.parametrize("text", ["0b0", "0b1", "0b101", "0B1010"])
+@pytest.mark.parametrize("text", ["0B0", "0B1", "0B101", "0B1010"])
 def test_int_bin(h, text):
     toks = _drive(h, text)
     assert toks[0][0] == TK_BIN
@@ -248,7 +248,7 @@ def test_int_bin(h, text):
 
 
 @pytest.mark.parametrize("text", [
-    "1.0", "1.", ".5", "1e5", "1e+5", "1e-5", "1.5e2", "1.5e+2", "0.5",
+    "1.0", "1.", ".5", "1E5", "1E+5", "1E-5", "1.5E2", "1.5E+2", "0.5",
 ])
 def test_float_literal(h, text):
     toks = _drive(h, text)
@@ -256,20 +256,60 @@ def test_float_literal(h, text):
     assert toks[0][1] == text.encode()
 
 
-@pytest.mark.parametrize("text", ["1e+", "1e", "1e-"])
+@pytest.mark.parametrize("text", ["1E+", "1E", "1E-"])
 def test_float_malformed_panics(h, text):
     _place_source(h, text)
     h.call("lexer_init", expect_panic=True)
     assert h.mpu.memory[0x27] == ERR_LEX
 
 
+def _lex_error(h, text):
+    """Lex text to its end: the error code of the panic, None without one."""
+    _place_source(h, text)
+    try:
+        h.call("lexer_init")
+        while _kind(h) != TK_EOF:
+            _next(h)
+    except AssertionError:
+        return h.mpu.memory[0x27]
+    return None
+
+
+@pytest.mark.parametrize("text", [
+    "x", "abc", "A = b", "Ab", "aB", "iF", "if", "print",       # names and keywords
+    "1e5", "1.5e2", "1.e2",                                      # the exponent
+    "0x1F", "0b101", "0XfF", "0X1f",                             # prefixes and hex digits
+    '"A\\nB"', '"\\x41"', '"\\X4a"', '"\\t"', '"\\r"',  # escapes
+    "A.b", "F(x=1)", "[a]", "A + z",
+])
+def test_lower_case_is_no_letter_of_the_language(h, text):
+    """One case: the letters the lexer knows are the keyboard's, $41-$5A — in
+    names, keywords, the exponent's E, the 0X / 0B prefixes, hex digits and
+    the escape letters. $61-$7A outside a string or a comment is ERR_LEX."""
+    assert _lex_error(h, text) == ERR_LEX
+    assert _lex_error(h, text.upper()) is None
+
+
+def test_lower_case_is_data_in_strings_and_comments(h):
+    toks = _drive(h, 'X = "abc xyz"  # a comment, lower case\nY = \'q\'\n')
+    assert _kinds(toks) == [TK_NAME, TK_ASSIGN, TK_STR, TK_NEWLINE, TK_NAME, TK_ASSIGN, TK_STR, TK_NEWLINE, TK_EOF]
+    assert toks[2][1] == b"abc xyz" and toks[6][1] == b"q"
+
+
+def test_no_char_from_60_to_7f_starts_a_token(h):
+    """The class table has nothing above `_` ($5F): every byte $60-$7F is an
+    illegal character."""
+    for c in range(0x60, 0x80):
+        assert _lex_error(h, chr(c)) == ERR_LEX, hex(c)
+
+
 def test_float_dot_then_letter(h):
-    """`1.e` lexes as `1.` (float) followed by `e` (name) — no panic."""
-    toks = _drive(h, "1.e")
+    """`1.E` lexes as `1.` (float) followed by `E` (name) — no panic."""
+    toks = _drive(h, "1.E")
     assert toks[0][0] == TK_FLOAT_LIT
     assert toks[0][1] == b"1."
     assert toks[1][0] == TK_NAME
-    assert toks[1][1] == b"e"
+    assert toks[1][1] == b"E"
 
 
 def test_dotted_number_then_dot(h):
@@ -309,15 +349,15 @@ def test_str_mixed_quotes(h):
 
 def test_str_with_escapes(h):
     """Span includes the raw backslash-escape sequences (decode is deferred)."""
-    toks = _drive(h, '"a\\nb"')
+    toks = _drive(h, '"a\\Nb"')
     assert toks[0][0] == TK_STR
-    assert toks[0][1] == b"a\\nb"
+    assert toks[0][1] == b"a\\Nb"
 
 
 def test_str_hex_escape(h):
-    toks = _drive(h, '"\\xff"')
+    toks = _drive(h, '"\\XFF"')
     assert toks[0][0] == TK_STR
-    assert toks[0][1] == b"\\xff"
+    assert toks[0][1] == b"\\XFF"
 
 
 def test_str_unterminated_panics(h):
@@ -339,17 +379,19 @@ def test_str_bad_escape_panics(h):
     assert h.mpu.memory[0x27] == ERR_LEX
 
 
-@pytest.mark.parametrize("ch", ["Q", "q", "1", "A", "a", " ", "/", "@"])
-def test_str_bad_escape_panics_in_either_case(h, ch):
-    """The case fold of the escape letter lets nothing else through."""
+@pytest.mark.parametrize("ch", ["Q", "q", "1", "A", "a", " ", "/", "@", "n", "t", "r", "x", "|"])
+def test_str_bad_escape_panics(h, ch):
+    """The escape letters are N T R X as the keyboard has them; nothing else
+    goes after a backslash — not their lower case either (no case is folded:
+    `|` is `\\` + $20, which the old fold let through as a backslash)."""
     _place_source(h, '"\\%s"' % ch)
     h.call("lexer_init", expect_panic=True)
     assert h.mpu.memory[0x27] == ERR_LEX
 
 
 def test_str_bad_hex_panics(h):
-    """`\\xZZ` — invalid hex digit."""
-    _place_source(h, '"\\xGG"')
+    """`\\XGG` — invalid hex digit."""
+    _place_source(h, '"\\XGG"')
     h.call("lexer_init", expect_panic=True)
     assert h.mpu.memory[0x27] == ERR_LEX
 
@@ -376,7 +418,7 @@ def test_keyword(h, kw, kind):
 
 
 @pytest.mark.parametrize("text", [
-    "iff", "els", "else_", "_while", "whilex", "ifx", "Iff",
+    "IFF", "ELS", "ELSE_", "_WHILE", "WHILEX", "IFX",
 ])
 def test_near_miss_is_name(h, text):
     toks = _drive(h, text)
@@ -385,7 +427,7 @@ def test_near_miss_is_name(h, text):
 
 
 @pytest.mark.parametrize("text", [
-    "breakable", "whileness", "continuee", "abcdefghi",  # > 8 chars
+    "BREAKABLE", "WHILENESS", "CONTINUEE", "ABCDEFGHI",  # > 8 chars
 ])
 def test_long_identifier_skips_keyword_lookup(h, text):
     toks = _drive(h, text)
@@ -393,7 +435,7 @@ def test_long_identifier_skips_keyword_lookup(h, text):
     assert toks[0][1] == text.encode()
 
 
-@pytest.mark.parametrize("text", ["foo_bar_3", "_x", "x9", "ABC", "_"])
+@pytest.mark.parametrize("text", ["FOO_BAR_3", "_X", "X9", "ABC", "_"])
 def test_identifier_chars(h, text):
     toks = _drive(h, text)
     assert toks[0][0] == TK_NAME
@@ -407,7 +449,7 @@ def _kinds(toks):
 
 
 def test_simple_indent(h):
-    toks = _drive(h, "IF x:\n    y\n")
+    toks = _drive(h, "IF X:\n    Y\n")
     assert _kinds(toks) == [
         TK_IF, TK_NAME, TK_COLON, TK_NEWLINE,
         TK_INDENT, TK_NAME, TK_NEWLINE,
@@ -416,7 +458,7 @@ def test_simple_indent(h):
 
 
 def test_two_level_indent(h):
-    src = "IF a:\n    IF b:\n        c\n"
+    src = "IF A:\n    IF B:\n        C\n"
     toks = _drive(h, src)
     assert _kinds(toks) == [
         TK_IF, TK_NAME, TK_COLON, TK_NEWLINE,
@@ -427,7 +469,7 @@ def test_two_level_indent(h):
 
 
 def test_dedent_back_to_zero(h):
-    src = "IF a:\n    IF b:\n        c\nq\n"
+    src = "IF A:\n    IF B:\n        C\nQ\n"
     toks = _drive(h, src)
     # ... INDENT b INDENT c NEWLINE DEDENT DEDENT NEWLINE q NEWLINE EOF
     expected_tail = [TK_DEDENT, TK_DEDENT, TK_NAME, TK_NEWLINE, TK_EOF]
@@ -436,7 +478,7 @@ def test_dedent_back_to_zero(h):
 
 def test_blank_line_inside_block(h):
     """A blank line in a block doesn't emit DEDENT/INDENT bursts."""
-    src = "IF a:\n    x\n\n    y\n"
+    src = "IF A:\n    X\n\n    Y\n"
     toks = _drive(h, src)
     # No DEDENT between x's NEWLINE and y; the two y-block statements are
     # both at indent 4.
@@ -448,7 +490,7 @@ def test_blank_line_inside_block(h):
 
 
 def test_comment_only_line_inside_block(h):
-    src = "IF a:\n    x\n    # c\n    y\n"
+    src = "IF A:\n    X\n    # c\n    Y\n"
     kinds = _kinds(_drive(h, src))
     assert kinds.count(TK_INDENT) == 1
     assert kinds.count(TK_DEDENT) == 1
@@ -456,7 +498,7 @@ def test_comment_only_line_inside_block(h):
 
 def test_eof_flushes_dedents(h):
     """Source ending mid-block (no trailing newline) still emits DEDENTs."""
-    src = "IF a:\n    x"   # no trailing \n
+    src = "IF A:\n    X"   # no trailing \n
     kinds = _kinds(_drive(h, src))
     # Whatever comes before, the tail must include a DEDENT then EOF.
     assert TK_DEDENT in kinds
@@ -474,19 +516,19 @@ def test_comment_at_top_level(h):
 # --- G: integration / full programs ------------------------------------------
 
 def test_assignment_program(h):
-    src = "x = 1 + 2\n"
+    src = "X = 1 + 2\n"
     toks = _drive(h, src)
     assert _kinds(toks) == [
         TK_NAME, TK_ASSIGN, TK_INT, TK_PLUS, TK_INT,
         TK_NEWLINE, TK_EOF,
     ]
-    assert toks[0][1] == b"x"
+    assert toks[0][1] == b"X"
     assert toks[2][1] == b"1"
     assert toks[4][1] == b"2"
 
 
 def test_function_call_like(h):
-    src = "foo(x, y)\n"
+    src = "FOO(X, Y)\n"
     toks = _drive(h, src)
     assert _kinds(toks) == [
         TK_NAME, TK_LPAREN, TK_NAME, TK_COMMA, TK_NAME, TK_RPAREN,
@@ -495,7 +537,7 @@ def test_function_call_like(h):
 
 
 def test_for_to_step(h):
-    src = "FOR i=0 TO 9 STEP 3:\n    PASS\n"
+    src = "FOR I=0 TO 9 STEP 3:\n    PASS\n"
     toks = _drive(h, src)
     assert _kinds(toks) == [
         TK_FOR, TK_NAME, TK_ASSIGN, TK_INT, TK_TO, TK_INT, TK_STEP, TK_INT,
@@ -515,9 +557,9 @@ def _materialize(h) -> bytes:
 
 
 def test_get_token_as_string_name(h):
-    _init_and_run(h, "foo")
+    _init_and_run(h, "FOO")
     assert _kind(h) == TK_NAME
-    assert _materialize(h) == b"foo"
+    assert _materialize(h) == b"FOO"
 
 
 def test_get_token_as_string_int(h):
@@ -535,29 +577,24 @@ def test_get_token_as_string_str_simple(h):
 
 def test_get_token_as_string_str_decodes_escape(h):
     r"""Backslash-n decodes to a literal newline byte."""
-    _init_and_run(h, '"a\\nb"')
+    _init_and_run(h, '"a\\Nb"')
     assert _kind(h) == TK_STR
     assert _materialize(h) == b"a\nb"
 
 
 @pytest.mark.parametrize("src,expected", [
-    (r'"\n"', b"\n"),
-    (r'"\t"', b"\t"),
-    (r'"\r"', b"\r"),
-    (r'"\\"', b"\\"),
-    (r'"\""', b'"'),
-    (r'"\0"', b"\x00"),
-    (r'"\xff"', b"\xff"),
-    (r'"\xAB"', b"\xab"),
-    (r'"\x41B"', b"AB"),       # \x41 = 'A', then literal 'B'
-    (r'"a\nb\tc"', b"a\nb\tc"),
-    # Upper case: what an unshifted C64 keyboard types.
     (r'"\N"', b"\n"),
     (r'"\T"', b"\t"),
     (r'"\R"', b"\r"),
-    (r'"\X4A"', b"J"),
-    (r'"\X4a\x4A"', b"JJ"),
+    (r'"\\"', b"\\"),
+    (r'"\""', b'"'),
+    (r'"\0"', b"\x00"),
+    (r'"\XFF"', b"\xff"),
+    (r'"\XAB"', b"\xab"),
+    (r'"\X41B"', b"AB"),       # \X41 = 'A', then literal 'B'
+    (r'"\X4A\X4B"', b"JK"),
     (r'"A\NB\TC"', b"A\nB\tC"),
+    (r'"a\Nb\Tc"', b"a\nb\tc"),  # the text of a string is data: any case
 ])
 def test_get_token_as_string_decodes_all_escapes(h, src, expected):
     _init_and_run(h, src)
@@ -568,19 +605,19 @@ def test_get_token_as_string_decodes_all_escapes(h, src, expected):
 def test_get_token_as_string_two_in_a_row(h):
     """After materializing one token, advancing must still work — pointers
     must rebase correctly across the alloc."""
-    _init_and_run(h, "alpha beta")
+    _init_and_run(h, "ALPHA BETA")
     assert _kind(h) == TK_NAME
-    assert _materialize(h) == b"alpha"
+    assert _materialize(h) == b"ALPHA"
     _next(h)
     assert _kind(h) == TK_NAME
     # Span pointers must have rebased to whatever new payload base str_alloc
     # left us with — verified by being able to materialize "beta" too.
-    assert _materialize(h) == b"beta"
+    assert _materialize(h) == b"BETA"
 
 
 def test_get_token_as_string_preserves_lex_state(h):
     """Materialization must not corrupt LEX_PTR / indent state, etc."""
-    _init_and_run(h, "IF x:\n    y\n")
+    _init_and_run(h, "IF X:\n    Y\n")
     # First token: TK_IF
     assert _kind(h) == TK_IF
     assert _materialize(h) == b"IF"
@@ -590,7 +627,7 @@ def test_get_token_as_string_preserves_lex_state(h):
     _next(h); assert _kind(h) == TK_NEWLINE
     _next(h); assert _kind(h) == TK_INDENT
     _next(h); assert _kind(h) == TK_NAME
-    assert _materialize(h) == b"y"
+    assert _materialize(h) == b"Y"
 
 
 # --- frameless lexer: registers, snapshots, block skip ------------------------
@@ -612,8 +649,8 @@ def test_lexer_leaves_register_file_alone(h):
     """lexer_init / lexer_next / lexer_get_token_as_string build no frame and
     use none of W0-W3 / B0-B7: the parser's registers survive every token,
     whatever its kind."""
-    src = ('IF abc_1 >= 0x1F:\n    x **= 1.5e3 # c\n\n    "a\\x41\\n" . y <<= 0b1\n'
-           'ELSE:\n    [1, 2](.5) <> ! ^ != , : , ; z // 3\n')
+    src = ('IF ABC_1 >= 0X1F:\n    X **= 1.5E3 # c\n\n    "A\\X41\\N" . Y <<= 0B1\n'
+           'ELSE:\n    [1, 2](.5) <> ! ^ != , : , ; Z // 3\n')
     _place_source(h, src)
     _fill_wb(h)
     want = _wb(h)
@@ -642,7 +679,7 @@ def _state(h):
 def test_lexer_reload_keeps_the_snapshot(h):
     """lexer_reload goes back to the snapshot on FS top as often as asked and
     leaves it there (a loop's head); lexer_restore pops it."""
-    _init_and_run(h, "WHILE a:\n    IF b:\n        (c)\n    d\ne\n")
+    _init_and_run(h, "WHILE A:\n    IF B:\n        (C)\n    D\nE\n")
     _next(h)                                   # at `a`
     fsp0 = h.read_word(FSP)
     h.call("lexer_save")
@@ -666,7 +703,7 @@ def test_lexer_reload_keeps_the_snapshot(h):
 def test_lexer_snapshot_follows_a_moved_source(h):
     """A snapshot holds offsets: when the source's payload moves between save
     and reload (a compaction), the reloaded pointers are in the new place."""
-    text = "a = [1, 2]\nb\n"
+    text = "A = [1, 2]\nB\n"
     handle = _place_source(h, text)
     h.call("lexer_init")
     _next(h)                                   # at `=`
@@ -685,7 +722,7 @@ def test_lexer_snapshot_follows_a_moved_source(h):
     got = []
     while _kind(h) != TK_EOF:
         got.append(_span(h)); _next(h)
-    assert got == [b"=", b"[", b"1", b",", b"2", b"]", b"\n", b"b", b"\n"]
+    assert got == [b"=", b"[", b"1", b",", b"2", b"]", b"\n", b"B", b"\n"]
 
 
 def _skip_at_indent(h):
@@ -698,21 +735,21 @@ def test_skip_block_lands_after_the_dedent(h, nl):
     """lexer_skip_block skips the block's lines as text — nested blocks, blank
     lines and comment lines at any column included — and leaves the token
     after the block's DEDENT current."""
-    src = nl.join(["IF a:",
-                   "    b = '#' + \"x:\"",
+    src = nl.join(["IF A:",
+                   "    B = '#' + \"X:\"",
                    "",
-                   "# c at column 0",
-                   "    IF d:",
-                   "        e",
-                   "      # deeper comment",
-                   "    f",
-                   "g = 1",
+                   "# C AT COLUMN 0",
+                   "    IF D:",
+                   "        E",
+                   "      # DEEPER COMMENT",
+                   "    F",
+                   "G = 1",
                    ""])
     _init_and_run(h, src)
     while _kind(h) != TK_INDENT:
         _next(h)
     _skip_at_indent(h)
-    assert (_kind(h), _span(h)) == (TK_NAME, b"g")
+    assert (_kind(h), _span(h)) == (TK_NAME, b"G")
     m = h.mpu.memory
     assert m[LEX_INDENT_TARGET] == 0 and m[LEX_INDENT_CURRENT] == 0
     assert m[h.sym["indent_depth"]] == 0
@@ -722,13 +759,13 @@ def test_skip_block_lands_after_the_dedent(h, nl):
 def test_skip_block_inner_block_leaves_the_outer_one(h):
     """Skipping an inner block stops at the next line of the enclosing block;
     leaving two levels at once leaves the second DEDENT as the current token."""
-    _init_and_run(h, "IF a:\n    IF b:\n        c\n    d\nIF e:\n    IF f:\n        g\nh\n")
+    _init_and_run(h, "IF A:\n    IF B:\n        C\n    D\nIF E:\n    IF F:\n        G\nH\n")
     seen = 0
     while seen < 2:
         _next(h)
         seen += _kind(h) == TK_INDENT
     _skip_at_indent(h)                         # the `c` block
-    assert (_kind(h), _span(h)) == (TK_NAME, b"d")
+    assert (_kind(h), _span(h)) == (TK_NAME, b"D")
     assert h.mpu.memory[LEX_INDENT_CURRENT] == 1
     seen = 0
     while seen < 2:
@@ -736,12 +773,12 @@ def test_skip_block_inner_block_leaves_the_outer_one(h):
         seen += _kind(h) == TK_INDENT
     _skip_at_indent(h)                         # the `g` block: two levels end
     assert _kind(h) == TK_DEDENT
-    _next(h); assert (_kind(h), _span(h)) == (TK_NAME, b"h")
+    _next(h); assert (_kind(h), _span(h)) == (TK_NAME, b"H")
 
 
 @pytest.mark.parametrize("tail", ["", "\n", "\n\n   ", "  # end"])
 def test_skip_block_to_the_end_of_the_source(h, tail):
-    _init_and_run(h, "IF a:\n    IF b:\n        c" + tail)
+    _init_and_run(h, "IF A:\n    IF B:\n        C" + tail)
     seen = 0
     while seen < 2:
         _next(h)
@@ -755,7 +792,7 @@ def test_skip_block_to_the_end_of_the_source(h, tail):
 def test_nul_ends_the_source(h):
     """A NUL byte is the end of the source wherever it stands: after a token,
     in a comment — and inside a string literal, which is then unterminated."""
-    _init_and_run(h, "a # c\x00 b")
+    _init_and_run(h, "A # c\x00 b")
     assert _kind(h) == TK_NAME
     _next(h); assert _kind(h) == TK_NEWLINE
     _next(h); assert _kind(h) == TK_EOF
@@ -763,7 +800,7 @@ def test_nul_ends_the_source(h):
 
 
 def test_nul_in_string_is_unterminated(h):
-    _place_source(h, 'x = "a\x00b"')
+    _place_source(h, 'X = "a\x00b"')
     h.call("lexer_init")
     _next(h)
     h.call("lexer_next", expect_panic=True)
@@ -771,23 +808,23 @@ def test_nul_in_string_is_unterminated(h):
 
 
 @pytest.mark.parametrize("src,spans", [
-    ("a++b", [b"a", b"+", b"+", b"b"]),
-    ("a--b", [b"a", b"-", b"-", b"b"]),
-    ("a&&b", [b"a", b"&", b"&", b"b"]),
-    ("a===b", [b"a", b"==", b"=", b"b"]),
-    ("a<<<b", [b"a", b"<<", b"<", b"b"]),
-    ("a***=b", [b"a", b"**", b"*=", b"b"]),
-    ("a>>>=b", [b"a", b">>", b">=", b"b"]),
-    ("a<=>b", [b"a", b"<=", b">", b"b"]),
-    ("a<>b", [b"a", b"<>", b"b"]),
-    ("a<>=b", [b"a", b"<>", b"=", b"b"]),
-    ("a><b", [b"a", b">", b"<", b"b"]),
-    ("a<<>b", [b"a", b"<<", b">", b"b"]),
-    ("a<><b", [b"a", b"<>", b"<", b"b"]),
-    ("a!!b", [b"a", b"!", b"!", b"b"]),
-    ("a!==b", [b"a", b"!=", b"=", b"b"]),
-    ("a!>b", [b"a", b"!", b">", b"b"]),
-    ("a^^b", [b"a", b"^", b"^", b"b"]),
+    ("A++B", [b"A", b"+", b"+", b"B"]),
+    ("A--B", [b"A", b"-", b"-", b"B"]),
+    ("A&&B", [b"A", b"&", b"&", b"B"]),
+    ("A===B", [b"A", b"==", b"=", b"B"]),
+    ("A<<<B", [b"A", b"<<", b"<", b"B"]),
+    ("A***=B", [b"A", b"**", b"*=", b"B"]),
+    ("A>>>=B", [b"A", b">>", b">=", b"B"]),
+    ("A<=>B", [b"A", b"<=", b">", b"B"]),
+    ("A<>B", [b"A", b"<>", b"B"]),
+    ("A<>=B", [b"A", b"<>", b"=", b"B"]),
+    ("A><B", [b"A", b">", b"<", b"B"]),
+    ("A<<>B", [b"A", b"<<", b">", b"B"]),
+    ("A<><B", [b"A", b"<>", b"<", b"B"]),
+    ("A!!B", [b"A", b"!", b"!", b"B"]),
+    ("A!==B", [b"A", b"!=", b"=", b"B"]),
+    ("A!>B", [b"A", b"!", b">", b"B"]),
+    ("A^^B", [b"A", b"^", b"^", b"B"]),
 ])
 def test_operator_runs_split_greedily(h, src, spans):
     toks = _drive(h, src)
@@ -797,8 +834,8 @@ def test_operator_runs_split_greedily(h, src, spans):
 def test_long_name_token_as_string(h):
     """A span of 256 bytes or more takes the general copy loop."""
     name = "".join(chr(0x41 + i % 26) for i in range(700))
-    _init_and_run(h, name + " z")
+    _init_and_run(h, name + " Z")
     assert _kind(h) == TK_NAME
     assert _materialize(h) == name.encode()
     _next(h)
-    assert _materialize(h) == b"z"
+    assert _materialize(h) == b"Z"

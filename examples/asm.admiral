@@ -63,34 +63,34 @@ A = [
   "LBL": [:],
 
   # GO(SRC) - assemble SRC, return the machine-code byte string.
-  "GO": "ME.LBL = [:]\nFOR K, V IN ME.REG:\n  ME.LBL[K] = V\nLNS = SRC.SPLIT(CHR(10))\nPC = 0\nFOR LN IN LNS:\n  T = ME.TRIM(L=LN)\n  IF LEN(T) == 0:\n    PASS\n  ELIF ORD(T[LEN(T)-1]) == 58:\n    ME.LBL[T[0:LEN(T)-1]] = PC\n  ELSE:\n    PC = PC + ME.SIZE(T=T)\nOUT = \"\"\nPC = 0\nFOR LN IN LNS:\n  T = ME.TRIM(L=LN)\n  IF LEN(T) == 0:\n    PASS\n  ELIF ORD(T[LEN(T)-1]) == 58:\n    PASS\n  ELSE:\n    OUT = OUT + ME.EMIT(T=T, PC=PC)\n    PC = PC + ME.SIZE(T=T)\nRETURN CODE(OUT)",
+  "GO": "ME.LBL = [:]\NFOR K, V IN ME.REG:\N  ME.LBL[K] = V\NLNS = SRC.SPLIT(CHR(10))\NPC = 0\NFOR LN IN LNS:\N  T = ME.TRIM(L=LN)\N  IF LEN(T) == 0:\N    PASS\N  ELIF ORD(T[LEN(T)-1]) == 58:\N    ME.LBL[T[0:LEN(T)-1]] = PC\N  ELSE:\N    PC = PC + ME.SIZE(T=T)\NOUT = \"\"\NPC = 0\NFOR LN IN LNS:\N  T = ME.TRIM(L=LN)\N  IF LEN(T) == 0:\N    PASS\N  ELIF ORD(T[LEN(T)-1]) == 58:\N    PASS\N  ELSE:\N    OUT = OUT + ME.EMIT(T=T, PC=PC)\N    PC = PC + ME.SIZE(T=T)\NRETURN CODE(OUT)",
 
   # TRIM(L) - drop a ';' comment and surrounding spaces.
-  "TRIM": "P = L.FIND(CHR(59))\nIF P >= 0:\n  L = L[0:P]\nI = 0\nWHILE I < LEN(L) AND ORD(L[I]) == 32:\n  I += 1\nJ = LEN(L)\nWHILE J > I AND ORD(L[J-1]) == 32:\n  J = J - 1\nRETURN L[I:J]",
+  "TRIM": "P = L.FIND(CHR(59))\NIF P >= 0:\N  L = L[0:P]\NI = 0\NWHILE I < LEN(L) AND ORD(L[I]) == 32:\N  I += 1\NJ = LEN(L)\NWHILE J > I AND ORD(L[J-1]) == 32:\N  J = J - 1\NRETURN L[I:J]",
 
   # PARTS(T) - split a trimmed line into [MNEMONIC, OPERAND].
-  "PARTS": "SP = T.FIND(CHR(32))\nIF SP < 0:\n  RETURN [T, \"\"]\nRETURN [T[0:SP], ME.LTRIM(L=T[SP+1:LEN(T)])]",
+  "PARTS": "SP = T.FIND(CHR(32))\NIF SP < 0:\N  RETURN [T, \"\"]\NRETURN [T[0:SP], ME.LTRIM(L=T[SP+1:LEN(T)])]",
 
-  "LTRIM": "I = 0\nWHILE I < LEN(L) AND ORD(L[I]) == 32:\n  I += 1\nRETURN L[I:LEN(L)]",
+  "LTRIM": "I = 0\NWHILE I < LEN(L) AND ORD(L[I]) == 32:\N  I += 1\NRETURN L[I:LEN(L)]",
 
   # MLEN(M) - byte length of an instruction with mode M.
-  "MLEN": "IF M == 0:\n  RETURN 1\nIF M == 5 OR M == 6 OR M == 7:\n  RETURN 3\nRETURN 2",
+  "MLEN": "IF M == 0:\N  RETURN 1\NIF M == 5 OR M == 6 OR M == 7:\N  RETURN 3\NRETURN 2",
 
   # SIZE(T) - byte length of the instruction on trimmed line T.
-  "SIZE": "PR = ME.PARTS(T=T)\nMN = PR[0]\nIF MN IN ME.BRA:\n  RETURN 2\nRETURN ME.MLEN(M=ME.CLASS(OP=PR[1])[0])",
+  "SIZE": "PR = ME.PARTS(T=T)\NMN = PR[0]\NIF MN IN ME.BRA:\N  RETURN 2\NRETURN ME.MLEN(M=ME.CLASS(OP=PR[1])[0])",
 
   # CLASS(OP) - classify an operand string into [MODE, VALUE].
-  "CLASS": "N = LEN(OP)\nIF N == 0:\n  RETURN [0, 0]\nF = ORD(OP[0])\nIF F == 35:\n  R = OP[1:N]\n  IF ORD(R[0]) == 60:\n    RETURN [1, ME.NUM(E=R[1:LEN(R)]) & 255]\n  IF ORD(R[0]) == 62:\n    RETURN [1, (ME.NUM(E=R[1:LEN(R)]) >> 8) & 255]\n  RETURN [1, ME.NUM(E=R) & 255]\nIF F == 40:\n  IF OP.ENDSWITH(CHR(41) + CHR(44) + CHR(89)):\n    RETURN [8, ME.NUM(E=OP[1:N-3])]\n  RETURN [9, ME.NUM(E=OP[1:N-3])]\nIF OP.ENDSWITH(CHR(44) + CHR(88)):\n  V = ME.NUM(E=OP[0:N-2])\n  IF V > 255:\n    RETURN [6, V]\n  RETURN [3, V]\nIF OP.ENDSWITH(CHR(44) + CHR(89)):\n  V = ME.NUM(E=OP[0:N-2])\n  IF V > 255:\n    RETURN [7, V]\n  RETURN [4, V]\nV = ME.NUM(E=OP)\nIF V > 255:\n  RETURN [5, V]\nRETURN [2, V]",
+  "CLASS": "N = LEN(OP)\NIF N == 0:\N  RETURN [0, 0]\NF = ORD(OP[0])\NIF F == 35:\N  R = OP[1:N]\N  IF ORD(R[0]) == 60:\N    RETURN [1, ME.NUM(E=R[1:LEN(R)]) & 255]\N  IF ORD(R[0]) == 62:\N    RETURN [1, (ME.NUM(E=R[1:LEN(R)]) >> 8) & 255]\N  RETURN [1, ME.NUM(E=R) & 255]\NIF F == 40:\N  IF OP.ENDSWITH(CHR(41) + CHR(44) + CHR(89)):\N    RETURN [8, ME.NUM(E=OP[1:N-3])]\N  RETURN [9, ME.NUM(E=OP[1:N-3])]\NIF OP.ENDSWITH(CHR(44) + CHR(88)):\N  V = ME.NUM(E=OP[0:N-2])\N  IF V > 255:\N    RETURN [6, V]\N  RETURN [3, V]\NIF OP.ENDSWITH(CHR(44) + CHR(89)):\N  V = ME.NUM(E=OP[0:N-2])\N  IF V > 255:\N    RETURN [7, V]\N  RETURN [4, V]\NV = ME.NUM(E=OP)\NIF V > 255:\N  RETURN [5, V]\NRETURN [2, V]",
 
   # NUM(E) - evaluate an operand expression: $hex, decimal, SYM, or SYM+N.
-  "NUM": "P = E.FIND(CHR(43))\nIF P >= 0:\n  RETURN ME.NUM(E=E[0:P]) + ME.NUM(E=E[P+1:LEN(E)])\nIF ORD(E[0]) == 36:\n  RETURN ME.HEX(S=E[1:LEN(E)])\nIF E IN ME.LBL:\n  RETURN ME.LBL[E]\nRETURN ME.DEC(S=E)",
+  "NUM": "P = E.FIND(CHR(43))\NIF P >= 0:\N  RETURN ME.NUM(E=E[0:P]) + ME.NUM(E=E[P+1:LEN(E)])\NIF ORD(E[0]) == 36:\N  RETURN ME.HEX(S=E[1:LEN(E)])\NIF E IN ME.LBL:\N  RETURN ME.LBL[E]\NRETURN ME.DEC(S=E)",
 
-  "HEX": "V = 0\nI = 0\nWHILE I < LEN(S):\n  C = ORD(S[I])\n  D = 0\n  IF C >= 48 AND C <= 57:\n    D = C - 48\n  ELIF C >= 65 AND C <= 70:\n    D = C - 55\n  ELIF C >= 97 AND C <= 102:\n    D = C - 87\n  V = V * 16 + D\n  I += 1\nRETURN V",
+  "HEX": "V = 0\NI = 0\NWHILE I < LEN(S):\N  C = ORD(S[I])\N  D = 0\N  IF C >= 48 AND C <= 57:\N    D = C - 48\N  ELIF C >= 65 AND C <= 70:\N    D = C - 55\N  ELIF C >= 97 AND C <= 102:\N    D = C - 87\N  V = V * 16 + D\N  I += 1\NRETURN V",
 
-  "DEC": "V = 0\nI = 0\nWHILE I < LEN(S):\n  V = V * 10 + (ORD(S[I]) - 48)\n  I += 1\nRETURN V",
+  "DEC": "V = 0\NI = 0\NWHILE I < LEN(S):\N  V = V * 10 + (ORD(S[I]) - 48)\N  I += 1\NRETURN V",
 
   # EMIT(T, PC) - emit the machine-code bytes for trimmed line T at offset PC.
-  "EMIT": "PR = ME.PARTS(T=T)\nMN = PR[0]\nOP = PR[1]\nIF MN IN ME.BRA:\n  TG = ME.LBL[OP]\n  D = TG - (PC + 2)\n  IF D < 0:\n    D = D + 256\n  RETURN CHR(ME.BRA[MN]) + CHR(D)\nR = ME.CLASS(OP=OP)\nM = R[0]\nV = R[1]\nOC = ME.OPC[MN][M]\nIF M == 0:\n  RETURN CHR(OC)\nIF M == 5 OR M == 6 OR M == 7:\n  RETURN CHR(OC) + CHR(V & 255) + CHR((V >> 8) & 255)\nRETURN CHR(OC) + CHR(V & 255)"
+  "EMIT": "PR = ME.PARTS(T=T)\NMN = PR[0]\NOP = PR[1]\NIF MN IN ME.BRA:\N  TG = ME.LBL[OP]\N  D = TG - (PC + 2)\N  IF D < 0:\N    D = D + 256\N  RETURN CHR(ME.BRA[MN]) + CHR(D)\NR = ME.CLASS(OP=OP)\NM = R[0]\NV = R[1]\NOC = ME.OPC[MN][M]\NIF M == 0:\N  RETURN CHR(OC)\NIF M == 5 OR M == 6 OR M == 7:\N  RETURN CHR(OC) + CHR(V & 255) + CHR((V >> 8) & 255)\NRETURN CHR(OC) + CHR(V & 255)"
 ]
 
 RETURN A

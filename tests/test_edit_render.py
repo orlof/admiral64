@@ -81,7 +81,7 @@ def _run_edit(h, seed: bytes, keys: bytes, max_steps=300_000_000):
     end of the seed), then `keys`, then F1. Returns the saved text."""
     keys = bytes([UP] * seed.count(b"\r")) + keys
     _stub_getin_queue(h, keys + bytes([F1]))
-    lit = "".join("\\r" if c == 0x0D else chr(c) for c in seed)
+    lit = "".join("\\R" if c == 0x0D else chr(c) for c in seed)
     src = f'E = LOAD("EDIT")\nE("{lit}")'
     h.rs_push(place_str(h, h.scratch, list(src.encode("ascii"))))
     h.mpu.pc = h.sym["parser_eval"]

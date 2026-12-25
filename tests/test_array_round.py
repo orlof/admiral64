@@ -248,7 +248,7 @@ def test_garbage_past_o_len_is_never_read(h):
     (and, for a moment, in their slots). Collections, compaction, growth,
     rendering and a comparison never look at them."""
     src = (
-        'J=""\nFOR I=1 TO 6: J=J+"\\xFF\\xEE\\xDD\\xCC\\xBB\\xAA\\x99\\x88"*40\n'   # 1.9 KB of junk, dead at once
+        'J=""\nFOR I=1 TO 6: J=J+"\\XFF\\XEE\\XDD\\XCC\\XBB\\XAA\\X99\\X88"*40\n'   # 1.9 KB of junk, dead at once
         'J=0\nX=MEM()\n'                                                  # compacted: the junk is above NEXT_DATA
         'A=[]\nB=[:]\nC=(1,2,3)\nE=[7]*3\nG=E[1:2]\nH=E+[8]\nK=["Q":C]\n'
         'A.APPEND(5)\nB["Z"]=A\nX=MEM()\n'

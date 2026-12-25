@@ -66,9 +66,9 @@ def nums(n, name="L"):
     ("FOR I=1 TO 3: X=I; PRINT X*2,\n", ["246"]),
     # BREAK, CONTINUE (the step still runs), RETURN.
     ("FOR T=1 TO 9:\n IF T==3: CONTINUE\n IF T==6: BREAK\n PRINT T,\nPRINT\nPRINT T\n", ["1245", "6"]),
-    ('F="FOR I=1 TO 9:\\n IF I==N: RETURN I*2\\nRETURN -1"\nPRINT F(N=4),F(N=20)\n', ["8 -1"]),
+    ('F="FOR I=1 TO 9:\\N IF I==N: RETURN I*2\\NRETURN -1"\nPRINT F(N=4),F(N=20)\n', ["8 -1"]),
     # In a function the counter is a local; a global of the same name is kept.
-    ('I=77\nF="FOR I=1 TO 3: PASS\\nRETURN I"\nPRINT F(),I\n', ["4 77"]),
+    ('I=77\nF="FOR I=1 TO 3: PASS\\NRETURN I"\nPRINT F(),I\n', ["4 77"]),
     # A BOOL counts as 1 / 0; TO and STEP are attribute names like any keyword.
     ("FOR T=0 TO TRUE: PRINT T,\n", ["01"]),
     ("O=[\"TO\":2,\"STEP\":5]\nFOR T=O.TO TO O.STEP STEP O.TO: PRINT T,\n", ["24"]),
@@ -146,7 +146,7 @@ def test_for_to_survives_collections(h):
     ("S=0\nFOR I IN [1,2,3]:\n S+=I\nPRINT S,I\n", ["6 3"]),
     ("I=99\nFOR I IN [1,2]:\n PASS\nPRINT I\n", ["2"]),
     # A function's loop variable is its own: the root's name is not touched.
-    ('I=99\nF="FOR I IN [1,2]:\\n PASS\\nRETURN I"\nPRINT F(),I\n', ["2 99"]),
+    ('I=99\nF="FOR I IN [1,2]:\\N PASS\\NRETURN I"\nPRINT F(),I\n', ["2 99"]),
     ("FOR A,B IN [(1,2),(3,4)]:\n PRINT A+B\n", ["3", "7"]),
     ('O=["A":0]\nFOR O.A IN [5,6]:\n PASS\nPRINT O.A\n', ["6"]),
     ("L=[0]\nFOR L[0] IN [5,6]:\n PASS\nPRINT L\n", ["[6]"]),
@@ -381,10 +381,10 @@ def test_str_survives_collections(h):
      ["['A','B','C'] ['A','','B']", "['','A',''] [''] ['ABC']"]),
     ('PRINT "A<>B<>C".SPLIT("<>"),"AAAA".SPLIT("AA"),"ABAB".SPLIT("ABAB"),"AB".SPLIT("ABC")\n',
      ["['A','B','C'] ['','',''] ['',''] ['AB']"]),
-    ('PRINT " A  BC   D ".SPLIT(),"".SPLIT(),"   ".SPLIT()\nPRINT "AB".SPLIT(),"A\\rB C".SPLIT()\n',          # space and return ($0D)
+    ('PRINT " A  BC   D ".SPLIT(),"".SPLIT(),"   ".SPLIT()\nPRINT "AB".SPLIT(),"A\\RB C".SPLIT()\n',          # space and return ($0D)
      ["['A','BC','D'] [] []", "['AB'] ['A','B','C']"]),
     # ... and "\n" ($0A), the line end of a text written with the escape
-    ('PRINT "A\\nB".SPLIT(),"\\nA \\n\\r B\\n".SPLIT(),"\\n\\n".SPLIT(),LEN("A\\nB".SPLIT(" "))\n',
+    ('PRINT "A\\NB".SPLIT(),"\\NA \\N\\R B\\N".SPLIT(),"\\N\\N".SPLIT(),LEN("A\\NB".SPLIT(" "))\n',
      ["['A','B'] ['A','B'] [] 1"]),
     # REPLACE
     ('PRINT "A-B-C".REPLACE("-","+"),"A-B".REPLACE("-",""),"A-B".REPLACE("-","<->"),"ABC".REPLACE("X","Y")\n',
@@ -400,9 +400,9 @@ def test_str_survives_collections(h):
      ["A-B-C 0 ABAB +"]),
     # UPPER / LOWER / ISALPHA / ISDIGIT
     # (the letters are PETSCII's: $41-$5A unshifted, $C1-$DA shifted — test_charset.py)
-    ('PRINT "A\\xC2C1".UPPER()=="\\xC1\\xC2\\xC31","".UPPER(),LEN("".LOWER()),"A\\xC21".LOWER()\n',
+    ('PRINT "A\\XC2C1".UPPER()=="\\XC1\\XC2\\XC31","".UPPER(),LEN("".LOWER()),"A\\XC21".LOWER()\n',
      ["TRUE  0 AB1"]),
-    ('PRINT "ABC".ISALPHA(),"AB1".ISALPHA(),"".ISALPHA(),"\\xC1B\\xDA".ISALPHA(),"A B".ISALPHA()\n',
+    ('PRINT "ABC".ISALPHA(),"AB1".ISALPHA(),"".ISALPHA(),"\\XC1B\\XDA".ISALPHA(),"A B".ISALPHA()\n',
      ["TRUE FALSE FALSE TRUE FALSE"]),
     ('PRINT "123".ISDIGIT(),"12A".ISDIGIT(),"".ISDIGIT(),"0".ISDIGIT(),"1.5".ISDIGIT()\n',
      ["TRUE FALSE FALSE TRUE FALSE"]),
@@ -423,7 +423,7 @@ def test_string_methods(h, src, want):
     ('S="AB"*40\nT=S.REPLACE("B","XYZ")\nPRINT LEN(T),T[0:8],T[-4:999],T.FIND("B")\n', ["160 AXYZAXYZ AXYZ -1"]),
     ('S="A-"*200\nT=S.REPLACE("-","")\nPRINT LEN(T),T=="A"*200\n', ["200 TRUE"]),
     ('L=["AB"]*100\nS="+".JOIN(L)\nPRINT LEN(S),S[0:6],S[-5:999],LEN(S.SPLIT("+"))\n', ["299 AB+AB+ AB+AB 100"]),
-    ('S=("A\\xC2"*100).UPPER()\nPRINT LEN(S),S=="\\xC1\\xC2"*100,S.LOWER()=="AB"*100\n', ["200 TRUE TRUE"]),
+    ('S=("A\\XC2"*100).UPPER()\nPRINT LEN(S),S=="\\XC1\\XC2"*100,S.LOWER()=="AB"*100\n', ["200 TRUE TRUE"]),
     ('S="A"*255+"1"\nPRINT S.ISALPHA(),("A"*256).ISALPHA(),("1"*256).ISDIGIT(),("1"*256+"A").ISDIGIT()\n',
      ["FALSE TRUE TRUE FALSE"]),
     ('S=" ".JOIN(["W"]*120)\nL=S.SPLIT()\nPRINT LEN(S),LEN(L),L[0],L[119]\n', ["239 120 W W"]),
@@ -478,7 +478,7 @@ def test_string_builders_survive_collections(h):
 @pytest.mark.parametrize("src, want", [
     ('PRINT LEN("ABC"),LEN(""),LEN([1,2]),LEN(()),LEN([1:2]),LEN("A"*300),LEN([0]*70)\n',
      ["3 0 2 0 1 300 70"]),
-    ('PRINT ORD("A"),ORD("\\xFF"),ORD("\\0"),CHR(65),CHR(255)=="\\xFF",LEN(CHR(0)),CHR(TRUE)=="\\x01"\n',
+    ('PRINT ORD("A"),ORD("\\XFF"),ORD("\\0"),CHR(65),CHR(255)=="\\XFF",LEN(CHR(0)),CHR(TRUE)=="\\X01"\n',
      ["65 255 0 A TRUE 1 TRUE"]),
     ("PRINT TYPE(1)==TYPE(2),TYPE(1)==TYPE(\"\"),TYPE([])==TYPE(()),TYPE(NONE)==TYPE(NONE)\n",
      ["TRUE FALSE FALSE TRUE"]),

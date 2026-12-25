@@ -133,7 +133,7 @@ def test_lazy_attribute_reads_the_prototype_chain(h):
     ('P=["X":1]\nO=P.CREATE()\nPRINT O.X,O["^"] IS P,O.KEYS()==["^"],"_" IN O\n', ["1 TRUE TRUE FALSE"]),
     # a call's scope is linked to the globals the same way: its attributes
     # read like its names
-    ('K=7\nF="X=1\\nL=LOCALS()\\nRETURN L.X+L.K"\nPRINT F()\n', ["8"]),
+    ('K=7\nF="X=1\\NL=LOCALS()\\NRETURN L.X+L.K"\nPRINT F()\n', ["8"]),
     # only a dict is a link
     ('O=["^":5,"A":1]\nPRINT O.A,O.B\n', ["1 NONE"]),
 ])
@@ -147,7 +147,7 @@ def test_the_link_key_is_the_caret(h, src, want):
 
 def test_scope_chain(h):
     """A call's scope, then the root scope through "^"; locals shadow."""
-    assert out(h, 'K=10\nF="RETURN X+K"\nG="K=1\\nRETURN X+K"\nH="RETURN F(X=X)+G(X=X)"\n'
+    assert out(h, 'K=10\nF="RETURN X+K"\nG="K=1\\NRETURN X+K"\nH="RETURN F(X=X)+G(X=X)"\n'
                   'PRINT F(X=1),G(X=1),H(X=5),K\n') == ["11 2 21 10"]
 
 
@@ -263,11 +263,11 @@ def test_augmented_assignment_to_a_bound_name_allocates_nothing(h, built):
     ("X=1,2\nPRINT X\n", "(1,2)"),
     ("LONGERNAME=1\nLONGERNAME+=LONGERNAME\nPRINT LONGERNAME\n", "2"),
     # the value is looked up in every scope, the store goes to the current one
-    ("K=10\nF=\"K+=1\\nRETURN K\"\nPRINT F(),K\n", "11 10"),
-    ("K=10\nF=\"K=K+5\\nK=K+5\\nRETURN K\"\nPRINT F(),K\n", "20 10"),
+    ("K=10\nF=\"K+=1\\NRETURN K\"\nPRINT F(),K\n", "11 10"),
+    ("K=10\nF=\"K=K+5\\NK=K+5\\NRETURN K\"\nPRINT F(),K\n", "20 10"),
     # the RHS runs code that rebinds, calls and collects before the store
     ("F=\"RETURN N*2\"\nX=1\nX=F(N=X)+F(N=X)\nPRINT X\n", "4"),
-    ("G=\"GLOBALS()[\\\"X\\\"]=50\\nRETURN 1\"\nX=0\nX+=G()\nPRINT X\n", "1"),
+    ("G=\"GLOBALS()[\\\"X\\\"]=50\\NRETURN 1\"\nX=0\nX+=G()\nPRINT X\n", "1"),
 ])
 def test_direct_name_assignment(h, src, want):
     assert out(h, src) == [want]
@@ -317,9 +317,9 @@ def _run_sp(h, src, max_steps=40_000_000):
 
 
 REC = [
-    'F="IF N>0:\\n RETURN F(N=N-1)+1\\nRETURN 0"\nPRINT F(N=%d)\n',
-    'F="IF N>0:\\n X=F(N=N-1)+1\\n RETURN X\\nRETURN 0"\nPRINT F(N=%d)\n',
-    'F="IF N>0:\\n X=0\\n X+=(1+F(N=N-1))\\n RETURN X\\nRETURN 0"\nPRINT F(N=%d)\n',
+    'F="IF N>0:\\N RETURN F(N=N-1)+1\\NRETURN 0"\nPRINT F(N=%d)\n',
+    'F="IF N>0:\\N X=F(N=N-1)+1\\N RETURN X\\NRETURN 0"\nPRINT F(N=%d)\n',
+    'F="IF N>0:\\N X=0\\N X+=(1+F(N=N-1))\\N RETURN X\\NRETURN 0"\nPRINT F(N=%d)\n',
 ]
 
 
@@ -402,7 +402,7 @@ def test_lazy_name_survives_a_compaction(h):
     Here the source is a function body in the heap with garbage below it, and a
     full gc_collect is run at every one of nud_name's allocations."""
     src = ('G="Z"*300\n'
-           'F="AA=1\\nBB=AA+1\\nCCC,DDDD=BB,AA\\nAA+=40\\nRETURN AA+BB+CCC+DDDD"\n'
+           'F="AA=1\\NBB=AA+1\\NCCC,DDDD=BB,AA\\NAA+=40\\NRETURN AA+BB+CCC+DDDD"\n'
            'G=0\n'
            'PRINT F()\n')
     lazy = h.sym["_nn_lazy"]
@@ -459,7 +459,7 @@ from pathlib import Path
 _ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_ROOT / "tools"))
 import build_tst  # noqa: E402
-from test_lexer import TK_NAME, _drive  # noqa: E402
+from test_lexer import TK_NAME, _drive, _place_source  # noqa: E402
 
 NAME_TAB = 0x55
 _TK = {m.group(1): int(m.group(2), 16)
@@ -471,7 +471,7 @@ _BUILTINS = dict(build_tst.BUILTINS)
 def _near(name: str, taken) -> list[str]:
     """Names one step away from `name` that are in none of the tables."""
     cand = {name[:-1], name + "S", name + name[-1], name[1:], "Z" + name[1:], name[0] + "Z" + name[2:],
-            name[:-1] + "Z", name.lower(), "_" + name, name[0] + "_" + name[1:], name + "1"}
+            name[:-1] + "Z", "_" + name, name[0] + "_" + name[1:], name + "1"}
     return sorted(c for c in cand if c and c not in taken)
 
 
@@ -489,6 +489,11 @@ def test_every_keyword_and_its_near_misses(h, kw):
     assert _drive(h, kw)[0] == (_TK[_KEYWORDS[kw]], kw.encode())
     for text in _near(kw, _KEYWORDS):
         assert _drive(h, text)[0] == (TK_NAME, text.encode()), text
+    # The letters of the language are $41-$5A: a lower-case spelling is neither
+    # the keyword nor a name.
+    _place_source(h, kw.lower())
+    h.call("lexer_init", expect_panic=True)
+    assert h.mpu.memory[0x27] == 0x04
 
 
 @pytest.mark.parametrize("text", ["I", "W", "IFS", "INT", "INPUT", "ORD", "FORMAT", "RANGE", "TOTAL", "COUNT",

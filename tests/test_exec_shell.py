@@ -88,7 +88,7 @@ def test_exec_outer_parse_resumes(h):
 def test_exec_from_function_writes_root_scope(h):
     # Python-exec-style: EXEC targets the ROOT scope even from inside a
     # function call's local scope.
-    src = ('F = "EXEC(\\"Z = 7\\")\\nRETURN 1"\n'
+    src = ('F = "EXEC(\\"Z = 7\\")\\NRETURN 1"\n'
            'F()\n'
            'Z')
     assert _eval(h, src) == 7
@@ -105,7 +105,7 @@ def test_exec_type_panics(h):
 
 
 def test_exec_nested(h):
-    assert _eval(h, 'EXEC("EXEC(\\"N = 3\\")\\nN = N + 1")\nN') == 4
+    assert _eval(h, 'EXEC("EXEC(\\"N = 3\\")\\NN = N + 1")\nN') == 4
 
 
 # --- INPUT(prompt, hist) -----------------------------------------------------

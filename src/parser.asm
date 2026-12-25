@@ -1257,31 +1257,38 @@ _infix_lhs:
 
 // -----------------------------------------------------------------------------
 // nud_int / nud_hex / nud_bin — the current TK_INT / TK_HEX / TK_BIN span
-// (the latter two include the "0x" / "0b" prefix) as a TYPE_INT handle.
-// No frame: the parse routines work in B0..B5 / W2 / W3 of the expression
-// context. The lexer is advanced before returning.
+// (the latter two include the "0X" / "0B" prefix) as a TYPE_INT handle.
+// No frame: int_parse works in B0..B5 of the expression context, the span
+// pointer in W2 (_lex_span_w2, which nud_float shares). The lexer is advanced
+// before returning.
 // -----------------------------------------------------------------------------
-nud_int:
-    jsr _lex_span_w0
-    jsr int_parse_dec             // RV = handle
-    jmp lexer_next                // advance past the int token
-
-nud_hex:
-    jsr _lex_span_w0
-    jsr int_parse_hex
-    jmp lexer_next
-
 nud_bin:
-    jsr _lex_span_w0
-    jsr int_parse_bin
+    ldx #1
+    .byte $2C                     // BIT abs: skip the ldx
+nud_hex:
+    ldx #4
+    .byte $2C
+nud_int:
+    ldx #0
+    jsr _lex_span_w2
+    jsr int_parse                 // RV = handle
+    jmp lexer_next                // advance past the token
+
+// nud_float — the current TK_FLOAT_LIT span as a TYPE_FLOAT: the text goes to
+// FIN as it lies in the source (float_parse, str_to_float.asm) — no string
+// is made of it and no frame built.
+nud_float:
+    jsr _lex_span_w2
+    jsr float_parse               // RV = TYPE_FLOAT
     jmp lexer_next
 
-// W0 = LEX_TOKEN_START; A = the token's length (literals don't span 256 bytes).
-_lex_span_w0:
+// W2 = LEX_TOKEN_START; A = the token's length (a literal does not span 256
+// bytes). X is kept.
+_lex_span_w2:
     lda LEX_TOKEN_START
-    sta W0
+    sta W2
     lda LEX_TOKEN_START+1
-    sta W0+1
+    sta W2+1
     sec
     lda LEX_TOKEN_END
     sbc LEX_TOKEN_START
@@ -2564,17 +2571,6 @@ _ldot_own:
     beq _ldot_no_method             // no such attribute either
 _ldot_rts:
     rts
-
-// -----------------------------------------------------------------------------
-// nud_float — parse a TK_FLOAT_LIT span into a TYPE_FLOAT handle.
-// Materializes the span as a TYPE_STR (via lexer_get_token_as_string), then
-// delegates to str_to_float (which wraps BASIC ROM's FIN). No frame.
-// -----------------------------------------------------------------------------
-nud_float:
-    jsr lexer_get_token_as_string  // RV = TYPE_STR for the span
-    jsr rs_push_rv                  // arg for str_to_float (consumed)
-    jsr str_to_float                // RV = TYPE_FLOAT
-    jmp lexer_next                  // advance past the float token
 
 // -----------------------------------------------------------------------------
 // nud_name — TK_NAME prefix.

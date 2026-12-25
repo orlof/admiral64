@@ -22,41 +22,41 @@ def _eval_int(h, src: str, max_steps: int = 5_000_000) -> int:
 
 
 def test_return_breaks_while(h):
-    src = ('F = "WHILE 1 == 1:\\n  RETURN 42\\n"\n'
+    src = ('F = "WHILE 1 == 1:\\N  RETURN 42\\N"\n'
            'F()')
     assert _eval_int(h, src) == 42
 
 
 def test_return_breaks_for(h):
-    src = ('F = "FOR I=0 TO 9:\\n  RETURN I\\n"\n'
+    src = ('F = "FOR I=0 TO 9:\\N  RETURN I\\N"\n'
            'F()')
     assert _eval_int(h, src) == 0
 
 
 def test_return_breaks_for_with_value(h):
     # RETURN should fire on iteration where I == 3.
-    src = ('F = "FOR I=0 TO 9:\\n  IF I == 3:\\n    RETURN I*100\\n"\n'
+    src = ('F = "FOR I=0 TO 9:\\N  IF I == 3:\\N    RETURN I*100\\N"\n'
            'F()')
     assert _eval_int(h, src) == 300
 
 
 def test_return_breaks_nested_while(h):
     # RETURN inside inner WHILE must propagate through outer WHILE too.
-    src = ('F = "WHILE 1 == 1:\\n  WHILE 1 == 1:\\n    RETURN 7\\n"\n'
+    src = ('F = "WHILE 1 == 1:\\N  WHILE 1 == 1:\\N    RETURN 7\\N"\n'
            'F()')
     assert _eval_int(h, src) == 7
 
 
 def test_break_still_works(h):
     # Regression: don't break BREAK while fixing RETURN.
-    src = ('F = "N = 0\\nWHILE 1 == 1:\\n  N = N + 1\\n  IF N == 5:\\n    BREAK\\nRETURN N"\n'
+    src = ('F = "N = 0\\NWHILE 1 == 1:\\N  N = N + 1\\N  IF N == 5:\\N    BREAK\\NRETURN N"\n'
            'F()')
     assert _eval_int(h, src) == 5
 
 
 def test_continue_still_works(h):
     # CONTINUE should still re-iterate, not propagate.
-    src = ('F = "S = 0\\nFOR I=0 TO 9:\\n  IF I == 3:\\n    CONTINUE\\n  S = S + I\\nRETURN S"\n'
+    src = ('F = "S = 0\\NFOR I=0 TO 9:\\N  IF I == 3:\\N    CONTINUE\\N  S = S + I\\NRETURN S"\n'
            'F()')
     # sum(0..9) - 3 = 45 - 3 = 42
     assert _eval_int(h, src) == 42

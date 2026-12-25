@@ -45,7 +45,7 @@ def test_sort_str_returns_copy(hs):
 
 
 def test_sort_str_original_untouched(hs):
-    src = LOADS + 's = "cba"\nS(s)\ns'
+    src = LOADS + 'T = "cba"\nS(T)\nT'
     assert _eval_str(hs, src) == b"cba"
 
 
@@ -62,22 +62,22 @@ def test_sort_empty_str(hs):
 
 
 def test_sort_list_in_place(hs):
-    src = LOADS + 'lst = [3, 1, 2, 5, 4]\nS(lst)\nlst[0]'
+    src = LOADS + 'LST = [3, 1, 2, 5, 4]\nS(LST)\nLST[0]'
     assert _eval(hs, src) == 1
 
 
 def test_sort_list_returns_same_list(hs):
-    src = LOADS + 'lst = [3, 1, 2]\nr = S(lst)\nr[2]'
+    src = LOADS + 'LST = [3, 1, 2]\nR = S(LST)\nR[2]'
     assert _eval(hs, src) == 3
 
 
 def test_sort_list_reverse(hs):
-    src = LOADS + 'lst = [3, 1, 2, 5, 4]\nS(lst, TRUE)\nlst[0]'
+    src = LOADS + 'LST = [3, 1, 2, 5, 4]\nS(LST, TRUE)\nLST[0]'
     assert _eval(hs, src) == 5
 
 
 def test_sort_tuple_copy(hs):
-    src = LOADS + 't = (3, 1, 2)\nr = S(t)\nr[0] + t[0]'
+    src = LOADS + 'T = (3, 1, 2)\nR = S(T)\nR[0] + T[0]'
     assert _eval(hs, src) == 4  # sorted copy [1,..], original (3,..)
 
 
@@ -85,17 +85,17 @@ def test_sort_mixed_calls_survive_gc(hs):
     # Enough churn between the two calls to trigger mark/sweep/compact —
     # the payload moves; v3 PIC code must keep working with no re-link.
     src = LOADS + (
-        'i = 0\n'
-        'WHILE i < 40:\n'
-        '  junk = "x" * 50\n'
-        '  i = i + 1\n'
-        'a = S("dcba")\n'
-        'i = 0\n'
-        'WHILE i < 40:\n'
-        '  junk = "y" * 50\n'
-        '  i = i + 1\n'
-        'b = S("hgfe")\n'
-        'a + b'
+        'I = 0\n'
+        'WHILE I < 40:\n'
+        '  JUNK = "x" * 50\n'
+        '  I = I + 1\n'
+        'A = S("dcba")\n'
+        'I = 0\n'
+        'WHILE I < 40:\n'
+        '  JUNK = "y" * 50\n'
+        '  I = I + 1\n'
+        'B = S("hgfe")\n'
+        'A + B'
     )
     from test_str import place_str, read_str
     from conftest import RV
@@ -124,17 +124,17 @@ def test_sort_str_reverse_false_explicit(hs):
 
 
 def test_sort_tuple_does_not_modify_original(hs):
-    src = LOADS + 't = (3, 1, 2)\nS(t)\nt[0]'
+    src = LOADS + 'T = (3, 1, 2)\nS(T)\nT[0]'
     assert _eval(hs, src) == 3
 
 
 def test_sort_list_strings(hs):
-    src = LOADS + 'lst = ["banana", "apple", "cherry"]\nS(lst)\nlst[0]'
+    src = LOADS + 'LST = ["banana", "apple", "cherry"]\nS(LST)\nLST[0]'
     assert _eval_str(hs, src) == b"apple"
 
 
 def test_sort_list_reverse_wraps(hs):
-    src = LOADS + 'lst = [3, 1, 2, 5, 4]\nS(lst, TRUE)\nlst[4]'
+    src = LOADS + 'LST = [3, 1, 2, 5, 4]\nS(LST, TRUE)\nLST[4]'
     assert _eval(hs, src) == 1
 
 

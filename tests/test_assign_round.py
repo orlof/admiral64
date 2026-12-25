@@ -46,7 +46,7 @@ CURRENT_SCOPE = 0x42
     ("K=0\nV=0\nFOR X IN [41,42]: PASS\nFOR K,V IN GLOBALS(): PRINT K,V\n", ["K 0", "V 0", "X 42"]),
     ('B,C=2,3\nD=GLOBALS()\nPRINT "B" IN D,D["C"],D.VALUES()[0]\n', ["TRUE 3 2"]),
     # ... in a function's scope too
-    ('F="P,Q=1,2\\nRETURN LOCALS().KEYS()"\nK=F()\nPRINT LEN(K),K[0],K[1]\n', ["3 P Q"]),
+    ('F="P,Q=1,2\\NRETURN LOCALS().KEYS()"\nK=F()\nPRINT LEN(K),K[0],K[1]\n', ["3 P Q"]),
 ])
 def test_names_bound_through_assign_have_string_keys(h, src, want):
     assert out(h, src) == want
@@ -442,7 +442,7 @@ def _out_collecting(h, src, max_steps=40_000_000):
 @pytest.mark.parametrize("src, want", [
     # new names through a pattern and a FOR target, in a function whose source
     # is a heap object with garbage below it
-    ('G="Z"*300\nF="AA,BB=1,2\\nFOR CC IN [3,4]: PASS\\nDD,(EE,FF)=BB,(AA,CC)\\n'
+    ('G="Z"*300\nF="AA,BB=1,2\\NFOR CC IN [3,4]: PASS\\NDD,(EE,FF)=BB,(AA,CC)\\N'
      'RETURN AA,BB,CC,DD,EE,FF,LEN(LOCALS())"\nG=0\nPRINT F()\n', ["(1,2,4,2,1,4,7)"]),
     # a lazy tuple whose items allocate while it is walked
     ('G="Z"*300\nS="HEY"\nL=[5,6]\nG=0\nT=S[0],L[1],S[2],(S[1],L[0])\nPRINT T\n',

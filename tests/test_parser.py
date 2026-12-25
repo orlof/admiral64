@@ -36,18 +36,18 @@ def test_int_literal(h, text, expected):
 
 
 @pytest.mark.parametrize("text,expected", [
-    ("0x0", 0),
-    ("0xff", 255),
-    ("0xDeadBeef", 0xDEADBEEF - 0x1_0000_0000),  # 32-bit signed: -559038737
+    ("0X0", 0),
+    ("0XFF", 255),
+    ("0XDEADBEEF", 0xDEADBEEF - 0x1_0000_0000),  # 32-bit signed: -559038737
 ])
 def test_hex_literal(h, text, expected):
     assert _eval(h, text) == expected
 
 
 @pytest.mark.parametrize("text,expected", [
-    ("0b0", 0),
-    ("0b101", 5),
-    ("0b11111111", 255),
+    ("0B0", 0),
+    ("0B101", 5),
+    ("0B11111111", 255),
 ])
 def test_bin_literal(h, text, expected):
     assert _eval(h, text) == expected
@@ -90,8 +90,8 @@ def test_whitespace_around_operator(h):
 
 
 def test_mixed_bases(h):
-    assert _eval(h, "0xff + 1") == 256
-    assert _eval(h, "0b1111 + 1") == 16
+    assert _eval(h, "0XFF + 1") == 256
+    assert _eval(h, "0B1111 + 1") == 16
 
 
 # --- multiplicative ---------------------------------------------------------
@@ -560,26 +560,26 @@ def test_locals_returns_dict(h):
 
 def test_print_globals_with_assigned_var(h):
     """`a = 1; print globals()` — scope dict's TYPE_NAME keys must render."""
-    _eval(h, 'a = 1\nPRINT GLOBALS()')
+    _eval(h, 'A = 1\nPRINT GLOBALS()')
 
 
 def test_print_globals_with_dict_var(h):
     """REPL idiom: assign a dict, then print globals()."""
-    _eval(h, 'd = ["ADMIRAL": 114]\nPRINT GLOBALS()')
+    _eval(h, 'D = ["ADMIRAL": 114]\nPRINT GLOBALS()')
 
 
 def test_print_self_referential_dict(h):
     """`g = globals(); print g` — cycle in dict; recursion guard emits `[...]`
     instead of looping forever."""
-    _eval(h, 'g = GLOBALS()\nPRINT g')
+    _eval(h, 'G = GLOBALS()\nPRINT G')
 
 
 def test_print_self_referential_list(h):
     """List that contains itself — guard emits `[...]`."""
     src = (
-        'a = []\n'
-        'a.APPEND(a)\n'
-        'PRINT a'
+        'A = []\n'
+        'A.APPEND(A)\n'
+        'PRINT A'
     )
     _eval(h, src)
 
@@ -589,17 +589,17 @@ def test_print_self_referential_list(h):
 def test_del_name_removes_binding(h):
     """`del a` should remove `a` from the current scope dict."""
     src = (
-        'a = 7\n'
-        'b = 1\n'
-        'DEL a\n'
-        'b'
+        'A = 7\n'
+        'B = 1\n'
+        'DEL A\n'
+        'B'
     )
     assert _eval(h, src) == 1
 
 
 def test_del_name_then_lookup_panics(h):
     """After `del a`, looking up `a` panics (no fallback to parent here)."""
-    src = 'a = 7\nDEL a\na'
+    src = 'A = 7\nDEL A\nA'
     payload = list(src.encode("ascii"))
     handle = place_str(h, h.scratch, payload)
     h.rs_push(handle)
@@ -608,7 +608,7 @@ def test_del_name_then_lookup_panics(h):
 
 def test_del_name_missing_panics(h):
     """`del a` when `a` is unbound is an error."""
-    payload = list(b'DEL a')
+    payload = list(b'DEL A')
     handle = place_str(h, h.scratch, payload)
     h.rs_push(handle)
     h.call("parser_eval", max_steps=2_000_000, expect_panic=True)
@@ -617,10 +617,10 @@ def test_del_name_missing_panics(h):
 def test_del_name_then_reassign(h):
     """After `del a`, `a = ...` re-introduces the binding cleanly."""
     src = (
-        'a = 1\n'
-        'DEL a\n'
-        'a = 99\n'
-        'a'
+        'A = 1\n'
+        'DEL A\n'
+        'A = 99\n'
+        'A'
     )
     assert _eval(h, src) == 99
 
@@ -628,11 +628,11 @@ def test_del_name_then_reassign(h):
 def test_del_name_does_not_affect_other_bindings(h):
     """`del b` removes only `b`, not `a` or `c`."""
     src = (
-        'a = 10\n'
-        'b = 20\n'
-        'c = 30\n'
-        'DEL b\n'
-        'a + c'
+        'A = 10\n'
+        'B = 20\n'
+        'C = 30\n'
+        'DEL B\n'
+        'A + C'
     )
     assert _eval(h, src) == 40
 
@@ -679,8 +679,8 @@ def test_power_negative_exponent_returns_zero(h):
 
 # --- float literals ---------------------------------------------------------
 # These tests use the `hfp` fixture which loads the BASIC ROM at $A000-$BFFF.
-# str_to_float wraps BASIC ROM's FIN ($BCF3) for the actual digit-string
-# parsing, so the ROM bytes must be present in py65 memory.
+# float_parse (str_to_float.asm) hands the literal's text to the BASIC ROM's
+# FIN, so the ROM bytes must be present in py65 memory.
 
 from conftest import msbasic_to_python
 
@@ -712,12 +712,12 @@ def test_float_literal(hfp, text, expected):
 
 
 @pytest.mark.parametrize("text,expected", [
-    ("1e0", 1.0),
-    ("1e1", 10.0),
-    ("1e3", 1000.0),
-    ("1e-1", 0.1),
-    ("2.5e2", 250.0),
-    ("1.5e-2", 0.015),
+    ("1E0", 1.0),
+    ("1E1", 10.0),
+    ("1E3", 1000.0),
+    ("1E-1", 0.1),
+    ("2.5E2", 250.0),
+    ("1.5E-2", 0.015),
 ])
 def test_float_with_exponent(hfp, text, expected):
     assert _eval_float(hfp, text) == pytest.approx(expected)
@@ -743,21 +743,21 @@ def test_float_handle_is_typed(hfp):
 # refactor that touches the assign path can't silently reintroduce the bug.
 
 def test_float_two_assignments_then_add(hfp):
-    assert _eval_float(hfp, "a = 0.5\nb = 0.6\na + b") == pytest.approx(1.1)
+    assert _eval_float(hfp, "A = 0.5\nB = 0.6\nA + B") == pytest.approx(1.1)
 
 
 def test_float_three_assignments_then_chain(hfp):
-    src = "a = 1.5\nb = 2.5\nc = 0.25\na + b + c"
+    src = "A = 1.5\nB = 2.5\nC = 0.25\nA + B + C"
     assert _eval_float(hfp, src) == pytest.approx(4.25)
 
 
 def test_float_int_mix_through_assignments(hfp):
-    assert _eval_float(hfp, "a = 1\nb = 2.5\na + b") == pytest.approx(3.5)
+    assert _eval_float(hfp, "A = 1\nB = 2.5\nA + B") == pytest.approx(3.5)
 
 
 def test_three_rnd_calls_via_assignments(hfp):
     """Original Phase-4 workaround test, now without the workaround."""
-    src = "a = RND()\nb = RND()\nc = RND()\na + b + c"
+    src = "A = RND()\nB = RND()\nC = RND()\nA + B + C"
     # Each rnd() consumes 4 rand8 bytes; sum across 3 calls.
     assert _eval_float(hfp, src) == pytest.approx(0.8532366217, rel=1e-6)
 
@@ -799,30 +799,30 @@ def test_caret_is_not_as_a_prefix_and_xor_as_an_infix(h):
     assert _eval(h, "^6 ^ ^3") == ~6 ^ ~3
     assert _eval(h, "(^1, ^2)[1]") == -3
     assert _eval(h, "[^0][0]") == -1
-    assert _eval(h, "a = 5\na ^= ^a\na") == -1
+    assert _eval(h, "A = 5\nA ^= ^A\nA") == -1
 
 
 # --- binary bitwise -------------------------------------------------------
 
 @pytest.mark.parametrize("text,expected", [
-    ("0xff & 0x0f", 0x0f),
-    ("0xff & 0xf0", 0xf0),
-    ("0xff & 0", 0),
-    ("0xff & 0xff", 0xff),
+    ("0XFF & 0X0F", 0x0f),
+    ("0XFF & 0XF0", 0xf0),
+    ("0XFF & 0", 0),
+    ("0XFF & 0XFF", 0xff),
     ("5 & 3", 1),
-    ("0x1234 & 0x00ff", 0x34),
-    ("0xffff & 0x000f", 0x000f),
+    ("0X1234 & 0X00FF", 0x34),
+    ("0XFFFF & 0X000F", 0x000f),
 ])
 def test_bitwise_and(h, text, expected):
     assert _eval(h, text) == expected
 
 
 @pytest.mark.parametrize("text,expected", [
-    ("0x0f ! 0xf0", 0xff),
+    ("0X0F ! 0XF0", 0xff),
     ("0 ! 0", 0),
-    ("0xff ! 0", 0xff),
-    ("0 ! 0xff", 0xff),
-    ("0x1200 ! 0x0034", 0x1234),
+    ("0XFF ! 0", 0xff),
+    ("0 ! 0XFF", 0xff),
+    ("0X1200 ! 0X0034", 0x1234),
     ("5 ! 3", 7),
     ("5!3", 7),
     ("1 ! 2 ! 4", 7),
@@ -832,10 +832,10 @@ def test_bitwise_or(h, text, expected):
 
 
 @pytest.mark.parametrize("text,expected", [
-    ("0xff ^ 0x0f", 0xf0),
-    ("0xff ^ 0xff", 0),
+    ("0XFF ^ 0X0F", 0xf0),
+    ("0XFF ^ 0XFF", 0),
     ("0 ^ 0", 0),
-    ("0xa5 ^ 0x5a", 0xff),
+    ("0XA5 ^ 0X5A", 0xff),
     ("5 ^ 3", 6),
 ])
 def test_bitwise_xor(h, text, expected):
@@ -844,7 +844,7 @@ def test_bitwise_xor(h, text, expected):
 
 def test_bitwise_with_negative_operands(h):
     """Bitwise on signed two's-complement: `-1 & 0xff` = 0xff (low byte = -1's bits)."""
-    assert _eval(h, "-1 & 0xff") == 0xff
+    assert _eval(h, "-1 & 0XFF") == 0xff
     assert _eval(h, "-1 ! 0") == -1
     assert _eval(h, "-1 ^ -1") == 0
     assert _eval(h, "-1 & 5") == 5
@@ -865,7 +865,7 @@ def test_bitwise_mixed_with_arithmetic(h):
     # Python's order: arithmetic > shifts > bitwise-and > bitwise-xor > bitwise-or.
     # So `1 + 2 ! 4` = `(1+2) ! 4` = `3 ! 4` = 7.
     assert _eval(h, "1 + 2 ! 4") == 7
-    assert _eval(h, "0xf0 ! 0x0f & 0x05") == 0xf5     # 0xf0 ! (0x0f & 0x05) = 0xf0 ! 0x05
+    assert _eval(h, "0XF0 ! 0X0F & 0X05") == 0xf5     # 0xf0 ! (0x0f & 0x05) = 0xf0 ! 0x05
 
 
 # --- mixed int/float arithmetic --------------------------------------------
@@ -974,8 +974,8 @@ def test_power_chain_right_assoc_large(h):
     ("1 << 16", 65536),
     ("3 << 4", 48),
     ("0 << 100", 0),
-    ("0xff << 4", 0xff0),
-    ("0x1234 << 8", 0x123400),
+    ("0XFF << 4", 0xff0),
+    ("0X1234 << 8", 0x123400),
 ])
 def test_lshift(h, text, expected):
     assert _eval(h, text) == expected
@@ -988,8 +988,8 @@ def test_lshift(h, text, expected):
     ("8 >> 4", 0),
     ("256 >> 8", 1),
     ("65536 >> 16", 1),
-    ("0xff >> 4", 0xf),
-    ("0x1234 >> 4", 0x123),
+    ("0XFF >> 4", 0xf),
+    ("0X1234 >> 4", 0x123),
     ("100 >> 2", 25),
 ])
 def test_rshift_unsigned(h, text, expected):
@@ -1007,7 +1007,7 @@ def test_rshift_arithmetic_negative(h):
 def test_shift_precedence(h):
     """Python: shifts bind tighter than `&` `!` `^`, looser than `+` `-`."""
     assert _eval(h, "1 + 2 << 3") == 24       # (1+2) << 3 = 24
-    assert _eval(h, "0xf ! 0xf0 << 4") == 0xf | (0xf0 << 4)
+    assert _eval(h, "0XF ! 0XF0 << 4") == 0xf | (0xf0 << 4)
     assert _eval(h, "1 << 2 ! 1") == (1 << 2) | 1   # 5
 
 
@@ -1016,7 +1016,7 @@ def test_shift_precedence(h):
 def test_assignment_returns_none(h):
     """`x = 5` evaluates to NONE."""
     from conftest import TYPE_NONE
-    payload = list("x = 5".encode("ascii"))
+    payload = list("X = 5".encode("ascii"))
     handle = place_str(h, h.scratch, payload)
     h.rs_push(handle)
     h.call("parser_eval", max_steps=2_000_000)
@@ -1026,34 +1026,35 @@ def test_assignment_returns_none(h):
 
 def test_assignment_then_lookup(h):
     """Set then read the variable across two statements."""
-    assert _eval(h, "x = 5\nx") == 5
+    assert _eval(h, "X = 5\nX") == 5
 
 
 def test_assignment_then_arithmetic(h):
-    assert _eval(h, "x = 5\nx + 3") == 8
-    assert _eval(h, "x = 7\nx * x") == 49
+    assert _eval(h, "X = 5\nX + 3") == 8
+    assert _eval(h, "X = 7\nX * X") == 49
 
 
 def test_multiple_assignments(h):
-    assert _eval(h, "a = 1\nb = 2\na + b") == 3
+    assert _eval(h, "A = 1\nB = 2\nA + B") == 3
 
 
 def test_reassignment(h):
     """Later assignment overwrites earlier."""
-    assert _eval(h, "x = 1\nx = 99\nx") == 99
+    assert _eval(h, "X = 1\nX = 99\nX") == 99
 
 
 def test_assignment_uses_rhs_with_existing_var(h):
-    assert _eval(h, "x = 5\ny = x + 10\ny") == 15
-    assert _eval(h, "x = 5\nx = x * 2\nx") == 10
+    assert _eval(h, "X = 5\nY = X + 10\nY") == 15
+    assert _eval(h, "X = 5\nX = X * 2\nX") == 10
 
 
 def test_undefined_name_panics(h):
     """Looking up a name that's not in scope panics."""
-    payload = list("undefined_var".encode("ascii"))
+    payload = list("UNDEFINED_VAR".encode("ascii"))
     handle = place_str(h, h.scratch, payload)
     h.rs_push(handle)
     h.call("parser_eval", expect_panic=True)
+    assert h.mpu.memory[0x27] == 0x0B                    # ERR_NAME
 
 
 # --- builtin-name table boundaries ------------------------------------------
@@ -1064,26 +1065,27 @@ def test_undefined_name_panics(h):
 # name.
 
 @pytest.mark.parametrize("name", [
-    "ran",   # prefix of "range"
-    "nge",   # suffix of "range"
-    "lo",    # prefix of "len" (2 chars: same length as AT/ID/RM entries)
-    "zen",   # same length as "len", differs in the first char
-    "q",     # single-char unknown — shorter than every entry
+    "RAN",   # prefix of "RANGE"
+    "NGE",   # suffix of "RANGE"
+    "LO",    # prefix of "LEN" (2 chars: same length as AT/ID/RM entries)
+    "ZEN",   # same length as "LEN", differs in the first char
+    "Q",     # single-char unknown — shorter than every entry
 ])
 def test_tst_unregistered_name_panics(h, name):
     payload = list(name.encode("ascii"))
     handle = place_str(h, h.scratch, payload)
     h.rs_push(handle)
     h.call("parser_eval", expect_panic=True, max_steps=2_000_000)
+    assert h.mpu.memory[0x27] == 0x0B                    # ERR_NAME, not a lexer error
 
 
 def test_variable_in_complex_expression(h):
-    assert _eval(h, "a = 2\nb = 3\na ** b + a * b") == 14   # 8 + 6
+    assert _eval(h, "A = 2\nB = 3\nA ** B + A * B") == 14   # 8 + 6
 
 
 def test_variable_with_container(h):
     """Variables can hold lists/tuples/dicts."""
-    payload = list("xs = [1, 2, 3]\nxs[1]".encode("ascii"))
+    payload = list("XS = [1, 2, 3]\nXS[1]".encode("ascii"))
     handle = place_str(h, h.scratch, payload)
     h.rs_push(handle)
     h.call("parser_eval", max_steps=2_000_000)
@@ -1092,7 +1094,7 @@ def test_variable_with_container(h):
 
 def test_variable_holds_string(h):
     """Variables can hold TYPE_STR; identity check."""
-    payload = list('s = "hello"\ns'.encode("ascii"))
+    payload = list('S = "hello"\nS'.encode("ascii"))
     handle = place_str(h, h.scratch, payload)
     h.rs_push(handle)
     h.call("parser_eval", max_steps=2_000_000)
@@ -1125,17 +1127,17 @@ def test_just_newlines_returns_none(h):
 
 def test_long_variable_name(h):
     """Variable names can be longer than 8 chars (skip keyword bucket)."""
-    assert _eval(h, "my_long_var_name = 42\nmy_long_var_name") == 42
+    assert _eval(h, "MY_LONG_VAR_NAME = 42\nMY_LONG_VAR_NAME") == 42
 
 
 def test_variable_underscore_prefix(h):
     """Names starting with _ are valid identifiers."""
-    assert _eval(h, "_x = 5\n_x") == 5
+    assert _eval(h, "_X = 5\n_X") == 5
 
 
 def test_assignment_with_float(hfp):
     """Float values store and recall."""
-    payload = list("pi = 3.14\npi".encode("ascii"))
+    payload = list("PI = 3.14\nPI".encode("ascii"))
     handle = place_str(hfp, hfp.scratch, payload)
     hfp.rs_push(handle)
     hfp.call("parser_eval", max_steps=2_000_000)
@@ -1160,98 +1162,98 @@ def test_pass_alone(h):
 
 def test_if_truthy_runs_body(h):
     """`if true: x = 5` sets x."""
-    src = "x = 0\nIF TRUE:\n    x = 5\nx"
+    src = "X = 0\nIF TRUE:\n    X = 5\nX"
     assert _eval(h, src) == 5
 
 
 def test_if_falsy_skips_body(h):
     """`if false: x = 5` leaves x unchanged."""
-    src = "x = 0\nIF FALSE:\n    x = 5\nx"
+    src = "X = 0\nIF FALSE:\n    X = 5\nX"
     assert _eval(h, src) == 0
 
 
 def test_if_int_condition_truthy(h):
     """Non-zero ints are truthy."""
-    src = "x = 0\nIF 1:\n    x = 7\nx"
+    src = "X = 0\nIF 1:\n    X = 7\nX"
     assert _eval(h, src) == 7
 
 
 def test_if_int_condition_falsy(h):
-    src = "x = 0\nIF 0:\n    x = 7\nx"
+    src = "X = 0\nIF 0:\n    X = 7\nX"
     assert _eval(h, src) == 0
 
 
 def test_if_else_truthy(h):
-    src = "x = 0\nIF TRUE:\n    x = 1\nELSE:\n    x = 2\nx"
+    src = "X = 0\nIF TRUE:\n    X = 1\nELSE:\n    X = 2\nX"
     assert _eval(h, src) == 1
 
 
 def test_if_else_falsy(h):
-    src = "x = 0\nIF FALSE:\n    x = 1\nELSE:\n    x = 2\nx"
+    src = "X = 0\nIF FALSE:\n    X = 1\nELSE:\n    X = 2\nX"
     assert _eval(h, src) == 2
 
 
 def test_if_elif_first_branch(h):
-    src = "x = 0\nIF TRUE:\n    x = 1\nELIF TRUE:\n    x = 2\nELSE:\n    x = 3\nx"
+    src = "X = 0\nIF TRUE:\n    X = 1\nELIF TRUE:\n    X = 2\nELSE:\n    X = 3\nX"
     assert _eval(h, src) == 1
 
 
 def test_if_elif_second_branch(h):
-    src = "x = 0\nIF FALSE:\n    x = 1\nELIF TRUE:\n    x = 2\nELSE:\n    x = 3\nx"
+    src = "X = 0\nIF FALSE:\n    X = 1\nELIF TRUE:\n    X = 2\nELSE:\n    X = 3\nX"
     assert _eval(h, src) == 2
 
 
 def test_if_elif_else_branch(h):
-    src = "x = 0\nIF FALSE:\n    x = 1\nELIF FALSE:\n    x = 2\nELSE:\n    x = 3\nx"
+    src = "X = 0\nIF FALSE:\n    X = 1\nELIF FALSE:\n    X = 2\nELSE:\n    X = 3\nX"
     assert _eval(h, src) == 3
 
 
 def test_if_elif_chain_long(h):
     """Multiple elif clauses; only the matching one runs."""
     src = (
-        "n = 3\n"
-        "x = -1\n"
-        "IF n == 1:\n    x = 100\n"
-        "ELIF n == 2:\n    x = 200\n"
-        "ELIF n == 3:\n    x = 300\n"
-        "ELIF n == 4:\n    x = 400\n"
-        "ELSE:\n    x = 999\n"
-        "x"
+        "N = 3\n"
+        "X = -1\n"
+        "IF N == 1:\n    X = 100\n"
+        "ELIF N == 2:\n    X = 200\n"
+        "ELIF N == 3:\n    X = 300\n"
+        "ELIF N == 4:\n    X = 400\n"
+        "ELSE:\n    X = 999\n"
+        "X"
     )
     assert _eval(h, src) == 300
 
 
 def test_if_with_complex_condition(h):
-    src = "x = 0\nIF 1 + 2 == 3:\n    x = 42\nx"
+    src = "X = 0\nIF 1 + 2 == 3:\n    X = 42\nX"
     assert _eval(h, src) == 42
 
 
 def test_if_with_and_or(h):
-    src = "x = 0\nIF TRUE AND 5 > 2:\n    x = 9\nx"
+    src = "X = 0\nIF TRUE AND 5 > 2:\n    X = 9\nX"
     assert _eval(h, src) == 9
 
 
 def test_nested_if(h):
     """Nested if-statements work — skip_suite handles INDENT depth."""
     src = (
-        "x = 0\n"
+        "X = 0\n"
         "IF TRUE:\n"
         "    IF TRUE:\n"
-        "        x = 5\n"
-        "x"
+        "        X = 5\n"
+        "X"
     )
     assert _eval(h, src) == 5
 
 
 def test_nested_if_inner_skipped(h):
     src = (
-        "x = 0\n"
+        "X = 0\n"
         "IF TRUE:\n"
         "    IF FALSE:\n"
-        "        x = 5\n"
+        "        X = 5\n"
         "    ELSE:\n"
-        "        x = 10\n"
-        "x"
+        "        X = 10\n"
+        "X"
     )
     assert _eval(h, src) == 10
 
@@ -1260,14 +1262,14 @@ def test_nested_if_outer_skipped(h):
     """Skipping outer if must skip the entire nested block, including its
     nested if."""
     src = (
-        "x = 100\n"
+        "X = 100\n"
         "IF FALSE:\n"
         "    IF TRUE:\n"
-        "        x = 1\n"
+        "        X = 1\n"
         "    ELSE:\n"
-        "        x = 2\n"
-        "    x = 3\n"
-        "x"
+        "        X = 2\n"
+        "    X = 3\n"
+        "X"
     )
     assert _eval(h, src) == 100
 
@@ -1275,23 +1277,23 @@ def test_nested_if_outer_skipped(h):
 def test_if_body_multiple_statements(h):
     src = (
         "IF TRUE:\n"
-        "    x = 1\n"
-        "    y = 2\n"
-        "    z = x + y\n"
-        "z"
+        "    X = 1\n"
+        "    Y = 2\n"
+        "    Z = X + Y\n"
+        "Z"
     )
     assert _eval(h, src) == 3
 
 
 def test_pass_in_block(h):
     """`pass` is fine as a body — `if false: pass` shouldn't crash."""
-    src = "x = 5\nIF FALSE:\n    PASS\nx"
+    src = "X = 5\nIF FALSE:\n    PASS\nX"
     assert _eval(h, src) == 5
 
 
 def test_if_after_assignment_in_chain(h):
     """if-statement followed by another statement at top level."""
-    src = "x = 1\nIF TRUE:\n    x = 2\ny = x + 100\ny"
+    src = "X = 1\nIF TRUE:\n    X = 2\nY = X + 100\nY"
     assert _eval(h, src) == 102
 
 
@@ -1299,30 +1301,30 @@ def test_if_after_assignment_in_chain(h):
 
 def test_while_zero_iterations(h):
     """`while false: ...` — body never runs."""
-    src = "x = 0\nWHILE FALSE:\n    x = 99\nx"
+    src = "X = 0\nWHILE FALSE:\n    X = 99\nX"
     assert _eval(h, src) == 0
 
 
 def test_while_simple_count(h):
     """Count up to 5."""
-    src = "i = 0\nWHILE i < 5:\n    i = i + 1\ni"
+    src = "I = 0\nWHILE I < 5:\n    I = I + 1\nI"
     assert _eval(h, src) == 5
 
 
 def test_while_count_to_10(h):
-    src = "i = 0\nWHILE i < 10:\n    i = i + 1\ni"
+    src = "I = 0\nWHILE I < 10:\n    I = I + 1\nI"
     assert _eval(h, src) == 10
 
 
 def test_while_accumulator(h):
     """Sum 1..10 = 55."""
     src = (
-        "i = 1\n"
-        "s = 0\n"
-        "WHILE i <= 10:\n"
-        "    s = s + i\n"
-        "    i = i + 1\n"
-        "s"
+        "I = 1\n"
+        "S = 0\n"
+        "WHILE I <= 10:\n"
+        "    S = S + I\n"
+        "    I = I + 1\n"
+        "S"
     )
     assert _eval(h, src) == 55
 
@@ -1330,12 +1332,12 @@ def test_while_accumulator(h):
 def test_while_factorial(h):
     """5! = 120."""
     src = (
-        "n = 5\n"
-        "f = 1\n"
-        "WHILE n > 1:\n"
-        "    f = f * n\n"
-        "    n = n - 1\n"
-        "f"
+        "N = 5\n"
+        "F = 1\n"
+        "WHILE N > 1:\n"
+        "    F = F * N\n"
+        "    N = N - 1\n"
+        "F"
     )
     assert _eval(h, src) == 120
 
@@ -1343,13 +1345,13 @@ def test_while_factorial(h):
 def test_while_with_if_inside(h):
     """Sum even numbers up to 10."""
     src = (
-        "i = 0\n"
-        "s = 0\n"
-        "WHILE i <= 10:\n"
-        "    IF i % 2 == 0:\n"
-        "        s = s + i\n"
-        "    i = i + 1\n"
-        "s"
+        "I = 0\n"
+        "S = 0\n"
+        "WHILE I <= 10:\n"
+        "    IF I % 2 == 0:\n"
+        "        S = S + I\n"
+        "    I = I + 1\n"
+        "S"
     )
     assert _eval(h, src) == 30   # 0+2+4+6+8+10
 
@@ -1357,17 +1359,17 @@ def test_while_with_if_inside(h):
 def test_nested_while(h):
     """Multiplication by repeated addition (3 * 4 = 12) using nested whiles."""
     src = (
-        "a = 3\n"
-        "b = 4\n"
-        "result = 0\n"
-        "i = 0\n"
-        "WHILE i < a:\n"
-        "    j = 0\n"
-        "    WHILE j < b:\n"
-        "        result = result + 1\n"
-        "        j = j + 1\n"
-        "    i = i + 1\n"
-        "result"
+        "A = 3\n"
+        "B = 4\n"
+        "RESULT = 0\n"
+        "I = 0\n"
+        "WHILE I < A:\n"
+        "    J = 0\n"
+        "    WHILE J < B:\n"
+        "        RESULT = RESULT + 1\n"
+        "        J = J + 1\n"
+        "    I = I + 1\n"
+        "RESULT"
     )
     assert _eval(h, src) == 12
 
@@ -1375,10 +1377,10 @@ def test_nested_while(h):
 def test_while_with_complex_condition(h):
     """Loop until two conditions both fail."""
     src = (
-        "i = 0\n"
-        "WHILE i < 10 AND i <> 7:\n"
-        "    i = i + 1\n"
-        "i"
+        "I = 0\n"
+        "WHILE I < 10 AND I <> 7:\n"
+        "    I = I + 1\n"
+        "I"
     )
     assert _eval(h, src) == 7
 
@@ -1388,12 +1390,12 @@ def test_while_with_complex_condition(h):
 def test_while_break_simple(h):
     """`break` exits the while loop."""
     src = (
-        "i = 0\n"
+        "I = 0\n"
         "WHILE TRUE:\n"
-        "    i = i + 1\n"
-        "    IF i == 5:\n"
+        "    I = I + 1\n"
+        "    IF I == 5:\n"
         "        BREAK\n"
-        "i"
+        "I"
     )
     assert _eval(h, src) == 5
 
@@ -1401,11 +1403,11 @@ def test_while_break_simple(h):
 def test_while_break_at_start(h):
     """`break` as first statement in body — runs zero times."""
     src = (
-        "i = 0\n"
+        "I = 0\n"
         "WHILE TRUE:\n"
         "    BREAK\n"
-        "    i = 99\n"
-        "i"
+        "    I = 99\n"
+        "I"
     )
     assert _eval(h, src) == 0
 
@@ -1413,14 +1415,14 @@ def test_while_break_at_start(h):
 def test_while_continue_simple(h):
     """`continue` skips rest of iteration."""
     src = (
-        "i = 0\n"
-        "s = 0\n"
-        "WHILE i < 10:\n"
-        "    i = i + 1\n"
-        "    IF i == 5:\n"
+        "I = 0\n"
+        "S = 0\n"
+        "WHILE I < 10:\n"
+        "    I = I + 1\n"
+        "    IF I == 5:\n"
         "        CONTINUE\n"
-        "    s = s + i\n"
-        "s"
+        "    S = S + I\n"
+        "S"
     )
     # 1+2+3+4 + 6+7+8+9+10 = 10 + 40 = 50 (skipping 5)
     assert _eval(h, src) == 50
@@ -1429,17 +1431,17 @@ def test_while_continue_simple(h):
 def test_break_only_breaks_inner_loop(h):
     """Inner `break` doesn't escape outer loop."""
     src = (
-        "outer = 0\n"
-        "inner_total = 0\n"
-        "WHILE outer < 3:\n"
-        "    j = 0\n"
-        "    WHILE j < 10:\n"
-        "        IF j == 2:\n"
+        "OUTER = 0\n"
+        "INNER_TOTAL = 0\n"
+        "WHILE OUTER < 3:\n"
+        "    J = 0\n"
+        "    WHILE J < 10:\n"
+        "        IF J == 2:\n"
         "            BREAK\n"
-        "        inner_total = inner_total + 1\n"
-        "        j = j + 1\n"
-        "    outer = outer + 1\n"
-        "inner_total"
+        "        INNER_TOTAL = INNER_TOTAL + 1\n"
+        "        J = J + 1\n"
+        "    OUTER = OUTER + 1\n"
+        "INNER_TOTAL"
     )
     # Each outer iter: inner runs j=0,1 (2 iters), breaks. 3 outer × 2 = 6.
     assert _eval(h, src) == 6
@@ -1447,17 +1449,17 @@ def test_break_only_breaks_inner_loop(h):
 
 def test_continue_only_continues_inner_loop(h):
     src = (
-        "outer = 0\n"
-        "skipped = 0\n"
-        "WHILE outer < 2:\n"
-        "    j = 0\n"
-        "    WHILE j < 5:\n"
-        "        j = j + 1\n"
-        "        IF j == 3:\n"
+        "OUTER = 0\n"
+        "SKIPPED = 0\n"
+        "WHILE OUTER < 2:\n"
+        "    J = 0\n"
+        "    WHILE J < 5:\n"
+        "        J = J + 1\n"
+        "        IF J == 3:\n"
         "            CONTINUE\n"
-        "        skipped = skipped + 1\n"
-        "    outer = outer + 1\n"
-        "skipped"
+        "        SKIPPED = SKIPPED + 1\n"
+        "    OUTER = OUTER + 1\n"
+        "SKIPPED"
     )
     # Each outer: j=1,2 count, 3 skip, 4,5 count = 4 per outer iter.
     # 2 outer × 4 = 8.
@@ -1469,39 +1471,39 @@ def test_continue_only_continues_inner_loop(h):
 def test_for_over_list_simple(h):
     """Sum elements of a list."""
     src = (
-        "s = 0\n"
-        "FOR x IN [1, 2, 3, 4, 5]:\n"
-        "    s = s + x\n"
-        "s"
+        "S = 0\n"
+        "FOR X IN [1, 2, 3, 4, 5]:\n"
+        "    S = S + X\n"
+        "S"
     )
     assert _eval(h, src) == 15
 
 
 def test_for_over_tuple(h):
     src = (
-        "s = 0\n"
-        "FOR x IN (10, 20, 30):\n"
-        "    s = s + x\n"
-        "s"
+        "S = 0\n"
+        "FOR X IN (10, 20, 30):\n"
+        "    S = S + X\n"
+        "S"
     )
     assert _eval(h, src) == 60
 
 
 def test_for_over_empty_list(h):
     """Empty list — body never runs."""
-    src = "s = 99\nFOR x IN []:\n    s = 0\ns"
+    src = "S = 99\nFOR X IN []:\n    S = 0\nS"
     assert _eval(h, src) == 99
 
 
 def test_for_with_break(h):
     """`break` exits the for loop."""
     src = (
-        "s = 0\n"
-        "FOR x IN [1, 2, 3, 4, 5]:\n"
-        "    IF x == 4:\n"
+        "S = 0\n"
+        "FOR X IN [1, 2, 3, 4, 5]:\n"
+        "    IF X == 4:\n"
         "        BREAK\n"
-        "    s = s + x\n"
-        "s"
+        "    S = S + X\n"
+        "S"
     )
     assert _eval(h, src) == 6   # 1+2+3, break before 4 added
 
@@ -1509,12 +1511,12 @@ def test_for_with_break(h):
 def test_for_with_continue(h):
     """`continue` skips to next element."""
     src = (
-        "s = 0\n"
-        "FOR x IN [1, 2, 3, 4, 5]:\n"
-        "    IF x == 3:\n"
+        "S = 0\n"
+        "FOR X IN [1, 2, 3, 4, 5]:\n"
+        "    IF X == 3:\n"
         "        CONTINUE\n"
-        "    s = s + x\n"
-        "s"
+        "    S = S + X\n"
+        "S"
     )
     assert _eval(h, src) == 12   # 1+2+4+5
 
@@ -1522,11 +1524,11 @@ def test_for_with_continue(h):
 def test_for_via_variable(h):
     """Container is bound to a variable first."""
     src = (
-        "xs = [10, 20, 30]\n"
-        "s = 0\n"
-        "FOR x IN xs:\n"
-        "    s = s + x\n"
-        "s"
+        "XS = [10, 20, 30]\n"
+        "S = 0\n"
+        "FOR X IN XS:\n"
+        "    S = S + X\n"
+        "S"
     )
     assert _eval(h, src) == 60
 
@@ -1534,11 +1536,11 @@ def test_for_via_variable(h):
 def test_nested_for(h):
     """Cross product of two lists."""
     src = (
-        "s = 0\n"
-        "FOR a IN [1, 2, 3]:\n"
-        "    FOR b IN [10, 20]:\n"
-        "        s = s + a * b\n"
-        "s"
+        "S = 0\n"
+        "FOR A IN [1, 2, 3]:\n"
+        "    FOR B IN [10, 20]:\n"
+        "        S = S + A * B\n"
+        "S"
     )
     # (1+2+3) * (10+20) = 6 * 30 = 180
     assert _eval(h, src) == 180
@@ -1546,20 +1548,20 @@ def test_nested_for(h):
 
 def test_for_inside_while(h):
     src = (
-        "i = 0\n"
-        "total = 0\n"
-        "WHILE i < 3:\n"
-        "    FOR x IN [1, 2]:\n"
-        "        total = total + x\n"
-        "    i = i + 1\n"
-        "total"
+        "I = 0\n"
+        "TOTAL = 0\n"
+        "WHILE I < 3:\n"
+        "    FOR X IN [1, 2]:\n"
+        "        TOTAL = TOTAL + X\n"
+        "    I = I + 1\n"
+        "TOTAL"
     )
     assert _eval(h, src) == 9  # 3 outer × 3 (sum 1+2)
 
 
 def test_for_loop_var_outlives_loop(h):
     """After the loop, the loop variable still holds the last value."""
-    src = "FOR x IN [10, 20, 30]:\n    PASS\nx"
+    src = "FOR X IN [10, 20, 30]:\n    PASS\nX"
     assert _eval(h, src) == 30
 
 
@@ -1663,7 +1665,7 @@ def test_print_none(h):
 def test_print_in_loop(h):
     """Multiple prints; each ends with newline."""
     h.call("screen_init")
-    src = "FOR x IN [1, 2, 3]:\n    PRINT x"
+    src = "FOR X IN [1, 2, 3]:\n    PRINT X"
     payload = list(src.encode("ascii"))
     handle = place_str(h, h.scratch, payload)
     h.rs_push(handle)
@@ -1675,19 +1677,19 @@ def test_print_in_loop(h):
 
 
 def test_print_with_variable(h):
-    screen = _eval_with_screen(h, "x = 42\nPRINT x")
+    screen = _eval_with_screen(h, "X = 42\nPRINT X")
     assert screen[:2] == bytes([0x34, 0x32])  # '4','2'
 
 
 def test_program_compute_and_print(h):
     """Real program: compute factorial, print result."""
     src = (
-        "n = 5\n"
-        "f = 1\n"
-        "WHILE n > 1:\n"
-        "    f = f * n\n"
-        "    n = n - 1\n"
-        "PRINT f\n"
+        "N = 5\n"
+        "F = 1\n"
+        "WHILE N > 1:\n"
+        "    F = F * N\n"
+        "    N = N - 1\n"
+        "PRINT F\n"
     )
     h.call("screen_init")
     payload = list(src.encode("ascii"))
@@ -1717,17 +1719,17 @@ def test_len_builtin(h, text, expected):
 
 
 def test_len_via_variable(h):
-    src = "xs = [10, 20, 30, 40]\nLEN(xs)"
+    src = "XS = [10, 20, 30, 40]\nLEN(XS)"
     assert _eval(h, src) == 4
 
 
 def test_counting_for(h):
     """The canonical counting loop."""
     src = (
-        "s = 0\n"
-        "FOR i=0 TO 9:\n"
-        "    s = s + i\n"
-        "s"
+        "S = 0\n"
+        "FOR I=0 TO 9:\n"
+        "    S = S + I\n"
+        "S"
     )
     # 0+1+...+9 = 45
     assert _eval(h, src) == 45
@@ -1747,24 +1749,24 @@ def test_call_with_arithmetic_arg(h):
 def test_str_function_simplest(h):
     """A string with `return` is callable."""
     src = (
-        'add = "RETURN a + b"\n'
-        'add(a=1, b=2)'
+        'ADD = "RETURN A + B"\n'
+        'ADD(A=1, B=2)'
     )
     assert _eval(h, src) == 3
 
 
 def test_str_function_with_arithmetic(h):
     src = (
-        'square = "RETURN x * x"\n'
-        'square(x=7)'
+        'SQUARE = "RETURN X * X"\n'
+        'SQUARE(X=7)'
     )
     assert _eval(h, src) == 49
 
 
 def test_str_function_no_args(h):
     src = (
-        'forty_two = "RETURN 42"\n'
-        'forty_two()'
+        'FORTY_TWO = "RETURN 42"\n'
+        'FORTY_TWO()'
     )
     assert _eval(h, src) == 42
 
@@ -1773,8 +1775,8 @@ def test_str_function_no_return_yields_none(h):
     """A function body without `return` returns NONE."""
     from conftest import TYPE_NONE
     src = (
-        'noop = "x = 5"\n'
-        'noop()'
+        'NOOP = "X = 5"\n'
+        'NOOP()'
     )
     payload = list(src.encode("ascii"))
     handle = place_str(h, h.scratch, payload)
@@ -1786,8 +1788,8 @@ def test_str_function_no_return_yields_none(h):
 
 def test_str_function_with_multiple_kwargs(h):
     src = (
-        'wt = "RETURN weight * 2"\n'
-        'wt(weight=21)'
+        'WT = "RETURN WEIGHT * 2"\n'
+        'WT(WEIGHT=21)'
     )
     assert _eval(h, src) == 42
 
@@ -1795,10 +1797,10 @@ def test_str_function_with_multiple_kwargs(h):
 def test_str_function_locals_dont_pollute_global(h):
     """Function-local assignments shouldn't affect the caller."""
     src = (
-        'x = 100\n'
-        'shadow = "x = 7\\nRETURN x"\n'   # x is local in the function
-        'shadow()\n'
-        'x'                               # still 100 in global scope
+        'X = 100\n'
+        'SHADOW = "X = 7\\NRETURN X"\n'   # x is local in the function
+        'SHADOW()\n'
+        'X'                               # still 100 in global scope
     )
     # Note: \n inside the string literal is currently stored as the raw two
     # bytes `\` and `n` (escape decoding deferred). So this test would not
@@ -1809,9 +1811,9 @@ def test_str_function_locals_dont_pollute_global(h):
 def test_str_function_arg_shadows_global_in_body(h):
     """Inside the function, the kwarg `n` shadows any global `n`."""
     src = (
-        'n = 100\n'
-        'inc = "RETURN n + 1"\n'
-        'inc(n=5)'
+        'N = 100\n'
+        'INC = "RETURN N + 1"\n'
+        'INC(N=5)'
     )
     # n=5 is bound in the new function scope; body sees that, not the global.
     assert _eval(h, src) == 6
@@ -1820,8 +1822,8 @@ def test_str_function_arg_shadows_global_in_body(h):
 def test_str_function_returns_complex_value(h):
     """Return a list."""
     src = (
-        'pair = "RETURN [a, b]"\n'
-        'LEN(pair(a=10, b=20))'
+        'PAIR = "RETURN [A, B]"\n'
+        'LEN(PAIR(A=10, B=20))'
     )
     assert _eval(h, src) == 2
 
@@ -1829,16 +1831,16 @@ def test_str_function_returns_complex_value(h):
 def test_nested_str_function_calls(h):
     """One function calls another."""
     src = (
-        'add = "RETURN x + y"\n'
-        'add(x=3, y=4)'
+        'ADD = "RETURN X + Y"\n'
+        'ADD(X=3, Y=4)'
     )
     assert _eval(h, src) == 7
 
 
 def test_str_function_in_arithmetic(h):
     src = (
-        'sq = "RETURN n * n"\n'
-        'sq(n=5) + 1'
+        'SQ = "RETURN N * N"\n'
+        'SQ(N=5) + 1'
     )
     assert _eval(h, src) == 26
 
@@ -1847,8 +1849,8 @@ def test_multi_line_function_body(h):
     r"""Function bodies can span multiple statements via `\n` escapes
     in the string literal."""
     src = (
-        r'compute = "a = x + 1\nb = a * 2\nRETURN b"'  '\n'
-        'compute(x=10)'
+        r'COMPUTE = "A = X + 1\NB = A * 2\NRETURN B"'  '\n'
+        'COMPUTE(X=10)'
     )
     # x=10, a = 11, b = 22.
     assert _eval(h, src) == 22
@@ -1857,8 +1859,8 @@ def test_multi_line_function_body(h):
 def test_function_with_loop(h):
     r"""Function body can contain a loop."""
     src = (
-        r'sum_to = "s = 0\ni = 1\nWHILE i <= n:\n    s = s + i\n    i = i + 1\nRETURN s"'  '\n'
-        'sum_to(n=10)'
+        r'SUM_TO = "S = 0\NI = 1\NWHILE I <= N:\N    S = S + I\N    I = I + 1\NRETURN S"'  '\n'
+        'SUM_TO(N=10)'
     )
     # 1+2+...+10 = 55
     assert _eval(h, src) == 55
@@ -1866,16 +1868,16 @@ def test_function_with_loop(h):
 
 def test_function_with_if(h):
     src = (
-        r'sign = "IF x > 0:\n    RETURN 1\nIF x < 0:\n    RETURN -1\nRETURN 0"'  '\n'
-        'sign(x=42)'
+        r'SIGN = "IF X > 0:\N    RETURN 1\NIF X < 0:\N    RETURN -1\NRETURN 0"'  '\n'
+        'SIGN(X=42)'
     )
     assert _eval(h, src) == 1
 
 
 def test_function_with_if_else(h):
     src = (
-        r'absval = "IF x < 0:\n    RETURN -x\nELSE:\n    RETURN x"'  '\n'
-        'absval(x=-5)'
+        r'ABSVAL = "IF X < 0:\N    RETURN -X\NELSE:\N    RETURN X"'  '\n'
+        'ABSVAL(X=-5)'
     )
     assert _eval(h, src) == 5
 
@@ -1885,9 +1887,9 @@ def test_function_with_if_else(h):
 def test_function_reads_global(h):
     """Function body sees a global variable via the parent-scope link."""
     src = (
-        'pi_approx = 314\n'
-        'show = "RETURN pi_approx"\n'
-        'show()'
+        'PI_APPROX = 314\n'
+        'SHOW = "RETURN PI_APPROX"\n'
+        'SHOW()'
     )
     assert _eval(h, src) == 314
 
@@ -1895,10 +1897,10 @@ def test_function_reads_global(h):
 def test_function_assignment_is_local(h):
     """Assignment inside a function shadows global only locally."""
     src = (
-        'x = 100\n'
-        'modify = "x = 7\\nRETURN x"\n'
-        'modify()\n'
-        'x'
+        'X = 100\n'
+        'MODIFY = "X = 7\\NRETURN X"\n'
+        'MODIFY()\n'
+        'X'
     )
     # Inside modify, local x = 7 is bound, returned. Outer x stays 100.
     # The returned 7 is discarded; expression is `x` (the global) at end.
@@ -1908,8 +1910,8 @@ def test_function_assignment_is_local(h):
 def test_recursive_factorial(h):
     """The defining test: a recursive function calling itself by name."""
     src = (
-        r'fact = "IF n <= 1:\n    RETURN 1\nRETURN n * fact(n=n-1)"'  '\n'
-        'fact(n=6)'
+        r'FACT = "IF N <= 1:\N    RETURN 1\NRETURN N * FACT(N=N-1)"'  '\n'
+        'FACT(N=6)'
     )
     # 6! = 720
     assert _eval(h, src) == 720
@@ -1918,8 +1920,8 @@ def test_recursive_factorial(h):
 def test_recursive_fibonacci(h):
     """fib(7) = 13. Tests deep recursion (~41 calls; py65 sim is slow)."""
     src = (
-        'fib = "IF n < 2:\\n    RETURN n\\nRETURN fib(n=n-1) + fib(n=n-2)"\n'
-        'fib(n=7)'
+        'FIB = "IF N < 2:\\N    RETURN N\\NRETURN FIB(N=N-1) + FIB(N=N-2)"\n'
+        'FIB(N=7)'
     )
     # fib: 0,1,1,2,3,5,8,13
     assert _eval(h, src) == 13
@@ -1928,9 +1930,9 @@ def test_recursive_fibonacci(h):
 def test_function_call_within_function(h):
     """One function calls another via global scope lookup."""
     src = (
-        'doubler = "RETURN 2 * x"\n'
-        'apply = "RETURN doubler(x=n)"\n'
-        'apply(n=21)'
+        'DOUBLER = "RETURN 2 * X"\n'
+        'APPLY = "RETURN DOUBLER(X=N)"\n'
+        'APPLY(N=21)'
     )
     assert _eval(h, src) == 42
 
@@ -1938,8 +1940,8 @@ def test_function_call_within_function(h):
 def test_function_can_call_builtin(h):
     """Function bodies can use the builtins — they are found from any scope."""
     src = (
-        'count_to = "RETURN LEN(STR(n)) + ABS(n)"\n'
-        'count_to(n=-6)'
+        'COUNT_TO = "RETURN LEN(STR(N)) + ABS(N)"\n'
+        'COUNT_TO(N=-6)'
     )
     assert _eval(h, src) == 8
 
@@ -1947,10 +1949,10 @@ def test_function_can_call_builtin(h):
 def test_nested_function_access_grandparent(h):
     """A function calling a function. Inner sees outer via chain → global."""
     src = (
-        'g = 100\n'
-        'inner = "RETURN g + x"\n'
-        'outer = "RETURN inner(x=5)"\n'
-        'outer()'
+        'G = 100\n'
+        'INNER = "RETURN G + X"\n'
+        'OUTER = "RETURN INNER(X=5)"\n'
+        'OUTER()'
     )
     # inner needs g (global) and x (its own kwarg). Both work via chain.
     assert _eval(h, src) == 105
@@ -1959,8 +1961,8 @@ def test_nested_function_access_grandparent(h):
 def test_attribute_read_int(h):
     """`d.x` reads the value at key 'x' in dict d."""
     src = (
-        'd = ["x": 42]\n'
-        'd.x'
+        'D = ["X": 42]\n'
+        'D.X'
     )
     assert _eval(h, src) == 42
 
@@ -1968,8 +1970,8 @@ def test_attribute_read_int(h):
 def test_attribute_read_chained(h):
     """`a.b.c` chains attribute access through nested dicts."""
     src = (
-        'a = ["b": ["c": 7]]\n'
-        'a.b.c'
+        'A = ["B": ["C": 7]]\n'
+        'A.B.C'
     )
     assert _eval(h, src) == 7
 
@@ -1977,24 +1979,24 @@ def test_attribute_read_chained(h):
 def test_method_call_me_binding(h):
     """The receiver dict is bound as `me` in the method's scope."""
     src = (
-        'obj = ["value": 99, "get": "RETURN ME.value"]\n'
-        'obj.get()'
+        'OBJ = ["VALUE": 99, "GET": "RETURN ME.VALUE"]\n'
+        'OBJ.GET()'
     )
     assert _eval(h, src) == 99
 
 
 def test_method_call_with_kwarg(h):
     src = (
-        'obj = ["base": 10, "add": "RETURN ME.base + n"]\n'
-        'obj.add(n=5)'
+        'OBJ = ["BASE": 10, "ADD": "RETURN ME.BASE + N"]\n'
+        'OBJ.ADD(N=5)'
     )
     assert _eval(h, src) == 15
 
 
 def test_method_with_arithmetic(h):
     src = (
-        'rect = ["w": 4, "h": 5, "area": "RETURN ME.w * ME.h"]\n'
-        'rect.area()'
+        'RECT = ["W": 4, "H": 5, "AREA": "RETURN ME.W * ME.H"]\n'
+        'RECT.AREA()'
     )
     assert _eval(h, src) == 20
 
@@ -2002,10 +2004,10 @@ def test_method_with_arithmetic(h):
 def test_method_does_not_pollute_other_calls(h):
     """After `obj.method()`, plain calls don't see `me`."""
     src = (
-        'obj = ["f": "RETURN 0"]\n'
-        'plain = "RETURN 42"\n'
-        'obj.f()\n'
-        'plain()'
+        'OBJ = ["F": "RETURN 0"]\n'
+        'PLAIN = "RETURN 42"\n'
+        'OBJ.F()\n'
+        'PLAIN()'
     )
     # If me leaked, plain() would see me=obj. plain doesn't reference me, so
     # this test passes either way semantically — but let's at least exercise
@@ -2016,9 +2018,9 @@ def test_method_does_not_pollute_other_calls(h):
 def test_method_followed_by_arithmetic_then_plain_call(h):
     """`obj.f() + plain()` — plain() must NOT inherit me."""
     src = (
-        'obj = ["f": "RETURN ME.x", "x": 100]\n'
-        'plain = "RETURN 1"\n'
-        'obj.f() + plain()'
+        'OBJ = ["F": "RETURN ME.X", "X": 100]\n'
+        'PLAIN = "RETURN 1"\n'
+        'OBJ.F() + PLAIN()'
     )
     # If plain() inherited me=obj, then `me.x` would still work in plain
     # — but plain doesn't reference me, so we can't test that. Instead test
@@ -2029,10 +2031,10 @@ def test_method_followed_by_arithmetic_then_plain_call(h):
 def test_property_read_doesnt_set_me_for_later_call(h):
     """`a.b` (no parens) followed by another `f()` later — f must not get me=a."""
     src = (
-        'd = ["x": 5]\n'
-        'fn = "RETURN ME"\n'
-        'd.x\n'                 # property read, no call follows
-        'fn()'                  # plain call. me should be 0 (NONE-equivalent).
+        'D = ["X": 5]\n'
+        'FN = "RETURN ME"\n'
+        'D.X\n'                 # property read, no call follows
+        'FN()'                  # plain call. me should be 0 (NONE-equivalent).
     )
     # If me leaked, fn would return d. With proper clearing, me is 0.
     # Reading me as a value: scope_find panics if it is not bound.
@@ -2047,8 +2049,8 @@ def test_method_inside_method(h):
     """A method calls another method on the same receiver. Inner method
     needs its own me binding (= the receiver of the inner call)."""
     src = (
-        'obj = ["x": 7, "helper": "RETURN ME.x * 2", "outer": "RETURN ME.helper() + 1"]\n'
-        'obj.outer()'
+        'OBJ = ["X": 7, "HELPER": "RETURN ME.X * 2", "OUTER": "RETURN ME.HELPER() + 1"]\n'
+        'OBJ.OUTER()'
     )
     # outer.me = obj. helper called via me.helper() → helper.me = obj.
     # helper returns 7*2 = 14. outer returns 14+1 = 15.
@@ -2058,11 +2060,11 @@ def test_method_inside_method(h):
 def test_state_mutation_via_me(h):
     """A method mutates the receiver via `me.key = ...`."""
     src = (
-        'counter = ["value": 0, "tick": "ME.value = ME.value + 1\\nRETURN ME.value"]\n'
-        'counter.tick()\n'
-        'counter.tick()\n'
-        'counter.tick()\n'
-        'counter.value'
+        'COUNTER = ["VALUE": 0, "TICK": "ME.VALUE = ME.VALUE + 1\\NRETURN ME.VALUE"]\n'
+        'COUNTER.TICK()\n'
+        'COUNTER.TICK()\n'
+        'COUNTER.TICK()\n'
+        'COUNTER.VALUE'
     )
     assert _eval(h, src) == 3
 
@@ -2070,9 +2072,9 @@ def test_state_mutation_via_me(h):
 def test_attribute_assignment_simple(h):
     """`obj.x = value` writes into the dict."""
     src = (
-        'd = ["x": 1]\n'
-        'd.x = 99\n'
-        'd.x'
+        'D = ["X": 1]\n'
+        'D.X = 99\n'
+        'D.X'
     )
     assert _eval(h, src) == 99
 
@@ -2080,9 +2082,9 @@ def test_attribute_assignment_simple(h):
 def test_attribute_assignment_creates_key(h):
     """Assigning to a missing key creates it (dict_set's normal behavior)."""
     src = (
-        'd = [:]\n'
-        'd.fresh = 42\n'
-        'd.fresh'
+        'D = [:]\n'
+        'D.FRESH = 42\n'
+        'D.FRESH'
     )
     assert _eval(h, src) == 42
 
@@ -2090,7 +2092,7 @@ def test_attribute_assignment_creates_key(h):
 def test_attribute_assignment_returns_none(h):
     """`d.x = v` evaluates to NONE (statement-as-expression convention)."""
     from conftest import TYPE_NONE
-    payload = list('d = ["x": 1]\nd.x = 99'.encode("ascii"))
+    payload = list('D = ["X": 1]\nD.X = 99'.encode("ascii"))
     handle = place_str(h, h.scratch, payload)
     h.rs_push(handle)
     h.call("parser_eval", max_steps=2_000_000)
@@ -2101,8 +2103,8 @@ def test_attribute_assignment_returns_none(h):
 def test_method_can_mutate_unrelated_global(h):
     """A method can also do regular scope_set on its own locals."""
     src = (
-        'obj = ["x": 5, "double": "n = ME.x * 2\\nRETURN n"]\n'
-        'obj.double()'
+        'OBJ = ["X": 5, "DOUBLE": "N = ME.X * 2\\NRETURN N"]\n'
+        'OBJ.DOUBLE()'
     )
     assert _eval(h, src) == 10
 
@@ -2110,15 +2112,15 @@ def test_method_can_mutate_unrelated_global(h):
 def test_full_object_pattern(h):
     """A more complete object: bank account with deposit + balance."""
     src = (
-        'account = ['
-        '  "balance": 100, '
-        '  "deposit": "ME.balance = ME.balance + amount\\nRETURN ME.balance", '
-        '  "withdraw": "ME.balance = ME.balance - amount\\nRETURN ME.balance"'
+        'ACCOUNT = ['
+        '  "BALANCE": 100, '
+        '  "DEPOSIT": "ME.BALANCE = ME.BALANCE + AMOUNT\\NRETURN ME.BALANCE", '
+        '  "WITHDRAW": "ME.BALANCE = ME.BALANCE - AMOUNT\\NRETURN ME.BALANCE"'
         ']\n'
-        'account.deposit(amount=50)\n'
-        'account.deposit(amount=25)\n'
-        'account.withdraw(amount=10)\n'
-        'account.balance'
+        'ACCOUNT.DEPOSIT(AMOUNT=50)\n'
+        'ACCOUNT.DEPOSIT(AMOUNT=25)\n'
+        'ACCOUNT.WITHDRAW(AMOUNT=10)\n'
+        'ACCOUNT.BALANCE'
     )
     # 100 + 50 + 25 - 10 = 165
     assert _eval(h, src) == 165
@@ -2132,9 +2134,9 @@ def test_lexical_scoping_not_dynamic(h):
     we use lexical scoping (parent = ROOT_SCOPE), not dynamic (parent =
     caller's scope)."""
     src = (
-        'helper = "RETURN y"\n'
-        'caller = "y = 99\\nRETURN helper()"\n'
-        'caller()'
+        'HELPER = "RETURN Y"\n'
+        'CALLER = "Y = 99\\NRETURN HELPER()"\n'
+        'CALLER()'
     )
     payload = list(src.encode("ascii"))
     handle = place_str(h, h.scratch, payload)
@@ -2256,15 +2258,15 @@ def test_slice_with_arithmetic_indices(h):
 
 
 def test_slice_on_variable(h):
-    assert _eval_list_ints(h, "xs = [1, 2, 3, 4, 5]\nxs[1:4]") == [2, 3, 4]
+    assert _eval_list_ints(h, "XS = [1, 2, 3, 4, 5]\nXS[1:4]") == [2, 3, 4]
 
 
 def test_slice_does_not_mutate_source_list(h):
     """`xs[1:3]` returns a copy. xs should still be [1,2,3,4]."""
     src = (
-        "xs = [1, 2, 3, 4]\n"
-        "xs[1:3]\n"        # produces [2, 3], discarded
-        "xs"
+        "XS = [1, 2, 3, 4]\n"
+        "XS[1:3]\n"        # produces [2, 3], discarded
+        "XS"
     )
     assert _eval_list_ints(h, src) == [1, 2, 3, 4]
 
@@ -2274,16 +2276,16 @@ def test_slice_does_not_mutate_source_list(h):
 def test_deep_dot_chain_4(h):
     """`a.b.c.d` — 4-level attribute chain."""
     src = (
-        'a = ["b": ["c": ["d": 99]]]\n'
-        'a.b.c.d'
+        'A = ["B": ["C": ["D": 99]]]\n'
+        'A.B.C.D'
     )
     assert _eval(h, src) == 99
 
 
 def test_deep_dot_chain_5(h):
     src = (
-        'r = ["a": ["b": ["c": ["d": ["e": 7]]]]]\n'
-        'r.a.b.c.d.e'
+        'R = ["A": ["B": ["C": ["D": ["E": 7]]]]]\n'
+        'R.A.B.C.D.E'
     )
     assert _eval(h, src) == 7
 
@@ -2291,8 +2293,8 @@ def test_deep_dot_chain_5(h):
 def test_dot_then_subscript(h):
     """`a.lst[0]` — dot then list subscript."""
     src = (
-        'a = ["lst": [10, 20, 30]]\n'
-        'a.lst[1]'
+        'A = ["LST": [10, 20, 30]]\n'
+        'A.LST[1]'
     )
     assert _eval(h, src) == 20
 
@@ -2300,8 +2302,8 @@ def test_dot_then_subscript(h):
 def test_subscript_then_dot(h):
     """`xs[0].name` — subscript then dot. xs is list-of-dicts."""
     src = (
-        'xs = [["name": 100], ["name": 200]]\n'
-        'xs[1].name'
+        'XS = [["NAME": 100], ["NAME": 200]]\n'
+        'XS[1].NAME'
     )
     assert _eval(h, src) == 200
 
@@ -2309,8 +2311,8 @@ def test_subscript_then_dot(h):
 def test_dict_subscript_then_dot(h):
     """`d[k].name` — dict-of-dicts subscript then dot."""
     src = (
-        'd = [1: ["x": 10], 2: ["x": 20]]\n'
-        'd[2].x'
+        'D = [1: ["X": 10], 2: ["X": 20]]\n'
+        'D[2].X'
     )
     assert _eval(h, src) == 20
 
@@ -2318,8 +2320,8 @@ def test_dict_subscript_then_dot(h):
 def test_dot_subscript_dot(h):
     """`a.lst[0].name`."""
     src = (
-        'a = ["lst": [["name": 5], ["name": 6]]]\n'
-        'a.lst[1].name'
+        'A = ["LST": [["NAME": 5], ["NAME": 6]]]\n'
+        'A.LST[1].NAME'
     )
     assert _eval(h, src) == 6
 
@@ -2327,8 +2329,8 @@ def test_dot_subscript_dot(h):
 def test_subscript_dot_subscript(h):
     """`xs[0].field[1]` — list-of-dicts-of-lists."""
     src = (
-        'xs = [["v": [10, 20, 30]]]\n'
-        'xs[0].v[2]'
+        'XS = [["V": [10, 20, 30]]]\n'
+        'XS[0].V[2]'
     )
     assert _eval(h, src) == 30
 
@@ -2336,8 +2338,8 @@ def test_subscript_dot_subscript(h):
 def test_long_mixed_path(h):
     """`a.b.c[0].d` — long mixed dot/subscript chain."""
     src = (
-        'a = ["b": ["c": [["d": 42]]]]\n'
-        'a.b.c[0].d'
+        'A = ["B": ["C": [["D": 42]]]]\n'
+        'A.B.C[0].D'
     )
     assert _eval(h, src) == 42
 
@@ -2345,8 +2347,8 @@ def test_long_mixed_path(h):
 def test_nested_list_subscript(h):
     """`grid[1][2]` — list of lists."""
     src = (
-        'grid = [[1, 2, 3], [4, 5, 6], [7, 8, 9]]\n'
-        'grid[1][2]'
+        'GRID = [[1, 2, 3], [4, 5, 6], [7, 8, 9]]\n'
+        'GRID[1][2]'
     )
     assert _eval(h, src) == 6
 
@@ -2354,8 +2356,8 @@ def test_nested_list_subscript(h):
 def test_dict_of_lists_of_dicts(h):
     """Mix of all container types with depth 4."""
     src = (
-        'data = ["items": [["price": 100], ["price": 200]]]\n'
-        'data.items[1].price'
+        'DATA = ["ITEMS": [["PRICE": 100], ["PRICE": 200]]]\n'
+        'DATA.ITEMS[1].PRICE'
     )
     assert _eval(h, src) == 200
 
@@ -2365,9 +2367,9 @@ def test_dict_of_lists_of_dicts(h):
 def test_chained_dot_assign(h):
     """`a.b.c = v` writes into the intermediate dict."""
     src = (
-        'a = ["b": ["c": 0]]\n'
-        'a.b.c = 99\n'
-        'a.b.c'
+        'A = ["B": ["C": 0]]\n'
+        'A.B.C = 99\n'
+        'A.B.C'
     )
     assert _eval(h, src) == 99
 
@@ -2375,9 +2377,9 @@ def test_chained_dot_assign(h):
 def test_chained_dot_assign_creates_key(h):
     """`a.b.fresh = v` creates a new key on the intermediate dict."""
     src = (
-        'a = ["b": [:]]\n'
-        'a.b.fresh = 42\n'
-        'a.b.fresh'
+        'A = ["B": [:]]\n'
+        'A.B.FRESH = 42\n'
+        'A.B.FRESH'
     )
     assert _eval(h, src) == 42
 
@@ -2385,9 +2387,9 @@ def test_chained_dot_assign_creates_key(h):
 def test_dot_then_subscript_assign(h):
     """`a.lst[0] = v` — write to a list element via attribute."""
     src = (
-        'a = ["lst": [10, 20, 30]]\n'
-        'a.lst[0] = 99\n'
-        'a.lst[0]'
+        'A = ["LST": [10, 20, 30]]\n'
+        'A.LST[0] = 99\n'
+        'A.LST[0]'
     )
     assert _eval(h, src) == 99
 
@@ -2395,9 +2397,9 @@ def test_dot_then_subscript_assign(h):
 def test_subscript_then_dot_assign(h):
     """`xs[0].name = v` — write to attribute through subscript."""
     src = (
-        'xs = [["name": 1], ["name": 2]]\n'
-        'xs[0].name = 99\n'
-        'xs[0].name'
+        'XS = [["NAME": 1], ["NAME": 2]]\n'
+        'XS[0].NAME = 99\n'
+        'XS[0].NAME'
     )
     assert _eval(h, src) == 99
 
@@ -2405,9 +2407,9 @@ def test_subscript_then_dot_assign(h):
 def test_nested_subscript_assign(h):
     """`grid[1][2] = v` — write into list-of-lists."""
     src = (
-        'grid = [[1, 2, 3], [4, 5, 6]]\n'
-        'grid[1][2] = 99\n'
-        'grid[1][2]'
+        'GRID = [[1, 2, 3], [4, 5, 6]]\n'
+        'GRID[1][2] = 99\n'
+        'GRID[1][2]'
     )
     assert _eval(h, src) == 99
 
@@ -2415,9 +2417,9 @@ def test_nested_subscript_assign(h):
 def test_dict_of_dicts_subscript_assign(h):
     """`d[k1][k2] = v` — dict-of-dicts subscript chain assign."""
     src = (
-        'd = [1: ["x": 0], 2: ["x": 0]]\n'
-        'd[2]["x"] = 88\n'
-        'd[2]["x"]'
+        'D = [1: ["x": 0], 2: ["x": 0]]\n'
+        'D[2]["x"] = 88\n'
+        'D[2]["x"]'
     )
     assert _eval(h, src) == 88
 
@@ -2425,9 +2427,9 @@ def test_dict_of_dicts_subscript_assign(h):
 def test_long_path_assign(h):
     """`a.b.c[0].d = v` — long mixed assign."""
     src = (
-        'a = ["b": ["c": [["d": 0]]]]\n'
-        'a.b.c[0].d = 77\n'
-        'a.b.c[0].d'
+        'A = ["B": ["C": [["D": 0]]]]\n'
+        'A.B.C[0].D = 77\n'
+        'A.B.C[0].D'
     )
     assert _eval(h, src) == 77
 
@@ -2437,8 +2439,8 @@ def test_long_path_assign(h):
 def test_method_call_on_dot_chain(h):
     """`a.b.method()` — receiver is the dict reached via chain."""
     src = (
-        'a = ["b": ["v": 7, "get": "RETURN ME.v"]]\n'
-        'a.b.get()'
+        'A = ["B": ["V": 7, "GET": "RETURN ME.V"]]\n'
+        'A.B.GET()'
     )
     assert _eval(h, src) == 7
 
@@ -2446,8 +2448,8 @@ def test_method_call_on_dot_chain(h):
 def test_method_call_on_subscript(h):
     """`xs[0].method()` — receiver is a list element."""
     src = (
-        'xs = [["v": 11, "get": "RETURN ME.v"]]\n'
-        'xs[0].get()'
+        'XS = [["V": 11, "GET": "RETURN ME.V"]]\n'
+        'XS[0].GET()'
     )
     assert _eval(h, src) == 11
 
@@ -2455,8 +2457,8 @@ def test_method_call_on_subscript(h):
 def test_method_call_on_long_path(h):
     """`a.b.lst[0].method()` — long-path method invocation."""
     src = (
-        'a = ["b": ["lst": [["v": 9, "get": "RETURN ME.v"]]]]\n'
-        'a.b.lst[0].get()'
+        'A = ["B": ["LST": [["V": 9, "GET": "RETURN ME.V"]]]]\n'
+        'A.B.LST[0].GET()'
     )
     assert _eval(h, src) == 9
 
@@ -2464,9 +2466,9 @@ def test_method_call_on_long_path(h):
 def test_method_mutates_deep_receiver(h):
     """Method on a deep receiver mutates that receiver, not the outer."""
     src = (
-        'a = ["b": ["v": 0, "set": "ME.v = n\\nRETURN ME.v"]]\n'
-        'a.b.set(n=5)\n'
-        'a.b.v'
+        'A = ["B": ["V": 0, "SET": "ME.V = N\\NRETURN ME.V"]]\n'
+        'A.B.SET(N=5)\n'
+        'A.B.V'
     )
     assert _eval(h, src) == 5
 
@@ -2476,8 +2478,8 @@ def test_method_mutates_deep_receiver(h):
 def test_slice_on_attribute(h):
     """`a.lst[1:3]` — slice on attribute-accessed list."""
     src = (
-        'a = ["lst": [10, 20, 30, 40, 50]]\n'
-        'a.lst[1:3]'
+        'A = ["LST": [10, 20, 30, 40, 50]]\n'
+        'A.LST[1:3]'
     )
     assert _eval_list_ints(h, src) == [20, 30]
 
@@ -2485,8 +2487,8 @@ def test_slice_on_attribute(h):
 def test_slice_on_nested_subscript(h):
     """`grid[1][1:3]` — slice on a row of a 2D list."""
     src = (
-        'grid = [[1, 2, 3, 4], [5, 6, 7, 8]]\n'
-        'grid[1][1:3]'
+        'GRID = [[1, 2, 3, 4], [5, 6, 7, 8]]\n'
+        'GRID[1][1:3]'
     )
     assert _eval_list_ints(h, src) == [6, 7]
 
@@ -2494,27 +2496,27 @@ def test_slice_on_nested_subscript(h):
 def test_slice_str_on_attribute(h):
     """`a.s[1:4]` — string slice via attribute."""
     src = (
-        'a = ["s": "abcdef"]\n'
-        'a.s[1:4]'
+        'A = ["S": "abcdef"]\n'
+        'A.S[1:4]'
     )
     assert _eval_str(h, src) == b"bcd"
 
 
 def test_slice_then_index(h):
     """`xs[1:4][0]` — index into the result of a slice."""
-    src = "xs = [10, 20, 30, 40, 50]\nxs[1:4][0]"
+    src = "XS = [10, 20, 30, 40, 50]\nXS[1:4][0]"
     assert _eval(h, src) == 20
 
 
 def test_list_subscript_assign_simple(h):
     """`a[i] = v` on a plain top-level list."""
-    src = "a = [0, 1, 2, 3, 4]\na[4] = 5\na[4]"
+    src = "A = [0, 1, 2, 3, 4]\nA[4] = 5\nA[4]"
     assert _eval(h, src) == 5
 
 
 def test_dict_string_key_then_list_index(h):
     """`d[\"a\"][1]` — string-keyed dict, value is a list."""
-    src = 'd = ["a": [1, 2, 3]]\nd["a"][1]'
+    src = 'D = ["a": [1, 2, 3]]\nD["a"][1]'
     assert _eval(h, src) == 2
 
 
@@ -2525,10 +2527,10 @@ def test_dict_string_key_then_list_index(h):
 def test_and_short_circuits_rhs_call(h):
     """`0 and bump()` must not call bump."""
     src = (
-        'tracker = ["n": 0]\n'
-        'bump = "tracker.n = tracker.n + 1\\nRETURN 1"\n'
-        'r = 0 AND bump()\n'           # LHS falsy → bump skipped
-        'tracker.n'
+        'TRACKER = ["N": 0]\n'
+        'BUMP = "TRACKER.N = TRACKER.N + 1\\NRETURN 1"\n'
+        'R = 0 AND BUMP()\n'           # LHS falsy → bump skipped
+        'TRACKER.N'
     )
     assert _eval(h, src) == 0
 
@@ -2536,10 +2538,10 @@ def test_and_short_circuits_rhs_call(h):
 def test_and_evaluates_rhs_when_lhs_truthy(h):
     """`1 and bump()` must call bump."""
     src = (
-        'tracker = ["n": 0]\n'
-        'bump = "tracker.n = tracker.n + 1\\nRETURN 1"\n'
-        'r = 1 AND bump()\n'
-        'tracker.n'
+        'TRACKER = ["N": 0]\n'
+        'BUMP = "TRACKER.N = TRACKER.N + 1\\NRETURN 1"\n'
+        'R = 1 AND BUMP()\n'
+        'TRACKER.N'
     )
     assert _eval(h, src) == 1
 
@@ -2547,10 +2549,10 @@ def test_and_evaluates_rhs_when_lhs_truthy(h):
 def test_or_short_circuits_rhs_call(h):
     """`1 or bump()` must not call bump."""
     src = (
-        'tracker = ["n": 0]\n'
-        'bump = "tracker.n = tracker.n + 1\\nRETURN 1"\n'
-        'r = 1 OR bump()\n'
-        'tracker.n'
+        'TRACKER = ["N": 0]\n'
+        'BUMP = "TRACKER.N = TRACKER.N + 1\\NRETURN 1"\n'
+        'R = 1 OR BUMP()\n'
+        'TRACKER.N'
     )
     assert _eval(h, src) == 0
 
@@ -2558,10 +2560,10 @@ def test_or_short_circuits_rhs_call(h):
 def test_or_evaluates_rhs_when_lhs_falsy(h):
     """`0 or bump()` must call bump."""
     src = (
-        'tracker = ["n": 0]\n'
-        'bump = "tracker.n = tracker.n + 1\\nRETURN 1"\n'
-        'r = 0 OR bump()\n'
-        'tracker.n'
+        'TRACKER = ["N": 0]\n'
+        'BUMP = "TRACKER.N = TRACKER.N + 1\\NRETURN 1"\n'
+        'R = 0 OR BUMP()\n'
+        'TRACKER.N'
     )
     assert _eval(h, src) == 1
 
@@ -2569,10 +2571,10 @@ def test_or_evaluates_rhs_when_lhs_falsy(h):
 def test_and_chain_stops_at_first_falsy(h):
     """`1 and 0 and bump()` — short-circuits at the 0; bump never called."""
     src = (
-        'tracker = ["n": 0]\n'
-        'bump = "tracker.n = tracker.n + 1\\nRETURN 1"\n'
-        'r = 1 AND 0 AND bump()\n'
-        'tracker.n'
+        'TRACKER = ["N": 0]\n'
+        'BUMP = "TRACKER.N = TRACKER.N + 1\\NRETURN 1"\n'
+        'R = 1 AND 0 AND BUMP()\n'
+        'TRACKER.N'
     )
     assert _eval(h, src) == 0
 
@@ -2580,10 +2582,10 @@ def test_and_chain_stops_at_first_falsy(h):
 def test_or_chain_stops_at_first_truthy(h):
     """`0 or 1 or bump()` — short-circuits at the 1; bump never called."""
     src = (
-        'tracker = ["n": 0]\n'
-        'bump = "tracker.n = tracker.n + 1\\nRETURN 1"\n'
-        'r = 0 OR 1 OR bump()\n'
-        'tracker.n'
+        'TRACKER = ["N": 0]\n'
+        'BUMP = "TRACKER.N = TRACKER.N + 1\\NRETURN 1"\n'
+        'R = 0 OR 1 OR BUMP()\n'
+        'TRACKER.N'
     )
     assert _eval(h, src) == 0
 
@@ -2591,11 +2593,11 @@ def test_or_chain_stops_at_first_truthy(h):
 def test_short_circuit_with_subscript_rhs(h):
     """RHS containing a subscript must skip cleanly through `[ ]`."""
     src = (
-        'xs = [10, 20, 30]\n'
-        'tracker = ["n": 0]\n'
-        'mark = "tracker.n = 1\\nRETURN 0"\n'
-        'r = 0 AND xs[mark()]\n'        # falsy short-circuit, mark not called
-        'tracker.n'
+        'XS = [10, 20, 30]\n'
+        'TRACKER = ["N": 0]\n'
+        'MARK = "TRACKER.N = 1\\NRETURN 0"\n'
+        'R = 0 AND XS[MARK()]\n'        # falsy short-circuit, mark not called
+        'TRACKER.N'
     )
     assert _eval(h, src) == 0
 
@@ -2603,9 +2605,9 @@ def test_short_circuit_with_subscript_rhs(h):
 def test_short_circuit_with_dot_chain_rhs(h):
     """RHS like `a.b.c` must skip cleanly through dot chain."""
     src = (
-        'a = ["b": ["c": 0]]\n'
-        'r = 1 OR a.b.c\n'              # truthy short-circuit; access skipped
-        'r'
+        'A = ["B": ["C": 0]]\n'
+        'R = 1 OR A.B.C\n'              # truthy short-circuit; access skipped
+        'R'
     )
     assert _eval(h, src) == 1
 
@@ -2613,10 +2615,10 @@ def test_short_circuit_with_dot_chain_rhs(h):
 def test_short_circuit_with_arithmetic_rhs(h):
     """RHS with + and * must skip through ordinary infix ops."""
     src = (
-        'tracker = ["n": 0]\n'
-        'side = "tracker.n = 1\\nRETURN 5"\n'
-        'r = 0 AND 2 + 3 * side()\n'
-        'tracker.n'
+        'TRACKER = ["N": 0]\n'
+        'SIDE = "TRACKER.N = 1\\NRETURN 5"\n'
+        'R = 0 AND 2 + 3 * SIDE()\n'
+        'TRACKER.N'
     )
     assert _eval(h, src) == 0
 
@@ -2632,10 +2634,10 @@ def test_short_circuit_preserves_lhs_value(h):
 def test_short_circuit_with_paren_grouped_rhs(h):
     """RHS inside parens — depth tracker must consume the whole group."""
     src = (
-        'tracker = ["n": 0]\n'
-        'side = "tracker.n = 1\\nRETURN 1"\n'
-        'r = 0 AND (1 + side())\n'
-        'tracker.n'
+        'TRACKER = ["N": 0]\n'
+        'SIDE = "TRACKER.N = 1\\NRETURN 1"\n'
+        'R = 0 AND (1 + SIDE())\n'
+        'TRACKER.N'
     )
     assert _eval(h, src) == 0
 
@@ -2643,10 +2645,10 @@ def test_short_circuit_with_paren_grouped_rhs(h):
 def test_short_circuit_with_unary_rhs(h):
     """RHS starts with prefix unary — skip must consume it."""
     src = (
-        'tracker = ["n": 0]\n'
-        'side = "tracker.n = 1\\nRETURN 1"\n'
-        'r = 1 OR -side()\n'            # truthy → skip; side not called
-        'tracker.n'
+        'TRACKER = ["N": 0]\n'
+        'SIDE = "TRACKER.N = 1\\NRETURN 1"\n'
+        'R = 1 OR -SIDE()\n'            # truthy → skip; side not called
+        'TRACKER.N'
     )
     assert _eval(h, src) == 0
 
@@ -2654,10 +2656,10 @@ def test_short_circuit_with_unary_rhs(h):
 def test_mixed_and_or_short_circuit(h):
     """`0 or 1 and side()` — `1 and side()` evaluates (1 truthy), side called."""
     src = (
-        'tracker = ["n": 0]\n'
-        'side = "tracker.n = 7\\nRETURN 1"\n'
-        'r = 0 OR 1 AND side()\n'
-        'tracker.n'
+        'TRACKER = ["N": 0]\n'
+        'SIDE = "TRACKER.N = 7\\NRETURN 1"\n'
+        'R = 0 OR 1 AND SIDE()\n'
+        'TRACKER.N'
     )
     assert _eval(h, src) == 7
 
@@ -2665,11 +2667,11 @@ def test_mixed_and_or_short_circuit(h):
 def test_short_circuit_in_if_condition(h):
     """`if 0 and side(): ...` — side not called even though `if` evaluates."""
     src = (
-        'tracker = ["n": 0]\n'
-        'side = "tracker.n = 1\\nRETURN TRUE"\n'
-        'IF 0 AND side():\n'
+        'TRACKER = ["N": 0]\n'
+        'SIDE = "TRACKER.N = 1\\NRETURN TRUE"\n'
+        'IF 0 AND SIDE():\n'
         '    PASS\n'
-        'tracker.n'
+        'TRACKER.N'
     )
     assert _eval(h, src) == 0
 
@@ -2677,44 +2679,44 @@ def test_short_circuit_in_if_condition(h):
 def test_multiline_list_basic(h):
     """List literal spanning multiple lines parses correctly."""
     src = (
-        "xs = [\n"
+        "XS = [\n"
         "    1,\n"
         "    2,\n"
         "    3\n"
         "]\n"
-        "xs[1]"
+        "XS[1]"
     )
     assert _eval(h, src) == 2
 
 
 def test_multiline_list_trailing_comma(h):
     src = (
-        "xs = [\n"
+        "XS = [\n"
         "    10,\n"
         "    20,\n"
         "]\n"
-        "xs[0]"
+        "XS[0]"
     )
     assert _eval(h, src) == 10
 
 
 def test_multiline_list_empty(h):
     src = (
-        "xs = [\n"
+        "XS = [\n"
         "]\n"
-        "xs"
+        "XS"
     )
     assert _eval_list_ints(h, src) == []
 
 
 def test_multiline_dict_basic(h):
     src = (
-        'd = [\n'
+        'D = [\n'
         '    "a": 1,\n'
         '    "b": 2,\n'
         '    "c": 3\n'
         ']\n'
-        'd["b"]'
+        'D["b"]'
     )
     assert _eval(h, src) == 2
 
@@ -2722,23 +2724,23 @@ def test_multiline_dict_basic(h):
 def test_multiline_dict_value_on_next_line(h):
     """Newline after `:` allowed."""
     src = (
-        'd = [\n'
+        'D = [\n'
         '    "KEY":\n'
         '        99\n'
         ']\n'
-        'd["KEY"]'
+        'D["KEY"]'
     )
     assert _eval(h, src) == 99
 
 
 def test_multiline_tuple(h):
     src = (
-        "t = (\n"
+        "T = (\n"
         "    1,\n"
         "    2,\n"
         "    3,\n"
         ")\n"
-        "t[2]"
+        "T[2]"
     )
     assert _eval(h, src) == 3
 
@@ -2746,7 +2748,7 @@ def test_multiline_tuple(h):
 def test_multiline_nested_literals(h):
     """List of dicts spanning many lines."""
     src = (
-        'objs = [\n'
+        'OBJS = [\n'
         '    [\n'
         '        "name": 1,\n'
         '        "value": 10\n'
@@ -2756,7 +2758,7 @@ def test_multiline_nested_literals(h):
         '        "value": 20\n'
         '    ]\n'
         ']\n'
-        'objs[1]["value"]'
+        'OBJS[1]["value"]'
     )
     assert _eval(h, src) == 20
 
@@ -2764,13 +2766,13 @@ def test_multiline_nested_literals(h):
 def test_for_over_dict_iterates_entries(h):
     """`for k, v in d:` unpacks each entry tuple (admiral semantics)."""
     src = (
-        'd = [1: 10, 2: 20, 3: 30]\n'
-        'k_total = 0\n'
-        'v_total = 0\n'
-        'FOR k, v IN d:\n'
-        '    k_total = k_total + k\n'
-        '    v_total = v_total + v\n'
-        'k_total + v_total * 100'
+        'D = [1: 10, 2: 20, 3: 30]\n'
+        'K_TOTAL = 0\n'
+        'V_TOTAL = 0\n'
+        'FOR K, V IN D:\n'
+        '    K_TOTAL = K_TOTAL + K\n'
+        '    V_TOTAL = V_TOTAL + V\n'
+        'K_TOTAL + V_TOTAL * 100'
     )
     # 1+2+3 = 6; 10+20+30 = 60. Encoded: 6 + 60*100 = 6006.
     assert _eval(h, src) == 6006
@@ -2779,9 +2781,9 @@ def test_for_over_dict_iterates_entries(h):
 def test_inline_for_body(h):
     """`for x in [1,2,3]: r = x` — inline simple-statement body."""
     src = (
-        'r = 0\n'
-        'FOR x IN [1,2,3]: r = x\n'
-        'r'
+        'R = 0\n'
+        'FOR X IN [1,2,3]: R = X\n'
+        'R'
     )
     assert _eval(h, src) == 3
 
@@ -2789,10 +2791,10 @@ def test_inline_for_body(h):
 def test_inline_for_dict_tuple_target(h):
     """REPL idiom: `for name, size in dir(): print name`."""
     src = (
-        'd = ["ADMIRAL": 114]\n'
-        'r = 0\n'
-        'FOR name, size IN d: r = size\n'
-        'r'
+        'D = ["ADMIRAL": 114]\n'
+        'R = 0\n'
+        'FOR NAME, SIZE IN D: R = SIZE\n'
+        'R'
     )
     assert _eval(h, src) == 114
 
@@ -2800,9 +2802,9 @@ def test_inline_for_dict_tuple_target(h):
 def test_inline_if_body(h):
     """`if x: r = 1` — inline simple-statement body."""
     src = (
-        'r = 0\n'
-        'IF 1: r = 1\n'
-        'r'
+        'R = 0\n'
+        'IF 1: R = 1\n'
+        'R'
     )
     assert _eval(h, src) == 1
 
@@ -2810,9 +2812,9 @@ def test_inline_if_body(h):
 def test_inline_if_skipped(h):
     """Inline if-body is skipped when condition is false."""
     src = (
-        'r = 7\n'
-        'IF 0: r = 1\n'
-        'r'
+        'R = 7\n'
+        'IF 0: R = 1\n'
+        'R'
     )
     assert _eval(h, src) == 7
 
@@ -2820,9 +2822,9 @@ def test_inline_if_skipped(h):
 def test_inline_while_body(h):
     """`while x: ...` with inline body."""
     src = (
-        'i = 0\n'
-        'WHILE i < 3: i = i + 1\n'
-        'i'
+        'I = 0\n'
+        'WHILE I < 3: I = I + 1\n'
+        'I'
     )
     assert _eval(h, src) == 3
 
@@ -2830,11 +2832,11 @@ def test_inline_while_body(h):
 def test_for_over_dict_keys_only(h):
     """`for k, _ in d:` — Python-style "keys only" via underscore unpack."""
     src = (
-        'd = ["a": 1, "b": 2, "c": 3]\n'
-        'count = 0\n'
-        'FOR k, _ IN d:\n'
-        '    count = count + d[k]\n'
-        'count'
+        'D = ["a": 1, "b": 2, "c": 3]\n'
+        'COUNT = 0\n'
+        'FOR K, _ IN D:\n'
+        '    COUNT = COUNT + D[K]\n'
+        'COUNT'
     )
     assert _eval(h, src) == 6
 
@@ -2842,21 +2844,21 @@ def test_for_over_dict_keys_only(h):
 def test_for_over_dict_entry_via_index(h):
     """`for entry in d:` binds the whole (key, value) tuple — index it."""
     src = (
-        'd = [1: 100, 2: 200]\n'
-        'total = 0\n'
-        'FOR entry IN d:\n'
-        '    total = total + entry[0] + entry[1]\n'
-        'total'
+        'D = [1: 100, 2: 200]\n'
+        'TOTAL = 0\n'
+        'FOR ENTRY IN D:\n'
+        '    TOTAL = TOTAL + ENTRY[0] + ENTRY[1]\n'
+        'TOTAL'
     )
     assert _eval(h, src) == 303  # (1+100) + (2+200)
 
 
 def test_for_over_empty_dict_zero_iterations(h):
     src = (
-        'count = 0\n'
-        'FOR k, v IN [:]:\n'
-        '    count = count + 1\n'
-        'count'
+        'COUNT = 0\n'
+        'FOR K, V IN [:]:\n'
+        '    COUNT = COUNT + 1\n'
+        'COUNT'
     )
     assert _eval(h, src) == 0
 
@@ -2864,13 +2866,13 @@ def test_for_over_empty_dict_zero_iterations(h):
 def test_for_over_dict_with_break(h):
     """`break` inside a dict-iter loop exits cleanly."""
     src = (
-        'd = [1: 10, 2: 20, 3: 30]\n'
-        'last_v = 0\n'
-        'FOR k, v IN d:\n'
-        '    last_v = v\n'
-        '    IF k == 2:\n'
+        'D = [1: 10, 2: 20, 3: 30]\n'
+        'LAST_V = 0\n'
+        'FOR K, V IN D:\n'
+        '    LAST_V = V\n'
+        '    IF K == 2:\n'
         '        BREAK\n'
-        'last_v'
+        'LAST_V'
     )
     # Keys are sorted: iteration visits (1,10), (2,20), then break.
     assert _eval(h, src) == 20
@@ -2879,8 +2881,8 @@ def test_for_over_dict_with_break(h):
 def test_multiline_literal_inside_function_body(h):
     """Multi-line literal inside a function body."""
     src = (
-        'mk = "RETURN [\\n  1,\\n  2,\\n  3\\n]"\n'
-        'mk()[1]'
+        'MK = "RETURN [\\N  1,\\N  2,\\N  3\\N]"\n'
+        'MK()[1]'
     )
     assert _eval(h, src) == 2
 
@@ -2889,11 +2891,11 @@ def test_short_circuit_in_while_condition(h):
     """`while False or side():` — side called, but result is `False or 0`
     on the second iteration (assuming side returns 0). Loop exits."""
     src = (
-        'tracker = ["n": 0]\n'
-        'side = "tracker.n = tracker.n + 1\\nRETURN tracker.n < 3"\n'
-        'WHILE FALSE OR side():\n'
+        'TRACKER = ["N": 0]\n'
+        'SIDE = "TRACKER.N = TRACKER.N + 1\\NRETURN TRACKER.N < 3"\n'
+        'WHILE FALSE OR SIDE():\n'
         '    PASS\n'
-        'tracker.n'
+        'TRACKER.N'
     )
     # 3 iterations: side() returns True, True, False → loop exits.
     assert _eval(h, src) == 3
@@ -2902,11 +2904,11 @@ def test_short_circuit_in_while_condition(h):
 # --- Stage 11: extended methods + negative indices + del statement --------
 
 def test_str_lower(h):
-    assert _eval_str(h, '"H\\xC5\\xCCLO".LOWER()') == b"HELLO"
+    assert _eval_str(h, '"H\\XC5\\XCCLO".LOWER()') == b"HELLO"
 
 
 def test_str_upper_lower_roundtrip(h):
-    assert _eval_str(h, '"A\\xC2C\\xC4E\\xC6".UPPER().LOWER()') == b"ABCDEF"
+    assert _eval_str(h, '"A\\XC2C\\XC4E\\XC6".UPPER().LOWER()') == b"ABCDEF"
 
 
 def test_str_find_present(h):
@@ -3021,18 +3023,18 @@ def test_str_endswith_mismatch(h):
 
 def test_list_insert_middle(h):
     src = (
-        'lst = [1, 2, 3]\n'
-        'lst.INSERT(1, 99)\n'
-        'lst[1]'
+        'LST = [1, 2, 3]\n'
+        'LST.INSERT(1, 99)\n'
+        'LST[1]'
     )
     assert _eval(h, src) == 99
 
 
 def test_list_insert_at_zero(h):
     src = (
-        'lst = [10, 20]\n'
-        'lst.INSERT(0, 5)\n'
-        'lst[0]'
+        'LST = [10, 20]\n'
+        'LST.INSERT(0, 5)\n'
+        'LST[0]'
     )
     assert _eval(h, src) == 5
 
@@ -3043,19 +3045,19 @@ def test_list_pop_returns_last(h):
 
 def test_list_pop_shrinks(h):
     src = (
-        'lst = [1, 2, 3]\n'
-        'lst.POP()\n'
-        'LEN(lst)'
+        'LST = [1, 2, 3]\n'
+        'LST.POP()\n'
+        'LEN(LST)'
     )
     assert _eval(h, src) == 2
 
 
 def test_list_pop_until_one(h):
     src = (
-        'lst = [10, 20, 30]\n'
-        'lst.POP()\n'
-        'lst.POP()\n'
-        'lst[0]'
+        'LST = [10, 20, 30]\n'
+        'LST.POP()\n'
+        'LST.POP()\n'
+        'LST[0]'
     )
     assert _eval(h, src) == 10
 
@@ -3075,26 +3077,26 @@ def test_dict_keys_length(h):
 
 def test_dict_keys_iteration_via_subscript(h):
     src = (
-        'd = [1: 10, 2: 20, 3: 30]\n'
-        'd.KEYS()[1]'
+        'D = [1: 10, 2: 20, 3: 30]\n'
+        'D.KEYS()[1]'
     )
     assert _eval(h, src) == 2
 
 
 def test_dict_values_extracts_values(h):
     src = (
-        'd = [1: 10, 2: 20, 3: 30]\n'
-        'd.VALUES()[1]'
+        'D = [1: 10, 2: 20, 3: 30]\n'
+        'D.VALUES()[1]'
     )
     assert _eval(h, src) == 20
 
 
 def test_dict_iterate_via_values(h):
     src = (
-        'total = 0\n'
-        'FOR v IN [1: 10, 2: 20, 3: 30].VALUES():\n'
-        '    total = total + v\n'
-        'total'
+        'TOTAL = 0\n'
+        'FOR V IN [1: 10, 2: 20, 3: 30].VALUES():\n'
+        '    TOTAL = TOTAL + V\n'
+        'TOTAL'
     )
     assert _eval(h, src) == 60
 
@@ -3104,44 +3106,44 @@ def test_builtin_method_comes_before_a_dict_entry(h):
     is not shadowed, by a variable or by an entry. An entry with any other
     name is called as before."""
     src = (
-        'obj = ["KEYS": "RETURN 42", "F": "RETURN 42"]\n'
-        'LEN(obj.KEYS()) * 100 + obj.F()'
+        'OBJ = ["KEYS": "RETURN 42", "F": "RETURN 42"]\n'
+        'LEN(OBJ.KEYS()) * 100 + OBJ.F()'
     )
     assert _eval(h, src) == 242
 
 
 def test_del_list_element(h):
     src = (
-        'lst = [10, 20, 30]\n'
-        'DEL lst[1]\n'
-        'lst[1]'
+        'LST = [10, 20, 30]\n'
+        'DEL LST[1]\n'
+        'LST[1]'
     )
     assert _eval(h, src) == 30
 
 
 def test_del_list_shrinks(h):
     src = (
-        'lst = [10, 20, 30]\n'
-        'DEL lst[0]\n'
-        'LEN(lst)'
+        'LST = [10, 20, 30]\n'
+        'DEL LST[0]\n'
+        'LEN(LST)'
     )
     assert _eval(h, src) == 2
 
 
 def test_del_dict_key(h):
     src = (
-        'd = [1: 10, 2: 20, 3: 30]\n'
-        'DEL d[2]\n'
-        'LEN(d)'
+        'D = [1: 10, 2: 20, 3: 30]\n'
+        'DEL D[2]\n'
+        'LEN(D)'
     )
     assert _eval(h, src) == 2
 
 
 def test_del_dict_then_in(h):
     src = (
-        'd = [1: 10, 2: 20]\n'
-        'DEL d[1]\n'
-        '1 IN d'
+        'D = [1: 10, 2: 20]\n'
+        'DEL D[1]\n'
+        '1 IN D'
     )
     assert _eval_bool(h, src) is False
 
@@ -3160,9 +3162,9 @@ def test_negative_index_tuple(h):
 
 def test_negative_index_assignment(h):
     src = (
-        'lst = [1, 2, 3, 4]\n'
-        'lst[-1] = 99\n'
-        'lst[-1]'
+        'LST = [1, 2, 3, 4]\n'
+        'LST[-1] = 99\n'
+        'LST[-1]'
     )
     assert _eval(h, src) == 99
 
@@ -3195,23 +3197,23 @@ def test_slice_with_negative_start_and_stop(h):
 
 def test_id_returns_positive_int(h):
     """id(x) returns the handle address as a non-negative INT."""
-    assert _eval(h, 'a = [1, 2, 3]\nID(a) > 0') is None or _eval(h, 'a = [1, 2, 3]\nID(a) > 0')
+    assert _eval(h, 'A = [1, 2, 3]\nID(A) > 0') is None or _eval(h, 'A = [1, 2, 3]\nID(A) > 0')
 
 
 def test_id_same_object_same_id(h):
     src = (
-        'a = [1, 2, 3]\n'
-        'b = a\n'           # same handle
-        'ID(a) == ID(b)'
+        'A = [1, 2, 3]\n'
+        'B = A\n'           # same handle
+        'ID(A) == ID(B)'
     )
     assert _eval_bool(h, src) is True
 
 
 def test_id_different_objects_different_ids(h):
     src = (
-        'a = [1]\n'
-        'b = [1]\n'
-        'ID(a) == ID(b)'
+        'A = [1]\n'
+        'B = [1]\n'
+        'ID(A) == ID(B)'
     )
     assert _eval_bool(h, src) is False
 
@@ -3259,117 +3261,117 @@ def test_hex_round_trips_through_the_lexer(h):
 
 def test_augass_plus(h):
     src = (
-        'x = 5\n'
-        'x += 3\n'
-        'x'
+        'X = 5\n'
+        'X += 3\n'
+        'X'
     )
     assert _eval(h, src) == 8
 
 
 def test_augass_minus(h):
     src = (
-        'x = 10\n'
-        'x -= 7\n'
-        'x'
+        'X = 10\n'
+        'X -= 7\n'
+        'X'
     )
     assert _eval(h, src) == 3
 
 
 def test_augass_star(h):
     src = (
-        'x = 4\n'
-        'x *= 5\n'
-        'x'
+        'X = 4\n'
+        'X *= 5\n'
+        'X'
     )
     assert _eval(h, src) == 20
 
 
 def test_augass_floordiv(h):
     src = (
-        'x = 20\n'
-        'x //= 7\n'
-        'x'
+        'X = 20\n'
+        'X //= 7\n'
+        'X'
     )
     assert _eval(h, src) == 2
 
 
 def test_augass_percent(h):
     src = (
-        'x = 17\n'
-        'x %= 5\n'
-        'x'
+        'X = 17\n'
+        'X %= 5\n'
+        'X'
     )
     assert _eval(h, src) == 2
 
 
 def test_augass_power(h):
     src = (
-        'x = 2\n'
-        'x **= 8\n'
-        'x'
+        'X = 2\n'
+        'X **= 8\n'
+        'X'
     )
     assert _eval(h, src) == 256
 
 
 def test_augass_lshift(h):
     src = (
-        'x = 5\n'
-        'x <<= 2\n'
-        'x'
+        'X = 5\n'
+        'X <<= 2\n'
+        'X'
     )
     assert _eval(h, src) == 20
 
 
 def test_augass_rshift(h):
     src = (
-        'x = 32\n'
-        'x >>= 2\n'
-        'x'
+        'X = 32\n'
+        'X >>= 2\n'
+        'X'
     )
     assert _eval(h, src) == 8
 
 
 def test_augass_amp(h):
     src = (
-        'x = 0xFF\n'
-        'x &= 0x0F\n'
-        'x'
+        'X = 0XFF\n'
+        'X &= 0X0F\n'
+        'X'
     )
     assert _eval(h, src) == 15
 
 
 def test_augass_bang(h):
     src = (
-        'x = 5\n'
-        'x != 8\n'
-        'x'
+        'X = 5\n'
+        'X != 8\n'
+        'X'
     )
     assert _eval(h, src) == 13
 
 
 def test_augass_caret(h):
     src = (
-        'x = 0xFF\n'
-        'x ^= 0xAA\n'
-        'x'
+        'X = 0XFF\n'
+        'X ^= 0XAA\n'
+        'X'
     )
     assert _eval(h, src) == 0x55
 
 
 def test_augass_str_concat(h):
     src = (
-        's = "a"\n'
-        's += "b"\n'
-        's'
+        'S = "a"\n'
+        'S += "b"\n'
+        'S'
     )
     assert _eval_str(h, src) == b"ab"
 
 
 def test_augass_list_extend(h):
     src = (
-        'lst = [1]\n'
-        'lst += [2, 3]\n'
-        'lst[2]'
+        'LST = [1]\n'
+        'LST += [2, 3]\n'
+        'LST[2]'
     )
     assert _eval(h, src) == 3
 
@@ -3379,20 +3381,20 @@ def test_augass_list_extend(h):
 def test_dict_create_returns_new_dict(h):
     """create() returns a fresh dict; modifying it doesn't touch the proto."""
     src = (
-        'p = ["x": 1]\n'
-        'c = p.CREATE()\n'
-        'c["x"] = 2\n'
-        'p["x"]'
+        'P = ["x": 1]\n'
+        'C = P.CREATE()\n'
+        'C["x"] = 2\n'
+        'P["x"]'
     )
     assert _eval(h, src) == 1
 
 
 def test_dict_create_child_holds_own_writes(h):
     src = (
-        'p = ["x": 1]\n'
-        'c = p.CREATE()\n'
-        'c["x"] = 2\n'
-        'c["x"]'
+        'P = ["x": 1]\n'
+        'C = P.CREATE()\n'
+        'C["x"] = 2\n'
+        'C["x"]'
     )
     assert _eval(h, src) == 2
 
@@ -3400,9 +3402,9 @@ def test_dict_create_child_holds_own_writes(h):
 def test_dict_create_child_inherits_field(h):
     """Field defined on prototype is visible on child by attribute access."""
     src = (
-        'p = ["x": 7]\n'
-        'c = p.CREATE()\n'
-        'c.x'
+        'P = ["X": 7]\n'
+        'C = P.CREATE()\n'
+        'C.X'
     )
     assert _eval(h, src) == 7
 
@@ -3410,20 +3412,20 @@ def test_dict_create_child_inherits_field(h):
 def test_dict_create_method_inherits_from_prototype(h):
     """Method defined on prototype runs on child via me-binding."""
     src = (
-        'ship = ["spd": 0, "go": "ME.spd = 8"]\n'
-        'shuttle = ship.CREATE()\n'
-        'shuttle.go()\n'
-        'shuttle.spd'
+        'SHIP = ["SPD": 0, "GO": "ME.SPD = 8"]\n'
+        'SHUTTLE = SHIP.CREATE()\n'
+        'SHUTTLE.GO()\n'
+        'SHUTTLE.SPD'
     )
     assert _eval(h, src) == 8
 
 
 def test_dict_create_method_does_not_pollute_prototype(h):
     src = (
-        'ship = ["spd": 0, "go": "ME.spd = 8"]\n'
-        'shuttle = ship.CREATE()\n'
-        'shuttle.go()\n'
-        'ship.spd'
+        'SHIP = ["SPD": 0, "GO": "ME.SPD = 8"]\n'
+        'SHUTTLE = SHIP.CREATE()\n'
+        'SHUTTLE.GO()\n'
+        'SHIP.SPD'
     )
     assert _eval(h, src) == 0
 
@@ -3431,10 +3433,10 @@ def test_dict_create_method_does_not_pollute_prototype(h):
 def test_dict_create_prototype_changes_propagate(h):
     """Updating the prototype is reflected in children that don't shadow."""
     src = (
-        'p = ["x": 1]\n'
-        'c = p.CREATE()\n'
-        'p["x"] = 99\n'
-        'c.x'
+        'P = ["X": 1]\n'
+        'C = P.CREATE()\n'
+        'P["X"] = 99\n'
+        'C.X'
     )
     assert _eval(h, src) == 99
 
@@ -3442,10 +3444,10 @@ def test_dict_create_prototype_changes_propagate(h):
 def test_dict_create_three_level_chain(h):
     """create() can chain — grandchild reads through grandparent."""
     src = (
-        'a = ["v": 5]\n'
-        'b = a.CREATE()\n'
-        'c = b.CREATE()\n'
-        'c.v'
+        'A = ["V": 5]\n'
+        'B = A.CREATE()\n'
+        'C = B.CREATE()\n'
+        'C.V'
     )
     assert _eval(h, src) == 5
 
@@ -3454,11 +3456,11 @@ def test_dict_create_subscript_does_not_inherit(h):
     """A subscript reads the dict's own entries (like `IN`, KEYS, LEN); the
     prototype chain is the attribute's: `obj.key`."""
     src = (
-        'p = ["x": 11]\n'
-        'c = p.CREATE()\n'
-        'A = c["x"]\n'
-        'B = "x" IN c\n'
-        'c.x * 2 + (A == NONE) + (B == FALSE)'
+        'P = ["X": 11]\n'
+        'C = P.CREATE()\n'
+        'A = C["X"]\n'
+        'B = "X" IN C\n'
+        'C.X * 2 + (A == NONE) + (B == FALSE)'
     )
     assert _eval(h, src) == 24
 
@@ -3466,7 +3468,7 @@ def test_dict_create_subscript_does_not_inherit(h):
 # --- str.isalpha / str.isdigit ----------------------------------------------
 
 def test_isalpha_all_letters(h):
-    assert _eval_bool(h, '"H\\xC5LLO".ISALPHA()') is True
+    assert _eval_bool(h, '"H\\XC5LLO".ISALPHA()') is True
 
 
 def test_isalpha_mixed_rejected(h):
@@ -3702,7 +3704,7 @@ def test_split_ws_only_whitespace(h):
 
 def test_split_ws_handles_cr(h):
     """$0D (CR) is also whitespace."""
-    src = 'LEN("a\\rb".SPLIT())'
+    src = 'LEN("a\\Rb".SPLIT())'
     # Use literal CR via chr(13) so the source is parsed correctly.
     src = 'LEN(("a" + CHR(13) + "b").SPLIT())'
     assert _eval(h, src) == 2
@@ -3851,16 +3853,16 @@ def test_rnd_too_many_args_panics(hfp):
 
 def test_tuple_assign_two_names(h):
     src = (
-        'a, b = (1, 2)\n'
-        'a + b * 10'
+        'A, B = (1, 2)\n'
+        'A + B * 10'
     )
     assert _eval(h, src) == 21
 
 
 def test_tuple_assign_three_names(h):
     src = (
-        'a, b, c = (10, 20, 30)\n'
-        'a + b + c'
+        'A, B, C = (10, 20, 30)\n'
+        'A + B + C'
     )
     assert _eval(h, src) == 60
 
@@ -3868,8 +3870,8 @@ def test_tuple_assign_three_names(h):
 def test_tuple_assign_unparenthesized_rhs(h):
     """`a, b = 1, 2` — RHS is implicitly a tuple."""
     src = (
-        'a, b = 1, 2\n'
-        'a * 10 + b'
+        'A, B = 1, 2\n'
+        'A * 10 + B'
     )
     assert _eval(h, src) == 12
 
@@ -3877,10 +3879,10 @@ def test_tuple_assign_unparenthesized_rhs(h):
 def test_tuple_assign_swap(h):
     """Tuple unpacking lets us swap without a temp."""
     src = (
-        'a = 1\n'
-        'b = 2\n'
-        'a, b = b, a\n'
-        'a * 10 + b'
+        'A = 1\n'
+        'B = 2\n'
+        'A, B = B, A\n'
+        'A * 10 + B'
     )
     assert _eval(h, src) == 21
 
@@ -3888,16 +3890,16 @@ def test_tuple_assign_swap(h):
 def test_tuple_assign_nested_lhs(h):
     """`a, (b, c) = (1, (2, 3))` — recursive unpack."""
     src = (
-        'a, (b, c) = (1, (2, 3))\n'
-        'a + b * 10 + c * 100'
+        'A, (B, C) = (1, (2, 3))\n'
+        'A + B * 10 + C * 100'
     )
     assert _eval(h, src) == 321
 
 
 def test_tuple_assign_deeply_nested(h):
     src = (
-        'a, (b, (c, d)) = (1, (2, (3, 4)))\n'
-        'a + b * 10 + c * 100 + d * 1000'
+        'A, (B, (C, D)) = (1, (2, (3, 4)))\n'
+        'A + B * 10 + C * 100 + D * 1000'
     )
     assert _eval(h, src) == 4321
 
@@ -3905,8 +3907,8 @@ def test_tuple_assign_deeply_nested(h):
 def test_tuple_assign_paren_lhs_only(h):
     """`(a, b) = (1, 2)` — LHS in outer parens."""
     src = (
-        '(a, b) = (1, 2)\n'
-        'a + b * 10'
+        '(A, B) = (1, 2)\n'
+        'A + B * 10'
     )
     assert _eval(h, src) == 21
 
@@ -3914,8 +3916,8 @@ def test_tuple_assign_paren_lhs_only(h):
 def test_tuple_assign_rhs_can_be_list(h):
     """RHS of tuple LHS may be a list (any sequence with the array layout)."""
     src = (
-        'a, b, c = [7, 8, 9]\n'
-        'a + b * 10 + c * 100'
+        'A, B, C = [7, 8, 9]\n'
+        'A + B * 10 + C * 100'
     )
     assert _eval(h, src) == 987
 
@@ -3923,9 +3925,9 @@ def test_tuple_assign_rhs_can_be_list(h):
 def test_tuple_assign_with_subscript_target(h):
     """`a, lst[0] = (1, 99)` — mixed name + subscript LHS."""
     src = (
-        'lst = [0, 0, 0]\n'
-        'a, lst[0] = (1, 99)\n'
-        'a + lst[0] * 10'
+        'LST = [0, 0, 0]\n'
+        'A, LST[0] = (1, 99)\n'
+        'A + LST[0] * 10'
     )
     assert _eval(h, src) == 991
 
@@ -3933,9 +3935,9 @@ def test_tuple_assign_with_subscript_target(h):
 def test_tuple_assign_with_attr_target(h):
     """`a, obj.x = (1, 99)` — mixed name + attribute LHS."""
     src = (
-        'obj = ["x": 0]\n'
-        'a, obj.x = (1, 99)\n'
-        'a + obj.x * 10'
+        'OBJ = ["X": 0]\n'
+        'A, OBJ.X = (1, 99)\n'
+        'A + OBJ.X * 10'
     )
     assert _eval(h, src) == 991
 
@@ -3943,9 +3945,9 @@ def test_tuple_assign_with_attr_target(h):
 def test_tuple_assign_chain_target(h):
     """`a, obj.inner.v = (1, 99)` — chain attribute LHS."""
     src = (
-        'obj = ["inner": ["v": 0]]\n'
-        'a, obj.inner.v = (1, 99)\n'
-        'a + obj.inner.v * 10'
+        'OBJ = ["INNER": ["V": 0]]\n'
+        'A, OBJ.INNER.V = (1, 99)\n'
+        'A + OBJ.INNER.V * 10'
     )
     assert _eval(h, src) == 991
 
@@ -3953,7 +3955,7 @@ def test_tuple_assign_chain_target(h):
 def test_tuple_assign_arity_mismatch_panics(h):
     """LHS and RHS lengths must match; otherwise ERR_ARITY."""
     from conftest import ERROR_CODE_ZP, ERR_ARITY
-    src = 'a, b = (1, 2, 3)'
+    src = 'A, B = (1, 2, 3)'
     payload = list(src.encode("ascii"))
     handle = place_str(h, h.scratch, payload)
     h.rs_push(handle)
@@ -3963,7 +3965,7 @@ def test_tuple_assign_arity_mismatch_panics(h):
 
 def test_tuple_assign_non_sequence_rhs_panics(h):
     from conftest import ERROR_CODE_ZP, ERR_TYPE
-    src = 'a, b = 5'
+    src = 'A, B = 5'
     payload = list(src.encode("ascii"))
     handle = place_str(h, h.scratch, payload)
     h.rs_push(handle)
@@ -3982,16 +3984,16 @@ def test_no_regression_function_call_stmt(h):
 
 def test_no_regression_method_call_stmt(h):
     src = (
-        's = "HELLO"\n'
-        's.UPPER()'
+        'S = "HELLO"\n'
+        'S.UPPER()'
     )
     assert _eval_str(h, src) == bytes(c | 0x80 for c in b"HELLO")
 
 
 def test_no_regression_arithmetic_with_name(h):
     src = (
-        'x = 5\n'
-        'x + 3 * 2'
+        'X = 5\n'
+        'X + 3 * 2'
     )
     assert _eval(h, src) == 11
 
@@ -3999,8 +4001,8 @@ def test_no_regression_arithmetic_with_name(h):
 def test_no_regression_slice_at_stmt_top(h):
     """`a[1:3]` — `[` chain in testlist must abort on `:` so slice still parses."""
     src = (
-        'a = [10, 20, 30, 40]\n'
-        'a[1:3]'
+        'A = [10, 20, 30, 40]\n'
+        'A[1:3]'
     )
     assert _eval_list_ints(h, src) == [20, 30]
 
@@ -4018,26 +4020,26 @@ def test_no_regression_paren_tuple_lookup(h):
 def test_no_regression_simple_assign(h):
     """`x = 5` flows through testlist + assign; verify it still works."""
     src = (
-        'x = 42\n'
-        'x'
+        'X = 42\n'
+        'X'
     )
     assert _eval(h, src) == 42
 
 
 def test_no_regression_subscript_assign(h):
     src = (
-        'a = [1, 2, 3]\n'
-        'a[1] = 99\n'
-        'a[1]'
+        'A = [1, 2, 3]\n'
+        'A[1] = 99\n'
+        'A[1]'
     )
     assert _eval(h, src) == 99
 
 
 def test_no_regression_attr_assign(h):
     src = (
-        'o = [:]\n'
-        'o.x = 7\n'
-        'o.x'
+        'O = [:]\n'
+        'O.X = 7\n'
+        'O.X'
     )
     assert _eval(h, src) == 7
 
@@ -4050,24 +4052,24 @@ def test_no_regression_attr_assign(h):
 def test_for_tuple_unpack_over_list_of_pairs(h):
     """`for a, b in lst` — list of 2-tuples."""
     src = (
-        'pairs = [(1, 10), (2, 20), (3, 30)]\n'
-        'a_sum = 0\n'
-        'b_sum = 0\n'
-        'FOR a, b IN pairs:\n'
-        '    a_sum = a_sum + a\n'
-        '    b_sum = b_sum + b\n'
-        'a_sum * 100 + b_sum'
+        'PAIRS = [(1, 10), (2, 20), (3, 30)]\n'
+        'A_SUM = 0\n'
+        'B_SUM = 0\n'
+        'FOR A, B IN PAIRS:\n'
+        '    A_SUM = A_SUM + A\n'
+        '    B_SUM = B_SUM + B\n'
+        'A_SUM * 100 + B_SUM'
     )
     assert _eval(h, src) == 660  # 6*100 + 60
 
 
 def test_for_tuple_unpack_three_elements(h):
     src = (
-        'rows = [(1, 2, 3), (4, 5, 6)]\n'
-        'total = 0\n'
-        'FOR x, y, z IN rows:\n'
-        '    total = total + x + y + z\n'
-        'total'
+        'ROWS = [(1, 2, 3), (4, 5, 6)]\n'
+        'TOTAL = 0\n'
+        'FOR X, Y, Z IN ROWS:\n'
+        '    TOTAL = TOTAL + X + Y + Z\n'
+        'TOTAL'
     )
     assert _eval(h, src) == 21
 
@@ -4075,11 +4077,11 @@ def test_for_tuple_unpack_three_elements(h):
 def test_for_nested_tuple_unpack(h):
     """`for a, (b, c) in pairs:` — nested unpacking."""
     src = (
-        'pairs = [(1, (2, 3)), (10, (20, 30))]\n'
-        'total = 0\n'
-        'FOR a, (b, c) IN pairs:\n'
-        '    total = total + a + b + c\n'
-        'total'
+        'PAIRS = [(1, (2, 3)), (10, (20, 30))]\n'
+        'TOTAL = 0\n'
+        'FOR A, (B, C) IN PAIRS:\n'
+        '    TOTAL = TOTAL + A + B + C\n'
+        'TOTAL'
     )
     assert _eval(h, src) == 66  # 1+2+3 + 10+20+30
 
@@ -4087,11 +4089,11 @@ def test_for_nested_tuple_unpack(h):
 def test_for_tuple_unpack_over_list_of_lists(h):
     """RHS items can be lists (not just tuples)."""
     src = (
-        'data = [[1, 10], [2, 20]]\n'
-        'sum = 0\n'
-        'FOR k, v IN data:\n'
-        '    sum = sum + k * v\n'
-        'sum'
+        'DATA = [[1, 10], [2, 20]]\n'
+        'SUM = 0\n'
+        'FOR K, V IN DATA:\n'
+        '    SUM = SUM + K * V\n'
+        'SUM'
     )
     assert _eval(h, src) == 50  # 1*10 + 2*20
 
@@ -4099,11 +4101,11 @@ def test_for_tuple_unpack_over_list_of_lists(h):
 def test_for_dict_iteration_uses_keys_for_lookup(h):
     """Common idiom: `for k, v in d` to iterate entries directly."""
     src = (
-        'd = ["a": 1, "b": 2, "c": 3]\n'
-        'total = 0\n'
-        'FOR k, v IN d:\n'
-        '    total = total + v\n'
-        'total'
+        'D = ["a": 1, "b": 2, "c": 3]\n'
+        'TOTAL = 0\n'
+        'FOR K, V IN D:\n'
+        '    TOTAL = TOTAL + V\n'
+        'TOTAL'
     )
     assert _eval(h, src) == 6
 
@@ -4111,14 +4113,14 @@ def test_for_dict_iteration_uses_keys_for_lookup(h):
 def test_for_single_name_over_dict_binds_entry(h):
     """`for entry in d` binds the whole (key, value) tuple."""
     src = (
-        'd = [10: 1, 20: 2]\n'
-        'k0 = 0\n'
-        'v0 = 0\n'
-        'FOR entry IN d:\n'
-        '    k0 = entry[0]\n'
-        '    v0 = entry[1]\n'
+        'D = [10: 1, 20: 2]\n'
+        'K0 = 0\n'
+        'V0 = 0\n'
+        'FOR ENTRY IN D:\n'
+        '    K0 = ENTRY[0]\n'
+        '    V0 = ENTRY[1]\n'
         '    BREAK\n'
-        'k0 * 100 + v0'
+        'K0 * 100 + V0'
     )
     # First entry (sorted): (10, 1)
     assert _eval(h, src) == 1001
@@ -4128,8 +4130,8 @@ def test_for_tuple_arity_mismatch_panics(h):
     """`for a, b, c in pairs_of_2:` — arity mismatch panics."""
     from conftest import ERROR_CODE_ZP, ERR_ARITY
     src = (
-        'pairs = [(1, 2), (3, 4)]\n'
-        'FOR a, b, c IN pairs:\n'
+        'PAIRS = [(1, 2), (3, 4)]\n'
+        'FOR A, B, C IN PAIRS:\n'
         '    PASS'
     )
     payload = list(src.encode("ascii"))
@@ -4142,10 +4144,10 @@ def test_for_tuple_arity_mismatch_panics(h):
 def test_for_no_regression_single_name(h):
     """`for x in list` — bare-name target still works."""
     src = (
-        'total = 0\n'
-        'FOR x IN [1, 2, 3, 4]:\n'
-        '    total = total + x\n'
-        'total'
+        'TOTAL = 0\n'
+        'FOR X IN [1, 2, 3, 4]:\n'
+        '    TOTAL = TOTAL + X\n'
+        'TOTAL'
     )
     assert _eval(h, src) == 10
 
@@ -4153,10 +4155,10 @@ def test_for_no_regression_single_name(h):
 def test_for_no_regression_string_iteration(h):
     """`for c in "abc"` — string iteration with bare-name target."""
     src = (
-        'count = 0\n'
-        'FOR c IN "abc":\n'
-        '    count = count + 1\n'
-        'count'
+        'COUNT = 0\n'
+        'FOR C IN "abc":\n'
+        '    COUNT = COUNT + 1\n'
+        'COUNT'
     )
     assert _eval(h, src) == 3
 
@@ -4164,14 +4166,14 @@ def test_for_no_regression_string_iteration(h):
 def test_for_no_regression_break_continue(h):
     """break / continue still work with the new testlist-based for-loop."""
     src = (
-        'total = 0\n'
-        'FOR i IN [1, 2, 3, 4, 5]:\n'
-        '    IF i == 2:\n'
+        'TOTAL = 0\n'
+        'FOR I IN [1, 2, 3, 4, 5]:\n'
+        '    IF I == 2:\n'
         '        CONTINUE\n'
-        '    IF i == 4:\n'
+        '    IF I == 4:\n'
         '        BREAK\n'
-        '    total = total + i\n'
-        'total'
+        '    TOTAL = TOTAL + I\n'
+        'TOTAL'
     )
     assert _eval(h, src) == 4  # 1 + 3
 
@@ -4196,12 +4198,12 @@ def test_globals_locals_same_handle_at_top_level(h):
 
 
 def test_globals_contains_top_level_assignment(h):
-    src = 'x = 42\nLEN(GLOBALS())'
+    src = 'X = 42\nLEN(GLOBALS())'
     assert _eval(h, src) == 1
 
 
 def test_locals_contains_top_level_assignment(h):
-    src = 'y = 99\nLEN(LOCALS())'
+    src = 'Y = 99\nLEN(LOCALS())'
     assert _eval(h, src) == 1
 
 
@@ -4212,10 +4214,10 @@ def test_mem_returns_positive_int(h):
 def test_mem_decreases_after_alloc(h):
     """Allocating a list reduces mem()'s reported free heap."""
     src = (
-        'before = MEM()\n'
-        'data = [1, 2, 3, 4, 5]\n'
-        'after = MEM()\n'
-        'before > after'
+        'BEFORE = MEM()\n'
+        'DATA = [1, 2, 3, 4, 5]\n'
+        'AFTER = MEM()\n'
+        'BEFORE > AFTER'
     )
     assert _eval_bool(h, src) is True
 
@@ -4710,19 +4712,19 @@ def test_parser_exec_persists_vars_across_calls(h):
 
     # Turn 1: `x = 7`. Body returns NONE (assignment); side-effect is a new
     # binding in the persistent scope.
-    src1 = place_str(h, h.scratch, list(b"x = 7"))
+    src1 = place_str(h, h.scratch, list(b"X = 7"))
     h.rs_push(src1)
     h.call("parser_exec", max_steps=2_000_000)
 
     # Turn 2: `x` (bare-name expression). Should resolve via scope_find and
     # return 7. parser_exec leaves RV = last statement's value.
-    src2 = place_str(h, h.scratch + 0x100, list(b"x"))
+    src2 = place_str(h, h.scratch + 0x100, list(b"X"))
     h.rs_push(src2)
     h.call("parser_exec", max_steps=2_000_000)
     assert _read_int(h, h.read_word(RV)) == 7
 
     # Turn 3: `x + 1` — verifies arithmetic still works on the persisted value.
-    src3 = place_str(h, h.scratch + 0x200, list(b"x + 1"))
+    src3 = place_str(h, h.scratch + 0x200, list(b"X + 1"))
     h.rs_push(src3)
     h.call("parser_exec", max_steps=2_000_000)
     assert _read_int(h, h.read_word(RV)) == 8
@@ -4735,21 +4737,21 @@ def test_parser_exec_persists_vars_across_calls(h):
 # on RS and parsing-without-evaluating the remaining arms.
 
 def test_return_from_nonlast_elif_arm(h):
-    src = ('F = "IF C == 17:\\n  RETURN 1\\nELIF C == 13:\\n  RETURN 3\\n'
-           'ELIF C == 134:\\n  RETURN 4"\n'
+    src = ('F = "IF C == 17:\\N  RETURN 1\\NELIF C == 13:\\N  RETURN 3\\N'
+           'ELIF C == 134:\\N  RETURN 4"\n'
            'F(C=13)')
     assert _eval(h, src) == 3
 
 
 def test_return_from_if_arm_with_elif_following(h):
-    src = ('F = "IF C == 13:\\n  RETURN 3\\nELIF C == 134:\\n  RETURN 4"\n'
+    src = ('F = "IF C == 13:\\N  RETURN 3\\NELIF C == 134:\\N  RETURN 4"\n'
            'F(C=13)')
     assert _eval(h, src) == 3
 
 
 def test_break_from_nonlast_elif_arm(h):
-    src = ('F = "K = 0\\nWHILE K < 5:\\n  K = K + 1\\n  IF K == 2:\\n'
-           '    BREAK\\n  ELIF K == 9:\\n    K = 99\\nRETURN K"\n'
+    src = ('F = "K = 0\\NWHILE K < 5:\\N  K = K + 1\\N  IF K == 2:\\N'
+           '    BREAK\\N  ELIF K == 9:\\N    K = 99\\NRETURN K"\n'
            'F()')
     assert _eval(h, src) == 2
 
@@ -4758,8 +4760,8 @@ def test_taken_branch_skips_later_condition_side_effects(h):
     # After an arm is taken, later elif conditions must not execute: G()
     # would bump X if evaluated.
     src = ('X = 0\n'
-           'G = "X = X + 100\\nRETURN 0"\n'
-           'F = "IF C == 13:\\n  RETURN 3\\nELIF G() == 1:\\n  RETURN 4"\n'
+           'G = "X = X + 100\\NRETURN 0"\n'
+           'F = "IF C == 13:\\N  RETURN 3\\NELIF G() == 1:\\N  RETURN 4"\n'
            'R = F(C=13)\n'
            'R + X')
     assert _eval(h, src) == 3
@@ -4805,7 +4807,7 @@ def test_name_bound_to_none_reads_as_none(h):
 
 def test_none_local_shadows_global(h):
     # A NONE-valued local must stop the "^" walk: Python scoping, no leak.
-    assert _eval_bool(h, 'X = 1\nF = "X = NONE\\nRETURN X IS NONE"\nF()') is True
+    assert _eval_bool(h, 'X = 1\nF = "X = NONE\\NRETURN X IS NONE"\nF()') is True
 
 
 def test_none_attribute_stops_prototype_walk(h):

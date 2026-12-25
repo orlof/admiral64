@@ -498,7 +498,7 @@ def test_save_list_of_small_ints(hd):
 def test_save_shared_subobject_dedup(hd):
     """`[x, x]`: one record for x; its first REF (the last child) is a 0,
     the second its number."""
-    root, records = parse_stream(_saved(hd, 'x = 100000\nSAVE("FILE", [x, x])'))
+    root, records = parse_stream(_saved(hd, 'X = 100000\nSAVE("FILE", [X, X])'))
     assert len(records) == 2
     assert records[0] == {"TYPE": SS_TYPE_LIST, "refs": [0, 10]}
     assert _int_payload(records[1]["data"]) == 100000
@@ -703,8 +703,8 @@ def test_load_round_trip_string_with_escape(hd):
     # `\\n` is one backslash + n in the Admiral source we feed in — the
     # lexer decodes that to a LF byte ($0A). The outer `\n` (no raw r prefix)
     # is a real LF separating two Admiral statements.
-    assert _eval_str(hd, 'SAVE("F", "a\\nb")\nLOAD("F")') == b"a\nb"
-    assert _eval_str(hd, 'SAVE("F", "x\\n\\n\\\\")\nLOAD("F")') == b"x\n\n\\"
+    assert _eval_str(hd, 'SAVE("F", "a\\Nb")\nLOAD("F")') == b"a\nb"
+    assert _eval_str(hd, 'SAVE("F", "x\\N\\N\\\\")\nLOAD("F")') == b"x\n\n\\"
 
 
 def test_load_round_trip_bool(hd):
@@ -730,7 +730,7 @@ def test_load_round_trip_none(hd):
 
 def test_load_round_trip_list_of_ints(hd):
     """Round-trip a flat list, verify length and elements."""
-    src = 'SAVE("F", [10, 20, 30])\nx = LOAD("F")\nx[0] + x[1] + x[2]'
+    src = 'SAVE("F", [10, 20, 30])\nX = LOAD("F")\nX[0] + X[1] + X[2]'
     assert _eval(hd, src) == 60
 
 
@@ -746,13 +746,13 @@ def test_load_round_trip_empty_list(hd):
 
 def test_load_round_trip_tuple(hd):
     """Tuples re-materialize as tuples; verify len + element access."""
-    src = 'SAVE("F", (7, 8))\nx = LOAD("F")\nx[0] + x[1]'
+    src = 'SAVE("F", (7, 8))\nX = LOAD("F")\nX[0] + X[1]'
     assert _eval(hd, src) == 15
 
 
 def test_load_round_trip_nested_list(hd):
     """Deserialize transitively rebuilds nested containers."""
-    src = 'SAVE("F", [[1, 2], [3, 4, 5]])\nx = LOAD("F")\nx[0][1] + x[1][2]'
+    src = 'SAVE("F", [[1, 2], [3, 4, 5]])\nX = LOAD("F")\nX[0][1] + X[1][2]'
     assert _eval(hd, src) == 7  # 2 + 5
 
 
@@ -766,11 +766,11 @@ def test_load_shared_subobject_identity(hd):
     NOTE: Admiral lists are shallow-cloneable; re-saving an `[x, x]` shape
     with our serializer's dedup is what makes this work."""
     src = (
-        'a = [1]\n'
-        'SAVE("F", [a, a])\n'
-        'b = LOAD("F")\n'
-        'b[0].APPEND(99)\n'
-        'LEN(b[1])'
+        'A = [1]\n'
+        'SAVE("F", [A, A])\n'
+        'B = LOAD("F")\n'
+        'B[0].APPEND(99)\n'
+        'LEN(B[1])'
     )
     # If b[0] and b[1] are the same handle, b[1] also has 2 elements after
     # the append. If they're independent copies, b[1] still has 1.
@@ -840,8 +840,8 @@ def test_dir_after_save_includes_saved_file(hd):
     """End-to-end: save a value, dir() must list the file we wrote."""
     src = (
         'SAVE("THING", [1, 2, 3])\n'
-        'd = DIR()\n'
-        'LEN(d)'
+        'D = DIR()\n'
+        'LEN(D)'
     )
     assert _eval(hd, src) == 1
 

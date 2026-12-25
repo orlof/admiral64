@@ -15,11 +15,11 @@ def test_string_call_decr_only(hfp, n):
     """`n -= 1` only — no allocations."""
     h = hfp
     src = (
-        f't1 = "n = {n}\\n'
-        'WHILE n > 0:\\n'
-        '    n -= 1\\n'
-        'RETURN n"\n'
-        't1()'
+        f'T1 = "N = {n}\\N'
+        'WHILE N > 0:\\N'
+        '    N -= 1\\N'
+        'RETURN N"\n'
+        'T1()'
     )
     assert tp._eval(h, src) == 0
 
@@ -29,12 +29,12 @@ def test_string_call_with_rnd(hfp, n):
     """rnd() per iter — exercises FP alloc."""
     h = hfp
     src = (
-        f't1 = "n = {n}\\n'
-        'WHILE n > 0:\\n'
-        '    x = RND()\\n'
-        '    n -= 1\\n'
-        'RETURN n"\n'
-        't1()'
+        f'T1 = "N = {n}\\N'
+        'WHILE N > 0:\\N'
+        '    X = RND()\\N'
+        '    N -= 1\\N'
+        'RETURN N"\n'
+        'T1()'
     )
     tp._eval(h, src)
 
@@ -45,13 +45,13 @@ def test_string_call_compound_only(hfp, n):
     minimum body that triggers the RSP-corruption panic at n=15+ (task #209)."""
     h = hfp
     src = (
-        f't1 = "n = {n}\\n'
-        'WHILE n > 0:\\n'
-        '    x = RND()\\n'
-        '    y = RND()\\n'
-        '    z = x*x + y*y\\n'
-        '    n -= 1\\n'
-        'RETURN n"\n'
-        't1()'
+        f'T1 = "N = {n}\\N'
+        'WHILE N > 0:\\N'
+        '    X = RND()\\N'
+        '    Y = RND()\\N'
+        '    Z = X*X + Y*Y\\N'
+        '    N -= 1\\N'
+        'RETURN N"\n'
+        'T1()'
     )
     tp._eval(h, src)

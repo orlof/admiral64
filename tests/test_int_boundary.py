@@ -27,11 +27,11 @@ def test_min_int_via_expr(h):
 
 
 def test_hex_all_ones_is_negative_one(h):
-    assert _eval(h, "0xFFFFFFFF") == -1
+    assert _eval(h, "0XFFFFFFFF") == -1
 
 
 def test_hex_high_bit_is_negative(h):
-    assert _eval(h, "0x80000000") == MIN
+    assert _eval(h, "0X80000000") == MIN
 
 
 def test_add_overflow_wraps(h):

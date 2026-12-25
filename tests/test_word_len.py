@@ -20,8 +20,8 @@ import test_parser as tp
 def test_len_returns_full_word_for_long_string(h):
     """A 300-char string built via repetition reports len 300, not 44."""
     src = (
-        's = "abcdefghij" * 30\n'   # 300 bytes
-        'LEN(s)'
+        'S = "abcdefghij" * 30\n'   # 300 bytes
+        'LEN(S)'
     )
     assert tp._eval(h, src) == 300
 
@@ -29,8 +29,8 @@ def test_len_returns_full_word_for_long_string(h):
 def test_len_returns_full_word_at_256_boundary(h):
     """The exact-256 boundary: len must return 256, not 0."""
     src = (
-        's = "0123456789abcdef" * 16\n'  # 256 bytes
-        'LEN(s)'
+        'S = "0123456789abcdef" * 16\n'  # 256 bytes
+        'LEN(S)'
     )
     assert tp._eval(h, src) == 256
 
@@ -39,9 +39,9 @@ def test_str_eq_distinguishes_long_strings(h):
     """Two 300-char strings differing only in the high half compare unequal —
     the byte-only val_eq used to walk only the low 256 bytes and miss it."""
     src = (
-        'a = "x" * 300\n'
-        'b = "x" * 280 + "y" * 20\n'
-        'a == b'
+        'A = "x" * 300\n'
+        'B = "x" * 280 + "y" * 20\n'
+        'A == B'
     )
     # 0 = false (correct: they differ in bytes 280..299)
     assert tp._eval(h, src) == 0
@@ -50,9 +50,9 @@ def test_str_eq_distinguishes_long_strings(h):
 def test_str_eq_long_equal_strings(h):
     """Two identical 300-char strings still compare equal."""
     src = (
-        'a = "z" * 300\n'
-        'b = "z" * 300\n'
-        'a == b'
+        'A = "z" * 300\n'
+        'B = "z" * 300\n'
+        'A == B'
     )
     assert tp._eval(h, src) == 1
 
@@ -60,9 +60,9 @@ def test_str_eq_long_equal_strings(h):
 def test_str_cmp_long_string_difference_past_256(h):
     """Lex-compare must reach a difference at index 280 — used to be invisible."""
     src = (
-        'a = "a" * 280 + "x"\n'
-        'b = "a" * 280 + "y"\n'
-        'CMP(a, b)'
+        'A = "a" * 280 + "x"\n'
+        'B = "a" * 280 + "y"\n'
+        'CMP(A, B)'
     )
     # a < b → -1
     assert tp._eval(h, src) == -1
@@ -71,12 +71,12 @@ def test_str_cmp_long_string_difference_past_256(h):
 def test_list_append_grows_past_127_elements(h):
     """Append more than 127 elements; len reports the full count, last index works."""
     src = (
-        'l = []\n'
-        'i = 0\n'
-        'WHILE i < 200:\n'
-        '    l = l + [i]\n'
-        '    i = i + 1\n'
-        'LEN(l)'
+        'L = []\n'
+        'I = 0\n'
+        'WHILE I < 200:\n'
+        '    L = L + [I]\n'
+        '    I = I + 1\n'
+        'LEN(L)'
     )
     # Note: `l + [i]` builds via array_merge each iter (still byte-only).
     # array_merge caps at 127, so this hits the cap if not extended.
@@ -90,12 +90,12 @@ def test_list_append_grows_past_127_elements(h):
 def test_list_append_via_method_grows_past_127(h):
     """Same but uses .append() in-place (list_append)."""
     src = (
-        'l = []\n'
-        'i = 0\n'
-        'WHILE i < 200:\n'
-        '    l.APPEND(i)\n'
-        '    i = i + 1\n'
-        'LEN(l)'
+        'L = []\n'
+        'I = 0\n'
+        'WHILE I < 200:\n'
+        '    L.APPEND(I)\n'
+        '    I = I + 1\n'
+        'LEN(L)'
     )
     result = tp._eval(h, src, max_steps=20_000_000)
     assert result == 200
@@ -104,12 +104,12 @@ def test_list_append_via_method_grows_past_127(h):
 def test_list_append_index_above_127(h):
     """After appending past 127, accessing element 150 returns the right value."""
     src = (
-        'l = []\n'
-        'i = 0\n'
-        'WHILE i < 200:\n'
-        '    l.APPEND(i)\n'
-        '    i = i + 1\n'
-        'l[150]'
+        'L = []\n'
+        'I = 0\n'
+        'WHILE I < 200:\n'
+        '    L.APPEND(I)\n'
+        '    I = I + 1\n'
+        'L[150]'
     )
     result = tp._eval(h, src, max_steps=20_000_000)
     assert result == 150
@@ -118,12 +118,12 @@ def test_list_append_index_above_127(h):
 def test_list_append_index_at_127_boundary(h):
     """l[127] just at the boundary."""
     src = (
-        'l = []\n'
-        'i = 0\n'
-        'WHILE i < 200:\n'
-        '    l.APPEND(i)\n'
-        '    i = i + 1\n'
-        'l[127]'
+        'L = []\n'
+        'I = 0\n'
+        'WHILE I < 200:\n'
+        '    L.APPEND(I)\n'
+        '    I = I + 1\n'
+        'L[127]'
     )
     result = tp._eval(h, src, max_steps=20_000_000)
     assert result == 127
@@ -132,12 +132,12 @@ def test_list_append_index_at_127_boundary(h):
 def test_list_append_index_at_128(h):
     """l[128] — first index past byte boundary."""
     src = (
-        'l = []\n'
-        'i = 0\n'
-        'WHILE i < 200:\n'
-        '    l.APPEND(i)\n'
-        '    i = i + 1\n'
-        'l[128]'
+        'L = []\n'
+        'I = 0\n'
+        'WHILE I < 200:\n'
+        '    L.APPEND(I)\n'
+        '    I = I + 1\n'
+        'L[128]'
     )
     result = tp._eval(h, src, max_steps=20_000_000)
     assert result == 128
@@ -146,12 +146,12 @@ def test_list_append_index_at_128(h):
 def test_list_append_index_zero_after_long_growth(h):
     """l[0] should still be 0 after the list has grown past 127."""
     src = (
-        'l = []\n'
-        'i = 0\n'
-        'WHILE i < 200:\n'
-        '    l.APPEND(i)\n'
-        '    i = i + 1\n'
-        'l[0]'
+        'L = []\n'
+        'I = 0\n'
+        'WHILE I < 200:\n'
+        '    L.APPEND(I)\n'
+        '    I = I + 1\n'
+        'L[0]'
     )
     result = tp._eval(h, src, max_steps=20_000_000)
     assert result == 0
@@ -160,8 +160,8 @@ def test_list_append_index_zero_after_long_growth(h):
 def test_list_repeat_past_127(h):
     """[1] * 200 → 200-element list — array_repeat past the byte cap."""
     src = (
-        'l = [1] * 200\n'
-        'LEN(l)'
+        'L = [1] * 200\n'
+        'LEN(L)'
     )
     assert tp._eval(h, src) == 200
 
@@ -169,8 +169,8 @@ def test_list_repeat_past_127(h):
 def test_list_repeat_index_past_127(h):
     """l = [42] * 200; l[180] should be 42."""
     src = (
-        'l = [42] * 200\n'
-        'l[180]'
+        'L = [42] * 200\n'
+        'L[180]'
     )
     assert tp._eval(h, src) == 42
 
@@ -179,8 +179,8 @@ def test_str_repeat_past_127(h):
     """`"a" * 200` is past the byte cap. Multiplier itself is now read as a
     16-bit signed word (was capped at 255 in the original byte-only path)."""
     src = (
-        's = "a" * 200\n'
-        'LEN(s)'
+        'S = "a" * 200\n'
+        'LEN(S)'
     )
     assert tp._eval(h, src) == 200
 
@@ -188,8 +188,8 @@ def test_str_repeat_past_127(h):
 def test_str_repeat_past_byte_multiplier(h):
     """Multiplier > 255 — exercises the word-aware multiplier path."""
     src = (
-        's = "a" * 300\n'
-        'LEN(s)'
+        'S = "a" * 300\n'
+        'LEN(S)'
     )
     assert tp._eval(h, src, max_steps=20_000_000) == 300
 
@@ -197,13 +197,13 @@ def test_str_repeat_past_byte_multiplier(h):
 def test_list_del_past_127(h):
     """del l[150] removes the right element from a 200-element list."""
     src = (
-        'l = []\n'
-        'i = 0\n'
-        'WHILE i < 200:\n'
-        '    l.APPEND(i)\n'
-        '    i = i + 1\n'
-        'DEL l[150]\n'
-        'l[150]'
+        'L = []\n'
+        'I = 0\n'
+        'WHILE I < 200:\n'
+        '    L.APPEND(I)\n'
+        '    I = I + 1\n'
+        'DEL L[150]\n'
+        'L[150]'
     )
     assert tp._eval(h, src, max_steps=20_000_000) == 151
 
@@ -211,13 +211,13 @@ def test_list_del_past_127(h):
 def test_list_del_decrements_len_past_127(h):
     """After del at idx>127, len drops by exactly 1."""
     src = (
-        'l = []\n'
-        'i = 0\n'
-        'WHILE i < 200:\n'
-        '    l.APPEND(i)\n'
-        '    i = i + 1\n'
-        'DEL l[180]\n'
-        'LEN(l)'
+        'L = []\n'
+        'I = 0\n'
+        'WHILE I < 200:\n'
+        '    L.APPEND(I)\n'
+        '    I = I + 1\n'
+        'DEL L[180]\n'
+        'LEN(L)'
     )
     assert tp._eval(h, src, max_steps=20_000_000) == 199
 
@@ -253,13 +253,13 @@ def test_str_upper_long_byte_past_127(h):
 
 def test_str_lower_long(h):
     """str.lower on a 300-char string returns len 300."""
-    src = 'LEN(("\\xC1\\xC2\\xC3" * 100).LOWER())'
+    src = 'LEN(("\\XC1\\XC2\\XC3" * 100).LOWER())'
     assert tp._eval(h, src) == 300
 
 
 def test_str_lower_long_byte_past_127(h):
     """str.lower output at idx > 127 — byte 200 = pos%3=2 = shifted C → 'C' = 0x43."""
-    src = 'ORD(("\\xC1\\xC2\\xC3" * 100).LOWER()[200])'
+    src = 'ORD(("\\XC1\\XC2\\XC3" * 100).LOWER()[200])'
     assert tp._eval(h, src) == 0x43
 
 
@@ -347,7 +347,7 @@ def test_str_endswith_long_suffix_mismatch(h):
 
 def test_str_isalpha_long(h):
     """isalpha on a 300-letter string returns True."""
-    src = '("\\xC1" * 300).ISALPHA()'
+    src = '("\\XC1" * 300).ISALPHA()'
     assert tp._eval(h, src) == 1
 
 
@@ -424,12 +424,12 @@ def test_list_concat_byte_at_join(h):
 def test_list_in_long(h):
     """`x in long_list` finds a match past the byte boundary."""
     src = (
-        'l = []\n'
-        'i = 0\n'
-        'WHILE i < 200:\n'
-        '    l.APPEND(i)\n'
-        '    i = i + 1\n'
-        '180 IN l'
+        'L = []\n'
+        'I = 0\n'
+        'WHILE I < 200:\n'
+        '    L.APPEND(I)\n'
+        '    I = I + 1\n'
+        '180 IN L'
     )
     assert tp._eval(h, src, max_steps=20_000_000) == 1
 
@@ -437,9 +437,9 @@ def test_list_in_long(h):
 def test_list_eq_distinguishes_long_lists(h):
     """Two 200-element lists differing only past byte 127 compare unequal."""
     src = (
-        'a = [0] * 200\n'
-        'b = [0] * 199 + [1]\n'
-        'a == b'
+        'A = [0] * 200\n'
+        'B = [0] * 199 + [1]\n'
+        'A == B'
     )
     assert tp._eval(h, src, max_steps=20_000_000) == 0
 
@@ -447,9 +447,9 @@ def test_list_eq_distinguishes_long_lists(h):
 def test_list_eq_long_equal(h):
     """Two identical 200-element lists compare equal."""
     src = (
-        'a = [7] * 200\n'
-        'b = [7] * 200\n'
-        'a == b'
+        'A = [7] * 200\n'
+        'B = [7] * 200\n'
+        'A == B'
     )
     assert tp._eval(h, src, max_steps=20_000_000) == 1
 
@@ -457,15 +457,15 @@ def test_list_eq_long_equal(h):
 def test_list_for_loop_count_past_127(h):
     """Iterate a 200-element list and count elements seen."""
     src = (
-        'l = []\n'
-        'i = 0\n'
-        'WHILE i < 200:\n'
-        '    l.APPEND(i)\n'
-        '    i = i + 1\n'
-        'c = 0\n'
-        'FOR x IN l:\n'
-        '    c = c + 1\n'
-        'c'
+        'L = []\n'
+        'I = 0\n'
+        'WHILE I < 200:\n'
+        '    L.APPEND(I)\n'
+        '    I = I + 1\n'
+        'C = 0\n'
+        'FOR X IN L:\n'
+        '    C = C + 1\n'
+        'C'
     )
     assert tp._eval(h, src, max_steps=50_000_000) == 200
 
@@ -473,13 +473,13 @@ def test_list_for_loop_count_past_127(h):
 def test_list_insert_past_127(h):
     """list.insert at idx > 127 places item correctly."""
     src = (
-        'l = []\n'
-        'i = 0\n'
-        'WHILE i < 200:\n'
-        '    l.APPEND(i)\n'
-        '    i = i + 1\n'
-        'l.INSERT(150, 999)\n'
-        'l[150]'
+        'L = []\n'
+        'I = 0\n'
+        'WHILE I < 200:\n'
+        '    L.APPEND(I)\n'
+        '    I = I + 1\n'
+        'L.INSERT(150, 999)\n'
+        'L[150]'
     )
     assert tp._eval(h, src, max_steps=20_000_000) == 999
 
@@ -487,13 +487,13 @@ def test_list_insert_past_127(h):
 def test_list_insert_increments_len_past_127(h):
     """After insert at idx > 127, len grows by exactly 1."""
     src = (
-        'l = []\n'
-        'i = 0\n'
-        'WHILE i < 200:\n'
-        '    l.APPEND(i)\n'
-        '    i = i + 1\n'
-        'l.INSERT(150, 999)\n'
-        'LEN(l)'
+        'L = []\n'
+        'I = 0\n'
+        'WHILE I < 200:\n'
+        '    L.APPEND(I)\n'
+        '    I = I + 1\n'
+        'L.INSERT(150, 999)\n'
+        'LEN(L)'
     )
     assert tp._eval(h, src, max_steps=20_000_000) == 201
 
@@ -515,9 +515,9 @@ def test_tuple_repeat_300_indexing_past_127(h):
 def test_tuple_eq_distinguishes_long_tuples(h):
     """Two 300-element tuples differing past byte 127 compare unequal."""
     src = (
-        'a = (1,) * 300\n'
-        'b = (1,) * 299 + (2,)\n'
-        'a == b'
+        'A = (1,) * 300\n'
+        'B = (1,) * 299 + (2,)\n'
+        'A == B'
     )
     assert tp._eval(h, src, max_steps=20_000_000) == 0
 
@@ -525,9 +525,9 @@ def test_tuple_eq_distinguishes_long_tuples(h):
 def test_tuple_eq_long_equal(h):
     """Two identical 300-element tuples compare equal."""
     src = (
-        'a = (5,) * 300\n'
-        'b = (5,) * 300\n'
-        'a == b'
+        'A = (5,) * 300\n'
+        'B = (5,) * 300\n'
+        'A == B'
     )
     assert tp._eval(h, src, max_steps=20_000_000) == 1
 
@@ -541,12 +541,12 @@ def test_tuple_eq_long_equal(h):
 def test_dict_300_entries_len(h):
     """A dict with 300 entries reports len 300."""
     src = (
-        'd = [:]\n'
-        'i = 0\n'
-        'WHILE i < 300:\n'
-        '    d[i] = i * 2\n'
-        '    i = i + 1\n'
-        'LEN(d)'
+        'D = [:]\n'
+        'I = 0\n'
+        'WHILE I < 300:\n'
+        '    D[I] = I * 2\n'
+        '    I = I + 1\n'
+        'LEN(D)'
     )
     assert tp._eval(h, src, max_steps=200_000_000) == 300
 
@@ -554,12 +554,12 @@ def test_dict_300_entries_len(h):
 def test_dict_get_past_127(h):
     """dict[k] for a key whose bin-search index is > 127 returns right value."""
     src = (
-        'd = [:]\n'
-        'i = 0\n'
-        'WHILE i < 300:\n'
-        '    d[i] = i * 2\n'
-        '    i = i + 1\n'
-        'd[200]'
+        'D = [:]\n'
+        'I = 0\n'
+        'WHILE I < 300:\n'
+        '    D[I] = I * 2\n'
+        '    I = I + 1\n'
+        'D[200]'
     )
     assert tp._eval(h, src, max_steps=200_000_000) == 400
 
@@ -567,12 +567,12 @@ def test_dict_get_past_127(h):
 def test_dict_get_past_byte_at_high_key(h):
     """dict[k] with k > 255 (key value past byte boundary) works."""
     src = (
-        'd = [:]\n'
-        'i = 0\n'
-        'WHILE i < 300:\n'
-        '    d[i] = i * 2\n'
-        '    i = i + 1\n'
-        'd[280]'
+        'D = [:]\n'
+        'I = 0\n'
+        'WHILE I < 300:\n'
+        '    D[I] = I * 2\n'
+        '    I = I + 1\n'
+        'D[280]'
     )
     assert tp._eval(h, src, max_steps=200_000_000) == 560
 
@@ -580,13 +580,13 @@ def test_dict_get_past_byte_at_high_key(h):
 def test_dict_del_past_127(h):
     """del d[k] where k's slot is > 127 shrinks len by 1."""
     src = (
-        'd = [:]\n'
-        'i = 0\n'
-        'WHILE i < 300:\n'
-        '    d[i] = i * 2\n'
-        '    i = i + 1\n'
-        'DEL d[200]\n'
-        'LEN(d)'
+        'D = [:]\n'
+        'I = 0\n'
+        'WHILE I < 300:\n'
+        '    D[I] = I * 2\n'
+        '    I = I + 1\n'
+        'DEL D[200]\n'
+        'LEN(D)'
     )
     assert tp._eval(h, src, max_steps=200_000_000) == 299
 
@@ -594,13 +594,13 @@ def test_dict_del_past_127(h):
 def test_dict_del_past_127_remaining_intact(h):
     """After del at idx > 127, neighbouring entries stay intact."""
     src = (
-        'd = [:]\n'
-        'i = 0\n'
-        'WHILE i < 300:\n'
-        '    d[i] = i * 2\n'
-        '    i = i + 1\n'
-        'DEL d[200]\n'
-        'd[201]'
+        'D = [:]\n'
+        'I = 0\n'
+        'WHILE I < 300:\n'
+        '    D[I] = I * 2\n'
+        '    I = I + 1\n'
+        'DEL D[200]\n'
+        'D[201]'
     )
     assert tp._eval(h, src, max_steps=200_000_000) == 402
 
@@ -608,12 +608,12 @@ def test_dict_del_past_127_remaining_intact(h):
 def test_dict_in_membership_long(h):
     """`k in d` for k whose slot is > 127 returns True."""
     src = (
-        'd = [:]\n'
-        'i = 0\n'
-        'WHILE i < 300:\n'
-        '    d[i] = i\n'
-        '    i = i + 1\n'
-        '250 IN d'
+        'D = [:]\n'
+        'I = 0\n'
+        'WHILE I < 300:\n'
+        '    D[I] = I\n'
+        '    I = I + 1\n'
+        '250 IN D'
     )
     assert tp._eval(h, src, max_steps=200_000_000) == 1
 
@@ -622,7 +622,7 @@ def test_dict_in_membership_long(h):
 
 def _counted(h, header, expr, max_steps=200_000_000):
     """The list of the values `FOR i = <header>` goes through, then expr."""
-    return tp._eval(h, "L = []\nFOR i = %s:\n    L.APPEND(i)\n%s" % (header, expr), max_steps=max_steps)
+    return tp._eval(h, "L = []\nFOR I = %s:\n    L.APPEND(I)\n%s" % (header, expr), max_steps=max_steps)
 
 
 def test_count_value_past_127_is_positive(h):
@@ -635,10 +635,10 @@ def test_count_value_past_127_is_positive(h):
 def test_count_200_sum(h):
     """0+1+...+199 = 19900 — a wrap would show any negative."""
     src = (
-        's = 0\n'
-        'FOR i=0 TO 199:\n'
-        '    s = s + i\n'
-        's'
+        'S = 0\n'
+        'FOR I=0 TO 199:\n'
+        '    S = S + I\n'
+        'S'
     )
     assert tp._eval(h, src, max_steps=200_000_000) == 199 * 200 // 2
 

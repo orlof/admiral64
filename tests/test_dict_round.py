@@ -248,7 +248,7 @@ def test_new_locals_in_a_call_under_collections(h):
     """New names in a fresh scope, call after call: the pairs and the name
     strings are garbage at once, so the collector runs between the search
     and the insert often enough."""
-    src = ('F="M=N\\nA=M+1\\nZ=A+1\\nC=Z+1\\nB=C+A\\nRETURN A+B+C+M+Z"\n'
+    src = ('F="M=N\\NA=M+1\\NZ=A+1\\NC=Z+1\\NB=C+A\\NRETURN A+B+C+M+Z"\n'
            'T=0\nFOR I=0 TO 80:\n    T=T+F(N=I)\n[T]')
     want = sum((i + 1) + (i + 3 + i + 1) + (i + 3) + i + (i + 2) for i in range(81))
     assert ints(h, src) == [want]
@@ -286,7 +286,7 @@ def test_keyword_arguments_are_bound_without_frames(h, built):
     # given is the one left — as it was with the framed dict_set.
     ('F="RETURN A"\nPRINT F(A=1,A=2)\n', ["1"]),
     # Arguments are evaluated in the caller's scope, bound in the callee's.
-    ('A=5\nF="A=A+1\\nRETURN A"\nPRINT F(A=A*2),A\n', ["11 5"]),
+    ('A=5\nF="A=A+1\\NRETURN A"\nPRINT F(A=A*2),A\n', ["11 5"]),
 ])
 def test_keyword_arguments(h, src, want):
     assert out(h, src) == want
@@ -343,7 +343,7 @@ def test_none_values_and_absent_keys(h, src, want):
     'O=[:]\nO["^"]=O\nPRINT O.X\n',                        # its own prototype
     'A=[:]\nB=["^":A]\nA["^"]=B\nPRINT B.X\n',             # a ring of two
     'O=[:]\nO["^"]=O\nO.F()\n',                            # a method that is not there
-    'F="L=LOCALS()\\nL[CHR(94)]=L\\nRETURN NOSUCH"\nF()\n',  # a scope
+    'F="L=LOCALS()\\NL[CHR(94)]=L\\NRETURN NOSUCH"\nF()\n',  # a scope
 ])
 def test_a_cyclic_chain_is_err_stack(h, src):
     assert err(h, src, max_steps=3_000_000) == ERR_STACK
@@ -515,7 +515,7 @@ def test_del_of_an_absent_key_is_err_index(h):
     ('D=["A":1,"B":2,"C":3]\nFOR K,V IN D:\n    IF K=="B": BREAK\nPRINT K,V\n', ["B 2"]),
     ('D=["A":1,"B":2,"C":3]\nS=0\nFOR K,V IN D:\n    IF K=="B": CONTINUE\n    S=S+V\nPRINT S\n', ["4"]),
     # RETURN from inside the loop (the index waits on the HW stack).
-    ('F="FOR K,V IN D:\\n    IF V==2: RETURN K\\nRETURN 0"\nPRINT F(D=["A":1,"B":2,"C":3])\n', ["B"]),
+    ('F="FOR K,V IN D:\\N    IF V==2: RETURN K\\NRETURN 0"\nPRINT F(D=["A":1,"B":2,"C":3])\n', ["B"]),
     # The dict changes under the loop: it goes by position, and ends. (An
     # entry put in front of the current one moves that one under the index
     # again; one put behind it is met.)

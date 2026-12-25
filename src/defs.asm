@@ -173,6 +173,14 @@
 // routine's entry and its OPEN (disk.asm); DIR collects a file's name in it.
 .const DISK_BUF     = $0200
 .const DISK_BUF_END = $0259
+
+// FIN_BUF — the datasette buffer's free start ($033C-$0376; tape is never
+// used, the task tables follow at $0377): the text of a number while the
+// BASIC ROM's FIN reads it, right-aligned against a 0 at FIN_END
+// (str_to_float.asm). Scratch inside that one routine.
+.const FIN_MAX = 58                 // the longest text FLOAT() and a literal take
+.const FIN_END = $0376
+.const FIN_BUF = FIN_END - FIN_MAX
 .const FLOW_CONTINUE = $01
 .const FLOW_BREAK    = $02
 .const FLOW_RETURN   = $80
@@ -645,6 +653,7 @@
 .const BASIC_FMULTT = $BA2B        // FAC1 = FAC2 * FAC1   (caller preloads A=FAC1 exp, $6F=combined sign)
 .const BASIC_FDIVT  = $BB12        // FAC1 = FAC2 / FAC1   (caller preloads A=FAC1 exp, $6F=combined sign)
 .const BASIC_FOUT   = $BDDD        // FAC1 → ASCII at $0100 (null-terminated)
+.const BASIC_FIN    = $BCF3        // FAC1 = the number in the text at TXTPTR (A / C = its first byte, as CHRGOT leaves them)
 .const BASIC_INT    = $BCCC        // FAC1 = floor(FAC1)  (toward -inf)
 .const BASIC_FPWRT  = $BF7B        // FAC1 = FAC2 ^ FAC1  (caller preloads A=FAC1 exp, $6F=combined sign)
 .const BASIC_EXP    = $BFED        // FAC1 = exp(FAC1)
@@ -661,3 +670,7 @@
 .const FAC2 = $69                  // secondary FP register (6 bytes incl sign)
 .const ARISGN = $6F                // combined sign for arithmetic (FAC1.sign XOR FAC2.sign)
 .const FACOV  = $70                // FAC1's rounding byte: the bits below its mantissa
+// CHRGET ($0073-$008A) is BASIC's fetch routine in zero page, copied there by
+// its cold start; FIN reads its text through it.
+.const CHRGOT = $0079              // A = the byte at TXTPTR (blanks skipped), C clear for a digit
+.const TXTPTR = $7A                // ... the operand of CHRGET's LDA

@@ -1481,7 +1481,7 @@ def free_list(h) -> list[int]:
 
 def q(src: str) -> str:
     """Quote Admiral source for embedding inside a "..." string literal."""
-    return src.replace('\\', '\\\\').replace('"', '\\"').replace('\n', '\\n')
+    return src.replace('\\', '\\\\').replace('"', '\\"').replace('\n', '\\N')
 
 
 class Spin:

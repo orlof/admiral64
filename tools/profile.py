@@ -36,7 +36,7 @@ FRAME_CYCLES = 680          # measured 2026-12: preamble 366 + postamble 316 (on
 PROGS = {
     "loop": 'S=0\nFOR I=0 TO 149:\n    IF I%3==0:\n        S=S+I*2\n    ELSE:\n        S=S-1\nPRINT S\n',
     "vars": 'A=1\nB=2\nC=3\nD=4\nE=5\nG=6\nH=7\nK=8\nM=9\nP=10\nQ=11\nR=12\nT=0\nI=0\nWHILE I<120:\n    T=T+A*B+C-D+E*G-H+K\n    R=M+P*Q\n    I=I+1\nPRINT T,R\n',
-    "func": 'K=3\nB=7\nF="Y=X*K+B\\nRETURN Y-K"\nG="RETURN F(X=N)+F(X=N+1)"\nT=0\nFOR I=0 TO 39:\n    T=T+G(N=I)\nPRINT T\n',
+    "func": 'K=3\nB=7\nF="Y=X*K+B\\NRETURN Y-K"\nG="RETURN F(X=N)+F(X=N+1)"\nT=0\nFOR I=0 TO 39:\n    T=T+G(N=I)\nPRINT T\n',
     "attr": 'O=["V":1,"W":2,"N":0]\nS=0\nI=0\nWHILE I<100:\n    S=S+O.V+O.W\n    O.N=I\n    I+=1\nPRINT S,O.N\n',
     "sub": 'L=[1,2,3,4]\nD=["A":1,"B":2]\nS=0\nI=0\nWHILE I<100:\n    S=S+L[1]+D["A"]\n    L[2]=I\n    I+=1\nPRINT S,L\n',
     "call0": 'F="RETURN 1"\nT=0\nI=0\nWHILE I<100:\n    T=T+F()\n    I+=1\nPRINT T\n',
@@ -71,7 +71,7 @@ PROGS = {
 
 # Routines whose inclusive cycles --routines reports (those that exist).
 ROUTINES = [
-    "expression", "expr_inner", "nud_int", "nud_name", "int_parse_dec", "alloc", "alloc_inline_int",
+    "expression", "expr_inner", "nud_int", "nud_name", "int_parse", "alloc", "alloc_inline_int",
     "int_enter2", "int_add", "int_mul", "val_cmp", "led_plus", "led_star", "led_lt", "led_eq",
     "led_assign", "led_augass", "led_dot", "led_lbrack", "led_lparen", "alloc_ref", "alloc_sub",
     "eval_top", "_nn_lazy", "assign", "sub_write", "dict_set", "scope_find", "scope_push_child",

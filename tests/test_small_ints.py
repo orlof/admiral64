@@ -620,12 +620,12 @@ def test_arg_int_x_takes_integers_only(h):
 def test_a_payload_gets_its_arguments_as_value_words(h):
     # LDX #W1 ; JSR SYS_ARG_INT ; JSR SYS_ARG_INT ; SEC ; LDA W1 ; SBC W2 ; STA W0 ;
     # LDA W1+1 ; SBC W2+1 ; STA W0+1 ; CLC ; RTS  →  the low 16 bits of a - b
-    code = ("\\xA2\\x12\\x20\\xB9\\x08\\x20\\xB9\\x08\\x38\\xA5\\x12\\xE5\\x14\\x85\\x10"
-            "\\xA5\\x13\\xE5\\x15\\x85\\x11\\x18\\x60")
+    code = ("\\XA2\\X12\\X20\\XB9\\X08\\X20\\XB9\\X08\\X38\\XA5\\X12\\XE5\\X14\\X85\\X10"
+            "\\XA5\\X13\\XE5\\X15\\X85\\X11\\X18\\X60")
     src = ('F=CODE("%s")\nPRINT F(7,2), F(70000,1), F(300,70000-65536), F(0,0) IS 0\n' % code)
     assert out(h, src) == ["5 4463 61372 TRUE"]
     assert err(h, 'F=CODE("%s")\nF("A",1)\n' % code) == ERR_TYPE
     # C set on return: W0 is a value word — an argument handed straight back.
-    back = "\\xA5\\x12\\x85\\x10\\xA5\\x13\\x85\\x11\\x38\\x60"     # W0 = W1 ; SEC ; RTS
+    back = "\\XA5\\X12\\X85\\X10\\XA5\\X13\\X85\\X11\\X38\\X60"     # W0 = W1 ; SEC ; RTS
     src = 'CLS\nF=CODE("%s")\nL=[1]\nPRINT F(5) IS 5, F(0) IS 0, F(-1), F(L) IS L, F(70000)\n' % back
     assert out(h, src) == ["TRUE TRUE -1 TRUE 70000"]

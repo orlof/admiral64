@@ -1,4 +1,4 @@
-L = T.SPLIT("\r")
+L = T.SPLIT("\R")
 I = 0
 R = 0
 WHILE I < LEN(L):

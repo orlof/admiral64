@@ -202,7 +202,7 @@ def test_elif_condition_not_evaluated_after_taken_branch(h):
 
 
 def test_elif_side_effects_only_until_taken(h):
-    assert out(h, 'N=[0]\nF="N[0]=N[0]+1\\nRETURN V"\n'
+    assert out(h, 'N=[0]\nF="N[0]=N[0]+1\\NRETURN V"\n'
                   'IF F(V=0):\n PRINT "A"\nELIF F(V=1):\n PRINT "B"\n'
                   'ELIF F(V=1):\n PRINT "C"\nPRINT N[0]\n') == ["B", "2"]
 
@@ -457,7 +457,7 @@ def test_skipped_block_is_not_lexed(h):
     ('S=0\nFOR A=0 TO 3:\n    FOR B=0 TO 2:\n        IF B==1:\n            CONTINUE\n'
      '        S+=A*B\n    IF A==2:\n        BREAK\nPRINT S\n', ["6"]),
     # a function body with a loop that returns from inside it
-    ('F="FOR K=0 TO 8:\\n    IF K==N:\\n        RETURN K*2\\nRETURN -1"\n'
+    ('F="FOR K=0 TO 8:\\N    IF K==N:\\N        RETURN K*2\\NRETURN -1"\n'
      'PRINT F(N=3), F(N=20)\n', ["6 -1"]),
 ])
 def test_loop_snapshots(h, src, want):

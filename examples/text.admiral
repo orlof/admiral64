@@ -9,5 +9,5 @@
 
 T = [:]
 T["_SHOW"] = LOAD("TEXT_SHOW")
-T["SHOW"] = "ME._SHOW()\nRETURN NONE"
+T["SHOW"] = "ME._SHOW()\NRETURN NONE"
 RETURN T

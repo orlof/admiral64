@@ -159,7 +159,7 @@ _EDGES = [0x20, 0x30, 0x40, 0x41, 0x4D, 0x5A, 0x5B, 0x60, 0x61, 0x7A, 0x7B,
 
 @pytest.mark.parametrize("c", _EDGES)
 def test_upper_and_lower_go_by_the_petscii_letters(h, c):
-    lit = f'"\\x{c:02X}"'
+    lit = f'"\\X{c:02X}"'
     got = tp._eval(h, f"ORD({lit}.UPPER())*256+ORD({lit}.LOWER())")
     assert (got >> 8, got & 0xFF) == (_upper(c), _lower(c))
 
@@ -167,11 +167,11 @@ def test_upper_and_lower_go_by_the_petscii_letters(h, c):
 @pytest.mark.parametrize("c", _EDGES)
 def test_isalpha_goes_by_the_petscii_letters(h, c):
     want = 0x41 <= c <= 0x5A or 0xC1 <= c <= 0xDA
-    assert tp._eval_bool(h, f'"\\x{c:02X}".ISALPHA()') is want
+    assert tp._eval_bool(h, f'"\\X{c:02X}".ISALPHA()') is want
 
 
 def test_upper_then_lower_is_the_unshifted_text(h):
-    src = '"H\\xC5LLO, W\\xCFRLD 1".UPPER().LOWER()'
+    src = '"H\\XC5LLO, W\\XCFRLD 1".UPPER().LOWER()'
     assert tp._eval_str(h, src) == b"HELLO, WORLD 1"
 
 
@@ -181,6 +181,6 @@ def test_case_methods_do_not_read_the_character_set(h):
     got = []
     for d018 in (0x15, 0x17):
         m[D018] = d018
-        got.append(tp._eval_str(h, '"AB\\xC3".UPPER()+"AB\\xC3".LOWER()'))
+        got.append(tp._eval_str(h, '"AB\\XC3".UPPER()+"AB\\XC3".LOWER()'))
         assert m[D018] == d018
     assert got[0] == got[1] == b"\xC1\xC2\xC3ABC"

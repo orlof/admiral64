@@ -193,7 +193,7 @@ def test_an_open_end_allocates_no_bound(h, built):
     ("I=0\nWHILE 1:\n I+=1\n IF I>2: BREAK\n X=[I,\nI]\nPRINT I,X\n", ["3 [2,2]"]),   # skipped after BREAK
     ("IF 0:\n X=[1,\r2]\r Y=1\rPRINT 7\r", ["7"]),                     # CR line ends
     ("IF 0:\n X=[1,\n2]", []),                                         # the source ends in the block
-    ('F="IF A:\\n RETURN [1,\\n2]\\nRETURN (3,\\n4)"\nPRINT F(A=1),F(A=0)\n', ["[1,2] (3,4)"]),
+    ('F="IF A:\\N RETURN [1,\\N2]\\NRETURN (3,\\N4)"\nPRINT F(A=1),F(A=0)\n', ["[1,2] (3,4)"]),
     # What looks like a bracket but is not one.
     ('IF 0:\n S="(["\n T=\'[\' # ([\n U="\\"("\nPRINT 7\n', ["7"]),
     ('IF 0:\n S="\\\\"\n T="]"\nPRINT 7\n', ["7"]),                     # "\\" ends at its quote

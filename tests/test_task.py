@@ -272,7 +272,7 @@ def test_preemption_runs_both_busy_tasks_to_the_end(hd):
 def test_interleaving_keeps_each_tasks_state(hd):
     """Loops, function calls and lists on both sides, switched every few
     statements: every register, stack and lexer cell has to come back."""
-    f = '"IF N < 2:\\n RETURN 1\\nRETURN N * F(N=N-1)"\n'
+    f = '"IF N < 2:\\N RETURN 1\\NRETURN N * F(N=N-1)"\n'
     # (a shell runs in a child of the root scope and a call sees the root:
     # the task's function goes into GLOBALS())
     boot1(hd, 'G = GLOBALS()\nG["F"] = ' + f +
@@ -465,7 +465,7 @@ def test_resting_tasks_lexer_survives_compaction(h):
     the moved payload: its LEX_* rest as offsets and are rebased on the way in."""
     h.call("sys_dict")
     boot1(h)
-    body = 'A = 1\\nSLEEP(1)\\nCURSOR(0, 21)\\nPRINT \\"Q\\"'
+    body = 'A = 1\\NSLEEP(1)\\NCURSOR(0, 21)\\NPRINT \\"Q\\"'
     run_src(h, 'J = "X" * 600\nSYS["SH"] = "' + body + '"\nJ = 0\nSLEEP(0)\n')
     assert mem(h, "t_wake_lo", 1) == 1                         # task 1 is inside its SLEEP
     run_src(h, 'MEM()\nK = "Z" * 700\n', max_steps=30_000_000)
@@ -620,7 +620,7 @@ def test_rs_guard_is_polled_at_a_call(h):
     """A recursion inside a half-collected sequence: the items already on RS
     leave the calls less room, and the guard at the call sees it."""
     items = ",".join("1" for _ in range(200))
-    src = 'F = "IF N > 0:\\n RETURN F(N=N-1)\\nRETURN 0"\nX = (%s, F(N=40))\n' % items
+    src = 'F = "IF N > 0:\\N RETURN F(N=N-1)\\NRETURN 0"\nX = (%s, F(N=40))\n' % items
     assert _panic(h, src) == ERR_STACK
     assert h.read_word(RSP_ZP) >= h.fs_end
 

@@ -218,8 +218,8 @@ _bint_from_str:
     beq _bint_value_error            // empty string
 
     lda #0
-    sta B6                           // B6 = sign flag (int_parse_dec works
-                                     // in B0..B5 / W2 / W3)
+    sta B6                           // B6 = sign flag (int_parse works in
+                                     // B0..B5)
 
     ldy #0
     lda (W2),y
@@ -230,7 +230,7 @@ _bint_from_str:
     dec B1
     beq _bint_value_error            // string was just "-"
 _bint_str_no_sign:
-    // Digits only: int_parse_dec trusts its input (the lexer hands it a
+    // Digits only: int_parse trusts its input (the lexer hands it a
     // checked span), and INT("12X") used to come back as a number.
     ldy B1
 !:
@@ -242,12 +242,9 @@ _bint_str_no_sign:
     bcs _bint_value_error
     cpy #0
     bne !-
-    lda W2
-    sta W0
-    lda W2+1
-    sta W0+1
     lda B1
-    jsr int_parse_dec                // RV = positive int
+    ldx #0
+    jsr int_parse                    // RV = positive int
 
     lda B6
     beq _bint_str_done
@@ -544,8 +541,8 @@ builtin_cmp:
 // builtin_hex(x) — render INT/BOOL as a hex string. Format: "0XDD…" for
 // non-negative values, "-0XDD…" for negatives. Two hex chars per significant
 // magnitude byte (leading all-zero bytes trimmed; minimum one byte → "0X00").
-// Upper case throughout: a lower-case letter is a graphics character on the
-// C64 screen, and the lexer reads `0XBEEF` back as it does `0xbeef`.
+// Upper case throughout, like every letter of the language: the lexer reads
+// `0XBEEF` back (and nothing in lower case).
 //
 // Written through out_char as the producer of str_build: 11 bytes at most,
 // so the string is there after one run.

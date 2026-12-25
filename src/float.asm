@@ -201,7 +201,7 @@ _fp_alloc:
     jmp deref_RV_to_W2
 
 // _fp_alloc_pack_post — `jsr _fp_alloc_and_pack ; jmp postamble` shortcut for
-// the V4' routines that pack and return (str_to_float, the transcendentals).
+// the V4' routines that pack and return (the transcendentals).
 _fp_alloc_pack_post:
     jsr _fp_alloc_and_pack
     jmp postamble
@@ -288,7 +288,7 @@ _fp_load_divide:
 // The list is every zero-page write below $48 that can be reached from the
 // ROM entries the kernel calls (FADDT FSUBT FMULTT FDIVT FPWRT INT FOUT FIN
 // EXP LOG SQR SIN COS TAN ATN): tests/test_operators.py walks the ROM from
-// every BASIC_* entry of defs.asm (and FIN) and fails if the ROM writes a
+// every BASIC_* entry of defs.asm and fails if the ROM writes a
 // byte that is not in _basic_zp_tab; a second test runs programs and compares
 // the whole of $02-$47 around every bracket. A new ROM entry is a new
 // BASIC_* constant — and, if the walk says so, a new byte here.
@@ -680,8 +680,5 @@ _f2i_store:
 
 _f2i_zero:
     lda #0
-    sta B0
-    sta B1
-    sta B2
-    sta B3
-    jmp int_post_b0              // RV = the INT in B0..B3; return
+    jsr alloc_int_a              // RV = 0
+    jmp postamble

@@ -127,18 +127,18 @@ def test_break_and_continue(h, src, want):
 
 
 @pytest.mark.parametrize("src, want", [
-    ('F="FOR I IN [1,2,3]:\\n  WHILE 1:\\n    IF I == 2:\\n      RETURN I * 10\\n    BREAK\\nRETURN 0"\n'
+    ('F="FOR I IN [1,2,3]:\\N  WHILE 1:\\N    IF I == 2:\\N      RETURN I * 10\\N    BREAK\\NRETURN 0"\n'
      "PRINT F()\nPRINT F()\n", ["20", "20"]),
-    ('F="IF X:\\n  RETURN 1\\nELSE:\\n  RETURN 2\\nPRINT 99"\nPRINT F(X=1),F(X=0)\n', ["1 2"]),
+    ('F="IF X:\\N  RETURN 1\\NELSE:\\N  RETURN 2\\NPRINT 99"\nPRINT F(X=1),F(X=0)\n', ["1 2"]),
     ('F="RETURN"\nPRINT F()\n', ["NONE"]),
     ('F="RETURN 1,2"\nPRINT F()\n', ["(1,2)"]),
-    ('F="X=1\\nRETURN X;PRINT 99"\nPRINT F()\n', ["1"]),
-    ('F="WHILE 1:\\n  RETURN 5"\nG="RETURN F()+1"\nPRINT G()\n', ["6"]),
+    ('F="X=1\\NRETURN X;PRINT 99"\nPRINT F()\n', ["1"]),
+    ('F="WHILE 1:\\N  RETURN 5"\nG="RETURN F()+1"\nPRINT G()\n', ["6"]),
     # the caller's loop goes on after a RETURN inside the callee's loop
-    ('F="FOR J IN [1,2]:\\n  RETURN J"\nFOR I IN [1,2]:\n  PRINT I,F()\n', ["1 1", "2 1"]),
+    ('F="FOR J IN [1,2]:\\N  RETURN J"\nFOR I IN [1,2]:\n  PRINT I,F()\n', ["1 1", "2 1"]),
     ('F="RETURN X+1,X"\nPRINT F(X=1)\n', ["(2,1)"]),
     ('F="X=5"\nPRINT F()\n', ["NONE"]),                 # no RETURN: the last statement's value
-    ('F="X=5\\nX"\nPRINT F()\n', ["5"]),
+    ('F="X=5\\NX"\nPRINT F()\n', ["5"]),
 ])
 def test_return(h, src, want):
     assert out(h, src) == want
@@ -234,7 +234,7 @@ def test_for_needs_a_sequence(h, src):
     ("L=[1,2,3]\nDEL L[-1]\nDEL L[0]\nPRINT L\n", ["[2]"]),
     ("L=[1,2,3]\nI=1\nDEL L[I]\nPRINT L\n", ["[1,3]"]),
     ("A=1\nB=2\nDEL A\nPRINT GLOBALS()\n", ["['B':2]"]),
-    ('F="X=1\\nY=2\\nDEL X\\nRETURN LEN(LOCALS())"\nPRINT F()\n', ["2"]),     # Y and the `^` link
+    ('F="X=1\\NY=2\\NDEL X\\NRETURN LEN(LOCALS())"\nPRINT F()\n', ["2"]),     # Y and the `^` link
 ])
 def test_del(h, src, want):
     assert out(h, src) == want
@@ -532,7 +532,7 @@ def _error_row(hd, src, max_steps=4_000_000):
     ("A=1\n" * 11 + "A=[]+1\n", "?ERR 05 IN 12"),
     ("A=1\r" * 2 + "QQ\r", "?ERR 0B IN 3"),               # CR ends a line too
     # inside a function: the line of its body
-    ('F = "X = 1\\nY = 2\\nRETURN X + Z"\nA = 1\nB = 2\nC = 3\nF()', "?ERR 0B IN 3"),
+    ('F = "X = 1\\NY = 2\\NRETURN X + Z"\nA = 1\nB = 2\nC = 3\nF()', "?ERR 0B IN 3"),
     ('F = "RETURN Z"\nA = 1\nF()', "?ERR 0B"),
 ])
 def test_the_error_names_the_line(hd, src, want):

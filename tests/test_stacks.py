@@ -307,7 +307,7 @@ def test_nested_loops_never_run_fs_under_its_block(built, n):
 CALLS = [
     'F="RETURN 1"\nX=F()\n',
     'F="RETURN N"\nX=F(N=1)+F(N=2)\n',
-    'F="IF N>0:\\n RETURN F(N=N-1)\\nRETURN 0"\nX=F(N=3)\n',
+    'F="IF N>0:\\N RETURN F(N=N-1)\\NRETURN 0"\nX=F(N=3)\n',
     # a call below a deep expression: the HW stack is spilled to FS
     'F="RETURN 1"\nX=' + "(" * 10 + "1+F()" + ")" * 10 + "\n",
     'X=[1,2,3]\nX.INSERT(1,9)\nDEL X[0]\nD=["A":1]\nDEL D["A"]\n',
@@ -343,7 +343,7 @@ def test_a_code_payload_is_called_with_room_for_its_locals(built):
     bytes, no check): the dispatcher refuses the call unless FSP is two pages
     above the floor's — 257 bytes or more."""
     # LDA #42 ; STA W0 ; LDA #0 ; STA W0+1 ; RTS
-    src = 'F = CODE("\\xA9\\x2A\\x85\\x10\\xA9\\x00\\x85\\x11\\x60")\nX=F()\n'
+    src = 'F = CODE("\\XA9\\X2A\\X85\\X10\\XA9\\X00\\X85\\X11\\X60")\nX=F()\n'
     h = _fresh(built)
     floor = h.read_word(h.sym["fs_floor"])
     edge = ((floor >> 8) + 2) << 8                                # the first FSP that will do

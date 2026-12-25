@@ -26,14 +26,14 @@ TYPE_CODE = 0x2D
 
 
 def test_code_returns_type_code_tag(h):
-    src = ('F = CODE("\\xA9\\x2A\\x85\\x10\\xA9\\x00\\x85\\x11\\x60")\n'
+    src = ('F = CODE("\\XA9\\X2A\\X85\\X10\\XA9\\X00\\X85\\X11\\X60")\n'
            'TYPE(F)')
     assert _eval_int(h, src) == TYPE_CODE
 
 
 def test_code_call_returns_constant(h):
     # LDA #42 ; STA W0 ; LDA #0 ; STA W0+1 ; RTS
-    src = ('F = CODE("\\xA9\\x2A\\x85\\x10\\xA9\\x00\\x85\\x11\\x60")\n'
+    src = ('F = CODE("\\XA9\\X2A\\X85\\X10\\XA9\\X00\\X85\\X11\\X60")\n'
            'F()')
     assert _eval_int(h, src) == 42
 
@@ -42,7 +42,7 @@ def test_code_call_one_arg_positional(h):
     # arg1 arrives in W1 (not W0 — that's the base now) as a value word;
     # SYS_ARG_INT ($08B9, X = the register) makes it the integer.
     # LDX #W1 ; JSR SYS_ARG_INT ; ASL ; STA W0 ; LDA #0 ; STA W0+1 ; RTS
-    code = "\\xA2\\x12\\x20\\xB9\\x08\\x0A\\x85\\x10\\xA9\\x00\\x85\\x11\\x60"
+    code = "\\XA2\\X12\\X20\\XB9\\X08\\X0A\\X85\\X10\\XA9\\X00\\X85\\X11\\X60"
     src = f'F = CODE("{code}")\nF(21)'
     assert _eval_int(h, src) == 42
 
@@ -51,8 +51,8 @@ def test_code_call_two_args(h):
     # Add W1 lo + W2 lo  →  W0.  Sum two byte-sized ints.
     # LDX #W1 ; JSR SYS_ARG_INT ; JSR SYS_ARG_INT (X had moved on to W2) ;
     # LDA W1 ; CLC ; ADC W2 ; STA W0 ; LDA #0 ; STA W0+1 ; RTS
-    code = ("\\xA2\\x12\\x20\\xB9\\x08\\x20\\xB9\\x08"
-            "\\xA5\\x12\\x18\\x65\\x14\\x85\\x10\\xA9\\x00\\x85\\x11\\x60")
+    code = ("\\XA2\\X12\\X20\\XB9\\X08\\X20\\XB9\\X08"
+            "\\XA5\\X12\\X18\\X65\\X14\\X85\\X10\\XA9\\X00\\X85\\X11\\X60")
     src = f'F = CODE("{code}")\nF(30, 12)'
     assert _eval_int(h, src) == 42
 
@@ -61,7 +61,7 @@ def test_code_call_five_args_no_crash(h):
     # Just an RTS — returns whatever W0 was on entry (= the code's load
     # address). Confirms 5-arg marshalling doesn't panic / clobber the
     # parser state and W0 carries the base.
-    src = 'F = CODE("\\x60")\nF(1, 2, 3, 4, 5)'
+    src = 'F = CODE("\\X60")\nF(1, 2, 3, 4, 5)'
     assert _eval_int(h, src) != 0
 
 
@@ -69,7 +69,7 @@ def test_code_call_six_args_reach_b4_b5(h):
     # Arg 6 lands in B4:B5 ($1C:$1D): the sixth and last argument slot.
     # LDA B4 ; STA W0 ; LDA B5 ; STA W0+1 ; CLC ; RTS → returns arg 6's value
     # word as a number: 13 for the small INT 6, a handle's address for 70000.
-    code = "\\xA5\\x1C\\x85\\x10\\xA5\\x1D\\x85\\x11\\x18\\x60"
+    code = "\\XA5\\X1C\\X85\\X10\\XA5\\X1D\\X85\\X11\\X18\\X60"
     src = 'F = CODE("' + code + '")\nF(1, 2, 3, 4, 5, 6)'
     assert _eval_int(h, src) == 13
     src = 'F = CODE("' + code + '")\nF(1, 2, 3, 4, 5, 70000)'
@@ -77,7 +77,7 @@ def test_code_call_six_args_reach_b4_b5(h):
 
 
 def test_code_call_seven_args_panics(h):
-    src = 'F = CODE("\\x60")\nF(1, 2, 3, 4, 5, 6, 7)'
+    src = 'F = CODE("\\X60")\nF(1, 2, 3, 4, 5, 6, 7)'
     payload = list(src.encode("ascii"))
     handle = h.alloc_str(len(payload))
     h.write_bytes(h.read_word(handle) + 2, payload)
@@ -90,7 +90,7 @@ def test_code_call_propagates_base_in_w0(h):
     # The code reads its own first byte (which is itself, $A5) and returns it
     # zero-extended.
     # LDY #0 ; LDA (W0),Y ; STA W0 ; LDA #0 ; STA W0+1 ; RTS
-    code = "\\xA0\\x00\\xB1\\x10\\x85\\x10\\xA9\\x00\\x85\\x11\\x60"
+    code = "\\XA0\\X00\\XB1\\X10\\X85\\X10\\XA9\\X00\\X85\\X11\\X60"
     src = f'F = CODE("{code}")\nF()'
     assert _eval_int(h, src) == 0xA0    # first byte = LDY opcode
 
@@ -108,7 +108,7 @@ def _eval_str_bytes(h, src: str, max_steps: int = 3_000_000) -> bytes:
 
 def test_str_of_code_returns_static(h):
     # STR(code) returns the fixed "<code>" (uppercase PETSCII).
-    src = 'STR(CODE("\\x60"))'
+    src = 'STR(CODE("\\X60"))'
     out = _eval_str_bytes(h, src)
     assert out == b"<CODE>"
 
@@ -117,7 +117,7 @@ def test_print_dict_with_code_doesnt_panic(h):
     # Dict containing a TYPE_CODE value used to panic ERR_TYPE because _str_w0
     # didn't know TYPE_CODE; render is via the new STR_CODE static fall-through.
     src = ('D = [:]\n'
-           'D["F"] = CODE("\\x60")\n'
+           'D["F"] = CODE("\\X60")\n'
            'STR(D)')
     out = _eval_str_bytes(h, src)
     assert b"<CODE>" in out

@@ -58,7 +58,7 @@ def _assemble_and_call(h, asm_text: str, *args: int) -> int:
 # `code(args)` ABI (W0 holds the code's own load address); SYS_ARG_INT
 # ($08B9, X = the register) leaves the integer's low byte in A.
 #   LDX #$12 ; JSR $08B9 ; ASL ; STA $10 ; LDA #0 ; STA $11 ; RTS
-DOUBLE = r"LDX #$12\nJSR $08B9\nASL\nSTA $10\nLDA #0\nSTA $11\nRTS"
+DOUBLE = r"LDX #$12\NJSR $08B9\NASL\NSTA $10\NLDA #0\NSTA $11\NRTS"
 DOUBLE_BYTES = bytes([0xA2, 0x12, 0x20, 0xB9, 0x08, 0x0A, 0x85, 0x10,
                       0xA9, 0x00, 0x85, 0x11, 0x60])
 
@@ -74,8 +74,8 @@ def test_assemble_double_runs(h):
 # Sum of five increments — exercises a label + backward branch and register
 # names (W0 -> $10).  LDX #5 ; LDA #0 ; L: CLC ; ADC #1 ; DEX ; BNE L ;
 # STA W0 ; LDA #0 ; STA W0+1 ; RTS
-SUM5 = (r"LDX #5\nLDA #0\nL:\nCLC\nADC #1\nDEX\nBNE L\n"
-        r"STA W0\nLDA #0\nSTA W0+1\nRTS")
+SUM5 = (r"LDX #5\NLDA #0\NL:\NCLC\NADC #1\NDEX\NBNE L\N"
+        r"STA W0\NLDA #0\NSTA W0+1\NRTS")
 SUM5_BYTES = bytes([0xA2, 0x05, 0xA9, 0x00, 0x18, 0x69, 0x01, 0xCA,
                     0xD0, 0xFA, 0x85, 0x10, 0xA9, 0x00, 0x85, 0x11, 0x60])
 

@@ -57,7 +57,7 @@
 
 // lex_class: flag bits and handler indices.
 .const LXC_ID   = $80                    // letter, digit or underscore
-.const LXC_HEX  = $40                    // 0-9 A-F a-f
+.const LXC_HEX  = $40                    // 0-9 A-F
 .const LXC_CODE = $3F
 .const LXH_EOF     = 0
 .const LXH_PANIC   = 1
@@ -550,30 +550,27 @@ _lh_dot:
 
 // -----------------------------------------------------------------------------
 // _lh_digit — a number. X = its first digit.
-//   0x.. / 0X..   TK_HEX, hex digits
-//   0b.. / 0B..   TK_BIN, 0 and 1
+//   0X..          TK_HEX, hex digits 0-9 A-F
+//   0B..          TK_BIN, 0 and 1
 //   digits        TK_INT
-//   digits [. [digits]] [e [+-] digits]   TK_FLOAT_LIT when there is a '.' or
+//   digits [. [digits]] [E [+-] digits]   TK_FLOAT_LIT when there is a '.' or
 //                 an exponent. An exponent follows a digit, never the bare
-//                 dot, and needs at least one digit of its own (else ERR_LEX)
+//                 dot, and needs at least one digit of its own (else ERR_LEX);
+//                 its E is the keyboard's, $45 — the case is not folded
 // -----------------------------------------------------------------------------
 _lh_digit:
     jsr _lex_next_char
     cpx #'0'
     bne _ldig_dec
-    tay
-    ora #$20                     // fold the case of a letter
-    cmp #$78                     // 'x'
+    cmp #$58                     // 'X'
     beq _ldig_hex
-    cmp #$62                     // 'b'
+    cmp #$42                     // 'B'
     beq _ldig_bin
-    tya
 _ldig_dec:
     jsr _lex_digits
     cmp #'.'
     beq _lflt_frac
-    ora #$20
-    cmp #$65                     // 'e'
+    cmp #$45                     // 'E'
     beq _lflt_exp
     lda #TK_INT
     jmp _lex_emit
@@ -581,16 +578,15 @@ _ldig_dec:
 _lflt_frac:
     jsr _lex_next_char           // past the '.'
     cmp #'0'
-    bcc _lflt_done               // "1." — an 'e' right after the dot is not
-    cmp #'9'+1                   // an exponent: `1.e` is 1. and the name e
+    bcc _lflt_done               // "1." — an 'E' right after the dot is not
+    cmp #'9'+1                   // an exponent: `1.E` is 1. and the name E
     bcs _lflt_done
 _lflt_frac_cur:
     jsr _lex_digits
-    ora #$20
-    cmp #$65                     // 'e'
+    cmp #$45                     // 'E'
     bne _lflt_done
 _lflt_exp:
-    jsr _lex_next_char           // past the 'e'
+    jsr _lex_next_char           // past the 'E'
     cmp #'+'
     beq !sign+
     cmp #'-'
@@ -608,21 +604,28 @@ _lflt_done:
     jmp _lex_emit
 
 _ldig_hex:
-    jsr _lex_next_char           // first: past the 'x'
+    jsr _lex_hexchar             // past the 'X': at least one digit
+!:
+    jsr _lex_next_char
     tax
     bmi !done+
     lda lex_class,x
     and #LXC_HEX
-    bne _ldig_hex
+    bne !-
 !done:
     lda #TK_HEX
     jmp _lex_emit
 
 _ldig_bin:
-    jsr _lex_next_char           // first: past the 'b'
+    jsr _lex_next_char           // past the 'B': at least one digit
     and #$FE
     cmp #'0'
-    beq _ldig_bin
+    bne _lex_panic3
+!:
+    jsr _lex_next_char
+    and #$FE
+    cmp #'0'
+    beq !-
     lda #TK_BIN
     jmp _lex_emit
 
@@ -643,7 +646,7 @@ _lex_digits:
 // _lh_string — a string literal between matching " or '. X = the quote.
 // The token span excludes both quotes; the cursor ends past the closing one.
 // Escapes are checked here and decoded by lexer_get_token_as_string:
-// \n \t \r \\ \" \' \0 \xNN. A string does not span lines.
+// \N \T \R \\ \" \' \0 \XNN. A string does not span lines.
 // -----------------------------------------------------------------------------
 _lh_string:
     stx LEX_TOKEN_END            // scratch: the quote char
@@ -664,7 +667,7 @@ _lh_string:
     jsr _lex_esc_find
     txa
     bne !next+
-    jsr _lex_hexchar             // \x: two hex digits
+    jsr _lex_hexchar             // \X: two hex digits
     jsr _lex_hexchar
 !next:
     jsr _lex_next_char
@@ -684,15 +687,10 @@ _lex_hexchar:
     beq _lex_panic3
     rts
 
-// _lex_esc_find — X = index of escape char A in _lex_esc_chr (0 = \x), ERR_LEX
+// _lex_esc_find — X = index of escape char A in _lex_esc_chr (0 = \X), ERR_LEX
 // when there is no such escape. _lex_esc_val is the byte each one stands for.
-// A letter is taken in either case: `\N` is what an unshifted C64 keyboard
-// types. (The fold is `ora #$20` from $40 up, so the table holds `\` as $7C.)
+// The letters are the keyboard's ($41-$5A), like every letter of the language.
 _lex_esc_find:
-    cmp #$40
-    bcc !+
-    ora #$20
-!:
     ldx #7
 !:
     cmp _lex_esc_chr,x
@@ -704,7 +702,7 @@ _lex_panic3:
 !found:
     rts
 
-_lex_esc_chr: .byte $78, $6E, $74, $72, $7C, $22, $27, $30   // x n t r \ " ' 0
+_lex_esc_chr: .byte $58, $4E, $54, $52, $5C, $22, $27, $30   // X N T R \ " ' 0
 _lex_esc_val: .byte $00, $0A, $09, $0D, $5C, $22, $27, $00
 
 // -----------------------------------------------------------------------------
@@ -773,8 +771,8 @@ _lh_letter:
     .if (c == $23) { .eval v = LXH_COMMENT }
     .if (c == $2E) { .eval v = LXH_DOT }
     .if (c >= $30 && c <= $39) { .eval v = LXH_DIGIT | LXC_ID | LXC_HEX }
-    .if ((c >= $41 && c <= $5A) || (c >= $61 && c <= $7A) || c == $5F) { .eval v = LXH_LETTER | LXC_ID }
-    .if ((c >= $41 && c <= $46) || (c >= $61 && c <= $66)) { .eval v = v | LXC_HEX }
+    .if ((c >= $41 && c <= $5A) || c == $5F) { .eval v = LXH_LETTER | LXC_ID }
+    .if (c >= $41 && c <= $46) { .eval v = v | LXC_HEX }
     .if (c == $25) { .eval v = LEX_NH + TK_PERCENT }
     .if (c == $26) { .eval v = LEX_NH + TK_AMP }
     .if (c == $28) { .eval v = LEX_NH + TK_LPAREN }
@@ -884,7 +882,7 @@ _lgts_loop:
     jsr _lex_esc_find
     lda _lex_esc_val,x
     dex
-    bpl _lgts_put                // every escape but \x (index 0)
+    bpl _lgts_put                // every escape but \X (index 0)
     jsr _lgts_nibble
     asl
     asl
@@ -930,7 +928,7 @@ _lgts_nibble:
     jsr _lgts_get
     cmp #$41                     // 'A'
     bcc !digit+
-    adc #8                       // C = 1: 'A' / 'a' + 9 has low nibble $A
+    adc #8                       // C = 1: 'A' + 9 has low nibble $A
 !digit:
     and #$0F
     rts

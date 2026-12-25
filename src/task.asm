@@ -53,7 +53,7 @@
 .const ZPO_ROOT  = ZPS_R1_N + ROOT_SCOPE - ZPS_R2_LO
 
 // The task tables — every variable of this file — live in the datasette
-// buffer (from $0377; $033C-$0376 before them is free: tape is never used),
+// buffer (from $0377; FIN_BUF, defs.asm, is before them: tape is never used),
 // not in the PRG image. The first rows are set by task_boot0; task_init
 // clears the rest (from T_CLEAR), so nothing relies on an assembler zero
 // fill and a warm boot (BITMAP) starts from the same state as a cold one.

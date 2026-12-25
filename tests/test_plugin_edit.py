@@ -48,7 +48,7 @@ def test_edit_with_text_save_unchanged(he):
 def test_edit_with_long_text_preload(he):
     """edit(long_str) preserves the full string (was byte-truncated at 256)."""
     _stub_getin_queue(he, bytes([F1_SAVE]))
-    src = LOADE + 's = "k" * 400\nE(s)'
+    src = LOADE + 'S = "k" * 400\nE(S)'
     assert _eval_to_str(he, src, max_steps=20_000_000) == b'k' * 400
 
 
@@ -57,7 +57,7 @@ def test_edit_grows_past_initial_buffer(he):
     (via SYS_HEAP_REALLOC, in place — nothing else allocates during the
     preload) and F1 returns every one of them."""
     _stub_getin_queue_big_heap(he, bytes([F1_SAVE]))
-    src = LOADE + 's = "k" * 1100\nE(s)'
+    src = LOADE + 'S = "k" * 1100\nE(S)'
     assert _eval_to_str(he, src, max_steps=60_000_000) == b'k' * 1100
 
 
@@ -65,7 +65,7 @@ def test_edit_grows_while_typing(he):
     """Seed 1000 chars, then type past 1024: the grow happens inside the
     interactive loop, with screen redraws around it."""
     _stub_getin_queue_big_heap(he, b'A' * 30 + bytes([F1_SAVE]))
-    src = LOADE + 's = "k" * 1000\nE(s)'
+    src = LOADE + 'S = "k" * 1000\nE(S)'
     assert _eval_to_str(he, src, max_steps=100_000_000) == b'k' * 1000 + b'A' * 30
 
 
@@ -333,7 +333,7 @@ def test_edit_opens_a_long_text_in_reasonable_time(he):
     """100 lines / 3 KB: load, the first screen and F1. The old editor put
     the seed in a byte at a time and walked the view down to the cursor
     line by line: 8 million cycles (8 seconds)."""
-    src = LOADE + 'S = "ABCDEFGHIJKLMNOPQRSTUVWXYZ012\\r" * 100\n'
+    src = LOADE + 'S = "ABCDEFGHIJKLMNOPQRSTUVWXYZ012\\R" * 100\n'
     _stub_getin_queue(he, bytes([F1_SAVE]))
     c0 = he.mpu.processorCycles
     _run(he, src + "LEN(S)")

@@ -30,7 +30,7 @@ Admiral64 is a self-hosted environment that boots from a `.PRG` on disk and give
  - a gap-buffer text editor (`IMPORT "EDIT"`, then `EDIT(s)` in either shell) for writing programs without leaving Admiral,
  - a 1541 floppy filesystem with object-graph `save()` / `load()`,
  - 32-bit signed integers (two's-complement, wraparound on overflow), 48-bit floats, lists, tuples, dicts, booleans, and `None`,
- - string escapes `\n` `\r` `\t` `\\` `\"` `\'` `\0` `\xNN`, the letter in either case — `\N` and `\X4A` are what the unshifted keyboard types; `HEX(255)` gives `0XFF`, in unshifted letters like everything else the kernel prints and readable back as a literal,
+ - string escapes `\N` `\R` `\T` `\\` `\"` `\'` `\0` `\XNN`. **The language has one letter case**, the unshifted keyboard's: keywords, names, the `0X` / `0B` prefixes, hex digits, the `E` of an exponent and the escape letters. Any other letter outside a string or a comment is `?ERR 04` (inside them it is data); `HEX(255)` gives `0XFF`, in unshifted letters like everything else the kernel prints and readable back as a literal,
  - a mark-and-sweep garbage collector for the dynamic heap,
  - native 6510 extensions via `call()` — drop to machine code for inner loops (see [EXTENSIONS.md](EXTENSIONS.md)),
  - hi-res (320×200) and multicolor (160×200) bitmap graphics via a `BITMAP()` memory-mode switch plus on-disk drawing libraries (`hires`, `mc`, `text`) loaded as ready-to-use dicts,
