@@ -60,7 +60,7 @@ def read_str(h, handle_addr: int) -> list[int]:
 
 def test_alloc_str_sets_type_tag(h):
     handle = h.alloc_str(5)
-    assert h.mpu.memory[handle + H_TYPE] == TYPE_STR
+    assert h.type_of(handle) == TYPE_STR
 
 
 def test_alloc_str_sets_h_size_with_header(h):
@@ -76,7 +76,7 @@ def test_alloc_str_sets_o_len(h):
 
 def test_alloc_str_zero_length(h):
     handle = h.alloc_str(0)
-    assert h.mpu.memory[handle + H_TYPE] == TYPE_STR
+    assert h.type_of(handle) == TYPE_STR
     obj = h.read_word(handle + H_PTR)
     assert h.read_word(obj + O_LEN) == 0
 
@@ -101,7 +101,7 @@ def test_rooted_string_survives_collect(h):
 
     # Handle address is stable; payload pointer may have moved but contents intact.
     assert read_str(h, handle) == [0x41, 0x42, 0x43, 0x44, 0x45]
-    assert h.mpu.memory[handle + H_TYPE] == TYPE_STR
+    assert h.type_of(handle) == TYPE_STR
 
 
 def test_unrooted_string_is_collected(h):
@@ -144,7 +144,7 @@ def test_str_and_int_coexist_across_gc(h):
     h.rs_push(i)
     h.call("gc_collect")
 
-    assert h.mpu.memory[s + H_TYPE] == TYPE_STR
+    assert h.type_of(s) == TYPE_STR
     assert read_str(h, s) == [0x48, 0x49, 0x21]
     i_obj_new = h.read_word(i + H_PTR)
     assert h.read_bytes(i_obj_new + O_HEADER, 2) == [0xE8, 0x03]
@@ -154,5 +154,5 @@ def test_str_and_int_coexist_across_gc(h):
 
 def test_place_str_round_trip(h):
     handle = place_str(h, h.scratch, [0x41, 0x42, 0x43])
-    assert h.mpu.memory[handle + H_TYPE] == TYPE_STR
+    assert h.type_of(handle) == TYPE_STR
     assert read_str(h, handle) == [0x41, 0x42, 0x43]

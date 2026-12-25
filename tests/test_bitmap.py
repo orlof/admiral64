@@ -15,6 +15,8 @@ writes are plain RAM here and are checked as such.
 
 from __future__ import annotations
 
+import pytest
+
 from conftest import NEXT_HANDLE_ZP, irq
 
 TEXT_CEIL = 0xFFF8
@@ -94,7 +96,7 @@ def test_bitmap_zero_int_selects_text(h):
 
 
 # -----------------------------------------------------------------------------
-# What a graphics boot leaves behind, and F8. The view itself — the VIC
+# What a graphics boot leaves behind, and F5. The view itself — the VIC
 # registers, colour RAM — is view_apply's: tests/test_console.py.
 # -----------------------------------------------------------------------------
 
@@ -107,9 +109,9 @@ def _gfx(h, name: str) -> int:
     return h.mpu.memory[h.sym[name]]
 
 
-def _f8(h) -> None:
-    """F8 as the IRQ finds it: one PETSCII byte in the KERNAL key buffer."""
-    h.mpu.memory[0x0277] = 0x8C
+def _f5(h) -> None:
+    """F5 as the IRQ finds it: one PETSCII byte in the KERNAL key buffer."""
+    h.mpu.memory[0x0277] = 0x87
     h.mpu.memory[0xC6] = 1
     irq(h)
 
@@ -154,32 +156,32 @@ def test_screen_init_applies_the_text_view(h):
     assert _gfx(h, "VIC_ON") == 0
 
 
-def test_f8_toggles_the_bitmap_view_in_the_graphics_config(h):
+def test_f5_toggles_the_bitmap_view_in_the_graphics_config(h):
     m = h.mpu.memory
     m[h.sym["GFX_CONFIG"]] = 1
     m[0xD011] = 0x1B
-    _f8(h)
+    _f5(h)
     assert _gfx(h, "GFX_VIS") == 1 and m[0xC6] == 0     # consumed
     assert m[0xD011] == 0x1B and _gfx(h, "VIC_ON") == 0  # the IRQ writes no register
     assert _gfx(h, "TASK_SWITCH_PENDING") != 0          # ... and ends the slice: the
     m[h.sym["TASK_SWITCH_PENDING"]] = 0                 # view follows at the next statement
-    _f8(h)
+    _f5(h)
     assert _gfx(h, "GFX_VIS") == 0
 
 
-def test_f8_is_eaten_in_the_text_config(h):
-    _f8(h)
+def test_f5_is_eaten_in_the_text_config(h):
+    _f5(h)
     assert _gfx(h, "GFX_VIS") == 0 and h.mpu.memory[0xC6] == 0
     assert _gfx(h, "TASK_SWITCH_PENDING") == 0          # nothing to serve
 
 
-def test_f8_leaves_what_was_typed_before_it(h):
+def test_f5_leaves_what_was_typed_before_it(h):
     """SCNKEY appends one key per scan and the IRQ looks after every scan,
-    so a new F8 is the buffer's last byte: it alone is taken out — the keys
+    so a new F5 is the buffer's last byte: it alone is taken out — the keys
     typed ahead of it stay for the program."""
     m = h.mpu.memory
     m[h.sym["GFX_CONFIG"]] = 1
-    for i, k in enumerate((0x41, 0x42, 0x8C)):
+    for i, k in enumerate((0x41, 0x42, 0x87)):
         m[0x0277 + i] = k
     m[0xC6] = 3
     irq(h)
@@ -189,10 +191,13 @@ def test_f8_leaves_what_was_typed_before_it(h):
     assert _gfx(h, "GFX_VIS") == 1 and m[0xC6] == 2
 
 
-def test_other_keys_stay_in_the_buffer(h):
+@pytest.mark.parametrize("key", [0x41, 0x8C, 0x86, 0x8B])
+def test_other_keys_stay_in_the_buffer(h, key):
+    """F8 — the view's key before F5 — is an ordinary key again."""
     m = h.mpu.memory
     m[h.sym["GFX_CONFIG"]] = 1
-    m[0x0277] = 0x41
+    m[0x0277] = key
     m[0xC6] = 1
     irq(h)
-    assert _gfx(h, "GFX_VIS") == 0 and m[0xC6] == 1
+    assert _gfx(h, "GFX_VIS") == 0 and m[0xC6] == 1 and m[0x0277] == key
+    assert _gfx(h, "TASK_SWITCH_PENDING") == 0

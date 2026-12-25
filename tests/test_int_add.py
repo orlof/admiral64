@@ -54,12 +54,7 @@ def place_int(h, addr: int, magnitude: list[int]) -> int:
 
 def read_int(h, handle_addr: int) -> list[int]:
     """Read an inline int → minimal little-endian two's-complement byte list."""
-    lo = h.read_word(handle_addr + H_PTR)
-    hi = h.read_word(handle_addr + H_SIZE)
-    val = lo | (hi << 16)
-    if val & 0x8000_0000:
-        val -= 0x1_0000_0000
-    return _min_twos_complement(val)
+    return _min_twos_complement(h.int_of(handle_addr))
 
 
 def run_add(h, a_bytes: list[int], b_bytes: list[int]) -> list[int]:

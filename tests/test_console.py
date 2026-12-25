@@ -2,7 +2,7 @@
 
 Console N is task N's, for good. One of the two is on the VIC screen
 (CON_ON); the cells of the other are in the task area (the hidden cells).
-CON_VIS is the console the user asked for — the IRQ's CTRL+C= chord flips it
+CON_VIS is the console the user asked for — F7, taken by the IRQ, flips it
 — and the swap of the two images happens at the next task_switch. Only the
 task of the shown console reads keys, and RUN/STOP breaks that task.
 
@@ -13,8 +13,10 @@ stay put end in a long SLEEP.
 """
 from __future__ import annotations
 
+import pytest
+
 from conftest import (ERROR_CODE_ZP, CON, CON_VIS_ZP, TASK_BLOCK_SIZE,
-                      Keys, boot1, turn, irq, keys_row7, run_src,
+                      Keys, boot1, turn, irq, keys_row7, key_irq, key_buf, KEY_F7, run_src,
                       run_through_panics, mem, poke, sym, scr, screen_rows,
                       con_rows, hidden_cells, task_blk)
 from test_parser import _stub_getin_queue
@@ -43,7 +45,7 @@ def addr(h, name, i=0):
 
 
 def show(h, console):
-    """What the chord does, then a task_switch to serve it."""
+    """What F7 does, then a task_switch to serve it."""
     poke(h, "CON_VIS", console)
     turn(h)
     assert mem(h, "CON_ON") == console
@@ -56,21 +58,22 @@ def test_con_next_alone_is_a_noop(h):
     assert mem(h, "CON_VIS") == 0
 
 
-def test_irq_chord_does_nothing_while_task0_is_alone(h):
-    keys_row7(h, 0x24)                                  # CTRL + C=
-    irq(h)
+def test_f7_does_nothing_while_task0_is_alone(h):
+    """... but it is the system's key all the same: no program gets it."""
+    key_irq(h, KEY_F7)
     assert mem(h, "CON_VIS") == 0 and mem(h, "CON_ON") == 0
     assert mem(h, "TASK_SWITCH_PENDING") == 0
+    assert key_buf(h) == b""
 
 
-def test_chord_is_served_at_the_next_statement_not_at_the_end_of_the_slice(h):
+def test_f7_is_served_at_the_next_statement_not_at_the_end_of_the_slice(h):
     """A busy task calls task_switch only when TASK_SWITCH_PENDING is set —
-    once a slice. The chord sets it, so the screen follows at the running
-    task's next statement boundary."""
+    once a slice. F7 sets it, so the screen follows at the running task's
+    next statement boundary."""
     boot1(h, 'PRINT "T"\n' + STAY)
     turn(h)
-    keys_row7(h, 0x24)
-    irq(h)                                              # the first tick of a slice of 6
+    keys_row7(h, 0x00)                                  # RUN/STOP is up
+    key_irq(h, KEY_F7)                                  # the first tick of a slice of 6
     assert mem(h, "TASK_TICKS") == 5 and mem(h, "CON_ON") == 0
     run(h, 'X = 1\nX = 2\n')
     assert mem(h, "CON_ON") == 1 and scr(h, 0, 0) == 0x14
@@ -118,7 +121,7 @@ def test_con_next_flips_con_vis_only(h):
 def test_con_next_does_not_swap_until_a_task_switch(h):
     boot1(h, 'PRINT "T"\n' + STAY)
     turn(h)                                             # task 1 printed, sleeps
-    h.call("con_next")                                  # the chord
+    h.call("con_next")                                  # F7
     h.mpu.memory[0x33] = h.mpu.memory[0x34] = 0         # task 0's cursor (SCREEN_ROW/COL)
     h.call("screen_put_char", a=0x41)                   # task 0 prints: no switch here
     assert mem(h, "CON_ON") == 0 and scr(h, 0, 0) == 0x01     # still on the screen
@@ -181,8 +184,7 @@ def test_each_console_has_its_own_colours(h):
     h.call("view_apply", a=0)                           # screen_init's (the harness boots without it)
     assert look() == green
     boot1(h, STAY)
-    keys_row7(h, 0x24)                                  # CTRL + C=
-    irq(h)
+    key_irq(h, KEY_F7)
     assert mem(h, "CON_VIS") == 1 and look() == green   # nothing happens in the IRQ
     turn(h)
     assert mem(h, "CON_ON") == 1 and look() == blue
@@ -215,24 +217,51 @@ def test_pending_switch_is_served_at_a_statement_boundary(h):
     assert mem(h, "CON_ON") == 1 and scr(h, 0, 0) == 0x14
 
 
-def test_irq_chord_flips_con_vis_only(h):
+def test_irq_f7_flips_con_vis_only(h):
     boot1(h)
-    keys_row7(h, 0x20)                                  # bare C=
-    irq(h)
-    assert mem(h, "CON_VIS") == 0
-    keys_row7(h, 0x24)                                  # CTRL + C=
-    irq(h)
+    key_irq(h, KEY_F7)
     assert mem(h, "CON_VIS") == 1 and mem(h, "CON_ON") == 0   # no swap in the IRQ
     assert mem(h, "TASK_SWITCH_PENDING") != 0           # ... but the slice is over
+    assert key_buf(h) == b""                            # and the key is nobody's
     poke(h, "TASK_SWITCH_PENDING", 0)
-    irq(h)                                              # still held: no repeat
+    irq(h)                                              # no new key: nothing more
     assert mem(h, "TASK_SWITCH_PENDING") == 0
     assert mem(h, "CON_VIS") == 1
-    keys_row7(h, 0x00)
-    irq(h)
-    keys_row7(h, 0x24)
-    irq(h)
+    key_irq(h, KEY_F7)
     assert mem(h, "CON_VIS") == 0
+
+
+def test_f7_leaves_what_was_typed_before_it(h):
+    """SCNKEY appends one key a scan and the IRQ looks after every scan, so
+    a new F7 is the buffer's last byte: it alone is taken out. An F7 deeper
+    in the buffer cannot be a new one."""
+    boot1(h)
+    m = h.mpu.memory
+    for k in (0x41, KEY_F7, 0x42):
+        m[0x0277 + m[0xC6]] = k
+        m[0xC6] += 1
+    key_irq(h, KEY_F7)
+    assert mem(h, "CON_VIS") == 1 and key_buf(h) == bytes([0x41, KEY_F7, 0x42])
+    irq(h)
+    assert mem(h, "CON_VIS") == 1 and key_buf(h) == bytes([0x41, KEY_F7, 0x42])
+    m[0xC6] = 0
+    poke(h, "CON_VIS", 0)
+
+
+@pytest.mark.parametrize("key", [0x85, 0x86, 0x89, 0x8A, 0x8B, 0x8C, 0x41, 0x0D])
+def test_every_other_key_is_the_programs(h, key):
+    """F1..F4, F6 and F8 are ordinary keys: the IRQ leaves them in the buffer
+    and nothing changes — the old CTRL+C= chord and F8 included."""
+    boot1(h)
+    h.mpu.memory[h.sym["GFX_CONFIG"]] = 1
+    keys_row7(h, 0x24)                                  # CTRL + C= held
+    key_irq(h, key)
+    assert key_buf(h) == bytes([key])
+    assert mem(h, "CON_VIS") == 0 and mem(h, "GFX_VIS") == 0
+    assert mem(h, "TASK_SWITCH_PENDING") == 0
+    h.mpu.memory[0xC6] = 0
+    h.mpu.memory[h.sym["GFX_CONFIG"]] = 0
+    keys_row7(h, 0x00)
 
 
 # --- keyboard --------------------------------------------------------------------------
@@ -270,14 +299,14 @@ def test_kwait_is_cleared_when_the_key_arrives(h):
 
 
 def test_key_wait_serves_a_pending_switch_before_it_takes_a_key(h):
-    """Task 0 runs on, hidden; the chord gives it the keyboard and a key is
+    """Task 0 runs on, hidden; F7 gives it the keyboard and a key is
     in the buffer before any task_switch has swapped the cells. A task that
     gets a key from kbd_getchar must have its console in $0400 — EDIT
     scrolls the screen in place on the strength of that."""
     _stub_getin_queue(h, bytes([ord("A"), 0, 0]))
     boot1(h, 'PRINT "T"\n' + STAY)
     show(h, 1)                                          # console 1 shown, task 0 hidden
-    poke(h, "CON_VIS", 0)                               # the chord; nothing served yet
+    poke(h, "CON_VIS", 0)                               # F7; nothing served yet
     assert mem(h, "CON_ON") == 1
     getin = h.sym["kbd_getin"]
     seen = []
@@ -300,9 +329,9 @@ def test_key_wait_serves_a_pending_switch_before_it_takes_a_key(h):
 
 
 def test_switch_during_a_key_wait(hd):
-    """Task 0 waits for a key; the chord fires: it gives way, the screen
+    """Task 0 waits for a key; F7 is pressed: it gives way, the screen
     switches, task 1 — whose console now shows — reads the next key. A second
-    chord, in task 1's next key wait, brings console 0 back and task 0 gets
+    F7, in task 1's next key wait, brings console 0 back and task 0 gets
     the key after that."""
     h = hd
     Keys(h, [CON, 0x41, CON, 0x42])
@@ -477,14 +506,14 @@ def test_bitmap_view_is_served_at_a_task_switch_and_leaves_the_cells(h):
     describe(h)
     h.call("view_apply", a=0)
     before = bytes(h.mpu.memory[0x0400:0x07E8])
-    poke(h, "GFX_VIS", 1)                               # F8
+    poke(h, "GFX_VIS", 1)                               # F5
     assert vic(h) == TEXT_VIEW
     turn(h)
     assert vic(h) == (0x78, 0x3B, 0xD8, 0x00, 0x06)
     assert colour_ram(h) == bytes([0x07]) * 1000
     assert bytes(h.mpu.memory[0x0400:0x07E8]) == before
     assert mem(h, "CON_ON") == 0 and mem(h, "VIC_ON") == 1
-    poke(h, "GFX_VIS", 0)                               # F8 again: the same console
+    poke(h, "GFX_VIS", 0)                               # F5 again: the same console
     turn(h)
     assert vic(h) == TEXT_VIEW and colour_ram(h) == bytes([COLOR_FG]) * 1000
     assert bytes(h.mpu.memory[0x0400:0x07E8]) == before and mem(h, "CON_ON") == 0
@@ -503,14 +532,14 @@ def test_tasks_print_on_their_consoles_under_the_bitmap(h):
 
 
 def test_cells_follow_the_keyboard_under_the_bitmap_too(h):
-    """F8 right after the chord, before the swap was served: the task that
+    """F5 right after F7, before the swap was served: the task that
     gets the keys must still find its console in $0400 (EDIT writes there)."""
     boot1(h, 'PRINT "T"\n' + STAY)
     turn(h)
     run(h, 'CURSOR(0, 0)\nPRINT "A"\n')
     describe(h)
-    poke(h, "CON_VIS", 1)                               # the chord ...
-    poke(h, "GFX_VIS", 1)                               # ... and F8
+    poke(h, "CON_VIS", 1)                               # F7 ...
+    poke(h, "GFX_VIS", 1)                               # ... and F5
     h.mpu.memory[VIC_BORDER] = 0x0B
     turn(h)
     assert mem(h, "CON_ON") == 1 and scr(h, 0, 0) == 0x14
@@ -525,15 +554,14 @@ def test_cells_follow_the_keyboard_under_the_bitmap_too(h):
     assert h.mpu.memory[VIC_BORDER] == COLOR1_FG
 
 
-def test_chord_leaves_the_bitmap_for_the_other_console(h):
+def test_f7_leaves_the_bitmap_for_the_other_console(h):
     boot1(h, 'PRINT "T"\n' + STAY)
     turn(h)
     describe(h)
     poke(h, "GFX_VIS", 1)
     turn(h)
     assert mem(h, "VIC_ON") == 1
-    keys_row7(h, 0x24)                                  # CTRL + C=
-    irq(h)
+    key_irq(h, KEY_F7)
     assert mem(h, "GFX_VIS") == 0 and mem(h, "CON_VIS") == 1
     assert mem(h, "VIC_ON") == 1 and mem(h, "CON_ON") == 0    # nothing happens in the IRQ
     turn(h)
@@ -541,12 +569,11 @@ def test_chord_leaves_the_bitmap_for_the_other_console(h):
     assert vic(h) == TEXT_VIEW1 and mem(h, "VIC_ON") == 0
 
 
-def test_chord_alone_keeps_the_bitmap(h):
-    """Task 0 alone: the chord does nothing, the view included."""
+def test_f7_alone_keeps_the_bitmap(h):
+    """Task 0 alone: F7 does nothing, the view included."""
     describe(h)
     poke(h, "GFX_VIS", 1)
-    keys_row7(h, 0x24)
-    irq(h)
+    key_irq(h, KEY_F7)
     assert mem(h, "GFX_VIS") == 1 and mem(h, "CON_VIS") == 0
 
 

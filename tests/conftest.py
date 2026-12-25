@@ -97,6 +97,12 @@ RESERVED_TAIL_ZP = 0x2D  # word
 ERR_OOM = 0x01
 
 TYPE_INT = 0x20
+
+
+def small(n: int) -> int:
+    """The value word of a small INT, -16384..16383: 2n + 1 (defs.asm)."""
+    assert -16384 <= n <= 16383
+    return ((n << 1) | 1) & 0xFFFF
 TYPE_STR = 0x21
 TYPE_BOOL = 0x22
 TYPE_NONE = 0x23
@@ -806,12 +812,36 @@ class Harness:
         return self.alloc(size, TYPE_INT)
 
     def make_int(self, value: int) -> int:
-        """Allocate an inline TYPE_INT holding `value` (signed 32-bit). Returns RV."""
+        """A TYPE_INT *handle* holding `value` (signed 32-bit), whatever the
+        value: the form every integer outside -16384..16383 has, and one the
+        kernel's readers take for a small value too. For a test that wants an
+        object — to root, to collect, to look at. Returns RV."""
+        value &= 0xFFFFFFFF
+        self.write_word(W2, value & 0xFFFF)
+        self.write_word(W3, (value >> 16) & 0xFFFF)
+        self.call("alloc_int_box", x=W2)
+        return self.read_word(RV)
+
+    def int_word(self, value: int) -> int:
+        """The value word the kernel itself makes for `value`: the odd word
+        2n + 1 for -16384..16383 (no object), else a new TYPE_INT handle."""
         value &= 0xFFFFFFFF
         self.write_word(W2, value & 0xFFFF)
         self.write_word(W3, (value >> 16) & 0xFFFF)
         self.call("alloc_inline_int")
         return self.read_word(RV)
+
+    def int_of(self, word: int) -> int:
+        """The signed value of an INT value word (small, or a handle)."""
+        if word & 1:
+            n = word >> 1
+            return n - 0x8000 if n & 0x4000 else n
+        v = self.read_word(word) | (self.read_word(word + 2) << 16)
+        return v - (1 << 32) if v & 0x8000_0000 else v
+
+    def type_of(self, word: int) -> int:
+        """The type tag of a value word (a small INT has no handle to ask)."""
+        return TYPE_INT if word & 1 else self.mpu.memory[word + 6]
 
     def alloc_str(self, size: int) -> int:
         """Call str_alloc with the given payload size. Returns RV."""
@@ -1351,10 +1381,28 @@ def irq(h):
 
 
 def keys_row7(h, pressed_bits):
-    """What irq_handler reads from keyboard row 7 (bit 7 RUN/STOP, bit 5 C=,
-    bit 2 CTRL): it selects the row, reads PRB and inverts — a pressed key
-    is a 0 bit."""
+    """What irq_handler reads from keyboard row 7 (bit 7 RUN/STOP): it
+    selects the row, reads PRB and inverts — a pressed key is a 0 bit."""
     h.mpu.memory[0xDC01] = (~pressed_bits) & 0xFF
+
+
+KBD_BUF, KBD_N, KBD_XMAX = 0x0277, 0xC6, 0x0289      # the KERNAL's key buffer
+KEY_F5, KEY_F7 = 0x87, 0x88                          # the system's keys (defs.asm)
+
+
+def key_irq(h, key):
+    """A key press as irq_handler meets it: SCNKEY (a stub here) has just
+    appended its PETSCII byte to the key buffer. Then one IRQ."""
+    m = h.mpu.memory
+    m[KBD_BUF + m[KBD_N]] = key
+    m[KBD_N] += 1
+    irq(h)
+
+
+def key_buf(h):
+    """The keys waiting in the KERNAL's buffer."""
+    m = h.mpu.memory
+    return bytes(m[KBD_BUF:KBD_BUF + m[KBD_N]])
 
 
 def run_preempted(h, src, every=5_000, max_steps=60_000_000, ticks=False):
@@ -1447,7 +1495,7 @@ class Spin:
 class Keys:
     """Script the keyboard. Entries: an int = the next GETIN result; a
     callable = run it at the next GETIN (snapshots), then go on; Spin(fn) =
-    run fn at the next kbd_getchar_spin entry; CON = a CTRL+C= IRQ
+    run fn at the next kbd_getchar_spin entry; CON = an F7 IRQ
     (con_next) at the next key-wait loop entry (GETIN says "no key"
     meanwhile). An empty script answers "no key" forever."""
 

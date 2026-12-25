@@ -10,6 +10,7 @@ Both args consumed.
 """
 
 from __future__ import annotations
+from conftest import small
 
 from conftest import TYPE_BOOL, TYPE_NONE
 from test_int_add import place_int
@@ -34,7 +35,7 @@ def test_same_handle_is_equal(h):
 
 
 def test_int_0_static_eq_itself(h):
-    int_0 = h.sym["INT_0"]
+    int_0 = small(0)
     assert run_val_eq(h, int_0, int_0) == 1
 
 
@@ -61,14 +62,14 @@ def test_int_ne_str_same_bytes(h):
 
 def test_int_0_eq_false(h):
     # A BOOL is the number 1 / 0: FALSE == 0, FALSE != 1.
-    int_0 = h.sym["INT_0"]
+    int_0 = small(0)
     false_addr = h.sym["FALSE"]
     assert run_val_eq(h, int_0, false_addr) == 1
-    assert run_val_eq(h, h.sym["INT_1"], false_addr) == 0
+    assert run_val_eq(h, small(1), false_addr) == 0
 
 
 def test_int_0_ne_none(h):
-    int_0 = h.sym["INT_0"]
+    int_0 = small(0)
     none_addr = h.sym["NONE"]
     assert run_val_eq(h, int_0, none_addr) == 0
 
@@ -156,14 +157,14 @@ def test_true_ne_false(h):
 def test_true_eq_int_1(h):
     # Numbers are equal by value: TRUE == 1, TRUE != 0.
     true_addr = h.sym["TRUE"]
-    int_1 = h.sym["INT_1"]
+    int_1 = small(1)
     assert run_val_eq(h, true_addr, int_1) == 1
-    assert run_val_eq(h, true_addr, h.sym["INT_0"]) == 0
+    assert run_val_eq(h, true_addr, small(0)) == 0
 
 
 def test_static_int_payloads(h):
-    # INT_0 vs a freshly-placed [0x00] int: same type, same length, same bytes.
-    int_0 = h.sym["INT_0"]
+    # The word of 0 vs a freshly-placed [0x00] int: same type, same length, same bytes.
+    int_0 = small(0)
     fresh_zero = place_int(h, h.scratch, [0x00])
     assert run_val_eq(h, int_0, fresh_zero) == 1
 

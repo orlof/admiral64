@@ -19,7 +19,7 @@ def _eval_int(h, src: str, max_steps: int = 3_000_000) -> int:
     h.rs_push(handle)
     h.call("parser_eval", max_steps=max_steps)
     rv = h.read_word(RV)
-    return h.read_word(rv) | (h.read_word(rv + 2) << 16)
+    return h.int_of(rv)
 
 
 TYPE_CODE = 0x2D
@@ -39,17 +39,20 @@ def test_code_call_returns_constant(h):
 
 
 def test_code_call_one_arg_positional(h):
-    # arg1 arrives in W1 (not W0 — that's the base now).
-    # LDY #0 ; LDA (W1),Y ; ASL ; STA W0 ; LDA #0 ; STA W0+1 ; RTS
-    code = "\\xA0\\x00\\xB1\\x12\\x0A\\x85\\x10\\xA9\\x00\\x85\\x11\\x60"
+    # arg1 arrives in W1 (not W0 — that's the base now) as a value word;
+    # SYS_ARG_INT ($08B9, X = the register) makes it the integer.
+    # LDX #W1 ; JSR SYS_ARG_INT ; ASL ; STA W0 ; LDA #0 ; STA W0+1 ; RTS
+    code = "\\xA2\\x12\\x20\\xB9\\x08\\x0A\\x85\\x10\\xA9\\x00\\x85\\x11\\x60"
     src = f'F = CODE("{code}")\nF(21)'
     assert _eval_int(h, src) == 42
 
 
 def test_code_call_two_args(h):
     # Add W1 lo + W2 lo  →  W0.  Sum two byte-sized ints.
-    # LDY #0 ; LDA (W1),Y ; CLC ; ADC (W2),Y ; STA W0 ; LDA #0 ; STA W0+1 ; RTS
-    code = "\\xA0\\x00\\xB1\\x12\\x18\\x71\\x14\\x85\\x10\\xA9\\x00\\x85\\x11\\x60"
+    # LDX #W1 ; JSR SYS_ARG_INT ; JSR SYS_ARG_INT (X had moved on to W2) ;
+    # LDA W1 ; CLC ; ADC W2 ; STA W0 ; LDA #0 ; STA W0+1 ; RTS
+    code = ("\\xA2\\x12\\x20\\xB9\\x08\\x20\\xB9\\x08"
+            "\\xA5\\x12\\x18\\x65\\x14\\x85\\x10\\xA9\\x00\\x85\\x11\\x60")
     src = f'F = CODE("{code}")\nF(30, 12)'
     assert _eval_int(h, src) == 42
 
@@ -64,11 +67,13 @@ def test_code_call_five_args_no_crash(h):
 
 def test_code_call_six_args_reach_b4_b5(h):
     # Arg 6 lands in B4:B5 ($1C:$1D): the sixth and last argument slot.
-    # LDA B4 ; STA W0 ; LDA B5 ; STA W0+1 ; CLC ; RTS → returns arg 6's handle
-    # address, which is a nonzero heap address.
+    # LDA B4 ; STA W0 ; LDA B5 ; STA W0+1 ; CLC ; RTS → returns arg 6's value
+    # word as a number: 13 for the small INT 6, a handle's address for 70000.
     code = "\\xA5\\x1C\\x85\\x10\\xA5\\x1D\\x85\\x11\\x18\\x60"
     src = 'F = CODE("' + code + '")\nF(1, 2, 3, 4, 5, 6)'
-    assert _eval_int(h, src) != 0
+    assert _eval_int(h, src) == 13
+    src = 'F = CODE("' + code + '")\nF(1, 2, 3, 4, 5, 70000)'
+    assert _eval_int(h, src) >= h.heap_base and _eval_int(h, src) % 2 == 0
 
 
 def test_code_call_seven_args_panics(h):

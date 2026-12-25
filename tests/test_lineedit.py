@@ -340,7 +340,7 @@ def test_redraw_clears_to_end_of_row(h):
     # screen-codes for 'A'..'F' at cols 1..6.
     _drive_read_line(h, [ord(c) for c in "ABCDEF"])
     assert h.mpu.memory[SCREEN_BASE + 4] == 0x04    # 'D'
-    assert h.mpu.memory[SCREEN_BASE + 6] == 0x06    # 'F'
+    assert h.type_of(SCREEN_BASE) == 0x06    # 'F'
 
     # Second drive on the same anchor row with a shorter history entry — UP
     # recalls "XYZ", redraw must blank cells 4..39 even though only cells
@@ -352,7 +352,7 @@ def test_redraw_clears_to_end_of_row(h):
     # Critical: the trailing 'D','E','F' must be erased.
     assert h.mpu.memory[SCREEN_BASE + 4] == 0x20
     assert h.mpu.memory[SCREEN_BASE + 5] == 0x20
-    assert h.mpu.memory[SCREEN_BASE + 6] == 0x20
+    assert h.type_of(SCREEN_BASE) == 0x20
 
 
 # --- history -----------------------------------------------------------------
@@ -582,6 +582,6 @@ def test_editor_has_no_fixed_cells(h):
     every task switch. They are on FS and in the register file now."""
     assert not [n for n in h.sym if n.startswith("repl_")]
     before = bytes(h.mpu.memory[0x033C:0x037C])             # the old repl_line_buf (from
-                                                            # $0376: t_blk, set at boot)
+                                                            # $0377: t_blk, set at boot)
     _drive_read_line(h, [ord(c) for c in "SOME TEXT"] + [PET_UP], hist=[b"ENTRY"])
     assert bytes(h.mpu.memory[0x033C:0x037C]) == before

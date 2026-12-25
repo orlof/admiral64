@@ -38,7 +38,7 @@ def test_exec_statement_returns_none(h):
     h.rs_push(handle)
     h.call("parser_eval", max_steps=2_000_000)
     rv = h.read_word(RV)
-    assert h.mpu.memory[rv + 6] == TYPE_NONE     # H_TYPE
+    assert h.type_of(rv) == TYPE_NONE     # H_TYPE
 
 
 def test_exec_does_not_print(h):
@@ -352,7 +352,7 @@ def test_boot_starts_a_shell_on_each_console(hd, shell_record):
 
 def test_the_second_shell_takes_the_keys_when_its_console_is_shown(hd, shell_record):
     from conftest import con_rows, mem, poke
-    poke(hd, "CON_VIS", 1)                      # as after CTRL+C=
+    poke(hd, "CON_VIS", 1)                      # as after F7
     _run_shell(hd, shell_record, b"V = 7\rPRINT V\r\x00")
     assert mem(hd, "CON_ON") == 1
     flat = bytes(h for r in range(8) for h in _screen_text(hd, r))

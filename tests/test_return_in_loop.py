@@ -18,7 +18,7 @@ def _eval_int(h, src: str, max_steps: int = 5_000_000) -> int:
     h.rs_push(handle)
     h.call("parser_eval", max_steps=max_steps)
     rv = h.read_word(RV)
-    return h.read_word(rv) | (h.read_word(rv + 2) << 16)
+    return h.int_of(rv)
 
 
 def test_return_breaks_while(h):

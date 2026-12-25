@@ -19,7 +19,9 @@ def _read_int(h, handle: int) -> int:
     reads the payload bytes as a signed little-endian int — the historical
     behavior many tests rely on (BOOL → 0/1, 1-char STR → its byte value).
     """
-    if h.mpu.memory[handle + H_TYPE] == TYPE_INT:
+    if handle & 1:                        # a small INT: the value is the word
+        return h.int_of(handle)
+    if h.type_of(handle) == TYPE_INT:
         lo = h.read_word(handle + H_PTR)
         hi = h.read_word(handle + H_SIZE)
         val = lo | (hi << 16)
@@ -79,7 +81,8 @@ def test_int_parse_dec_returns_type_int(h):
     _stage_span(h, "42")
     h.call("int_parse_dec", a=2)
     handle = h.read_word(RV)
-    assert h.mpu.memory[handle + H_TYPE] == TYPE_INT
+    assert h.type_of(handle) == TYPE_INT
+    assert handle == 2 * 42 + 1               # a small INT: the word itself
 
 
 # --- int_parse_hex ----------------------------------------------------------

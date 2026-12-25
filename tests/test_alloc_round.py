@@ -102,7 +102,8 @@ def test_the_next_collection_is_due_256_allocations_later(h):
     assert late not in reserved(h) or h.read_word(RESERVED_TAIL_ZP) == late
 
 
-_TEMPS = "S=0\nFOR I=0 TO 399:\n    S=S+I*2-1\n"
+# (Integers past the small range: a small INT is no object and no garbage.)
+_TEMPS = "S=100000\nFOR I=0 TO 399:\n    S=S+I*2-1\n"
 
 
 def test_steady_garbage_collects_every_256_allocations(h, built):
@@ -116,10 +117,10 @@ def test_a_table_bigger_than_the_live_set_spaces_the_collections_out(h, built):
     """700 integers die; their handles are the free list of every collection
     after that, so the next one is that many allocations away — and the table
     is no bigger for it."""
-    src = "L=[]\nFOR I=0 TO 699: L.APPEND(I)\nL=0\n" + _TEMPS.replace("399", "699")
+    src = "L=[]\nFOR I=0 TO 699: L.APPEND(I+100000)\nL=0\n" + _TEMPS.replace("399", "2099")
     hh = _fresh(built)
     table0 = hh.read_word(NEXT_HANDLE_ZP)
-    n = _count(hh, src, ["_alloc_tick", "gc_sweep"], max_steps=40_000_000)
+    n = _count(hh, src, ["_alloc_tick", "gc_sweep"], max_steps=120_000_000)
     every_256 = n["_alloc_tick"] // 256
     assert n["gc_sweep"] <= every_256 - 8
     carved = (table0 - hh.read_word(NEXT_HANDLE_ZP)) // 8

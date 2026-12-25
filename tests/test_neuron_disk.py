@@ -38,7 +38,7 @@ def test_load_returns_type_str_with_source(hd, tmp_path):
     rv = hd.read_word(RV)
     assert rv != 0, "RV should hold a non-null handle"
 
-    type_tag = hd.mpu.memory[rv + H_TYPE]
+    type_tag = hd.type_of(rv)
     assert type_tag == TYPE_STR, f"expected TYPE_STR ($21), got ${type_tag:02X}"
 
     payload_ptr = hd.read_word(rv)

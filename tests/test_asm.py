@@ -51,17 +51,15 @@ def _assemble_and_call(h, asm_text: str, *args: int) -> int:
     rv = _run(h, _ASM_LIB
               + '\nC = A.GO(SRC="' + asm_text + '")'
               + '\nC(' + arglist.lstrip(", ") + ')')
-    lo = h.read_word(rv)                 # inline int: value = H_PTR | H_SIZE<<16
-    hi = h.read_word(rv + 2)
-    val = lo | (hi << 16)
-    return val - 0x1_0000_0000 if val & 0x8000_0000 else val
+    return h.int_of(rv)
 
 
-# Doubles its int argument: arg1 handle now in W1 ($12) under the new
-# `code(args)` ABI (W0 holds the code's own load address). Inline value low
-# byte at (W1),0.  LDY #0 ; LDA ($12),Y ; ASL ; STA $10 ; LDA #0 ; STA $11 ; RTS
-DOUBLE = r"LDY #0\nLDA ($12),Y\nASL\nSTA $10\nLDA #0\nSTA $11\nRTS"
-DOUBLE_BYTES = bytes([0xA0, 0x00, 0xB1, 0x12, 0x0A, 0x85, 0x10,
+# Doubles its int argument: arg1's value word is in W1 ($12) under the
+# `code(args)` ABI (W0 holds the code's own load address); SYS_ARG_INT
+# ($08B9, X = the register) leaves the integer's low byte in A.
+#   LDX #$12 ; JSR $08B9 ; ASL ; STA $10 ; LDA #0 ; STA $11 ; RTS
+DOUBLE = r"LDX #$12\nJSR $08B9\nASL\nSTA $10\nLDA #0\nSTA $11\nRTS"
+DOUBLE_BYTES = bytes([0xA2, 0x12, 0x20, 0xB9, 0x08, 0x0A, 0x85, 0x10,
                       0xA9, 0x00, 0x85, 0x11, 0x60])
 
 

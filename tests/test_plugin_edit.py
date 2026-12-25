@@ -30,7 +30,7 @@ def _stub_getin_queue_big_heap(h, bytes_in: bytes) -> None:
 # --- edit() builtin --------------------------------------------------------
 
 F1_SAVE = 0x85
-F3_CANCEL = 0x86
+F2_CANCEL = 0x89
 
 
 def test_edit_no_arg_save_immediate(he):
@@ -83,26 +83,28 @@ def test_edit_bs_removes_last_char(he):
 
 
 def test_edit_cancel_returns_original(he):
-    """edit('orig') + F3 → 'orig' (cancel returns the input arg)."""
-    _stub_getin_queue(he, bytes([F3_CANCEL]))
+    """edit('orig') + F2 → 'orig' (cancel returns the input arg)."""
+    _stub_getin_queue(he, bytes([F2_CANCEL]))
     assert _eval_to_str(he, LOADE + 'E("orig")') == b'orig'
 
 
 def test_edit_cancel_no_arg_returns_empty(he):
-    """edit() + F3 → empty STR."""
-    _stub_getin_queue(he, bytes([F3_CANCEL]))
+    """edit() + F2 → empty STR."""
+    _stub_getin_queue(he, bytes([F2_CANCEL]))
     assert _eval_to_str(he, LOADE + 'E()') == b''
 
 
 def test_edit_wrong_arg_type_panics(he):
-    """edit(123) panics ERR_TYPE."""
+    """edit(123) panics ERR_TYPE — a small INT (an odd value word, no handle),
+    a wide one (a handle), anything that is no string."""
     from conftest import ERROR_CODE_ZP, ERR_TYPE
-    payload = list((LOADE + 'E(123)').encode("ascii"))
-    handle = place_str(he, he.scratch, payload)
-    he.rs_push(handle)
-    with pytest.raises(Exception):
-        he.call("parser_eval", max_steps=2_000_000)
-    assert he.mpu.memory[ERROR_CODE_ZP] == ERR_TYPE
+    for arg in ("123", "0", "1", "5", "-1", "70000", "NONE", "[1]"):
+        he.mpu.memory[ERROR_CODE_ZP] = 0
+        payload = list((LOADE + 'E(%s)' % arg).encode("ascii"))
+        handle = place_str(he, he.scratch, payload)
+        he.rs_push(handle)
+        he.call("parser_eval", max_steps=2_000_000, expect_panic=True)
+        assert he.mpu.memory[ERROR_CODE_ZP] == ERR_TYPE, arg
 
 
 def test_edit_type_into_existing(he):
@@ -115,37 +117,37 @@ def test_edit_type_into_existing(he):
 
 # --- edit() Phase E: kill / yank -------------------------------------------
 
-F5_KILL = 0x87
-F7_YANK = 0x88
+F3_KILL = 0x86
+F4_YANK = 0x8A
 
 
 def test_edit_kill_to_eol(he):
-    """edit('hello') → cursor at end. Move left 5x → at start. F5 kills
+    """edit('hello') → cursor at end. Move left 5x → at start. F3 kills
     the whole line, save → ''."""
     CRSR_LEFT = 0x9D
-    _stub_getin_queue(he, bytes([CRSR_LEFT] * 5 + [F5_KILL, F1_SAVE]))
+    _stub_getin_queue(he, bytes([CRSR_LEFT] * 5 + [F3_KILL, F1_SAVE]))
     assert _eval_to_str(he, LOADE + 'E("hello")') == b''
 
 
 def test_edit_yank_after_kill(he):
-    """edit('hello') + 5 left + F5 + F7 + F1 → 'hello' (killed text yanked
+    """edit('hello') + 5 left + F3 + F4 + F1 → 'hello' (killed text yanked
     back at the same cursor position)."""
     CRSR_LEFT = 0x9D
-    _stub_getin_queue(he, bytes([CRSR_LEFT] * 5 + [F5_KILL, F7_YANK, F1_SAVE]))
+    _stub_getin_queue(he, bytes([CRSR_LEFT] * 5 + [F3_KILL, F4_YANK, F1_SAVE]))
     assert _eval_to_str(he, LOADE + 'E("hello")') == b'hello'
 
 
 def test_edit_yank_at_different_position(he):
-    """edit('AB') + F5 (kill 'AB') + cursor-left + F7 → 'AB' inserted at start.
+    """edit('AB') + F3 (kill 'AB') + cursor-left + F4 → 'AB' inserted at start.
     But cursor-left at start is no-op, so still 'AB'."""
     CRSR_LEFT = 0x9D
-    _stub_getin_queue(he, bytes([F5_KILL, CRSR_LEFT, F7_YANK, F1_SAVE]))
+    _stub_getin_queue(he, bytes([F3_KILL, CRSR_LEFT, F4_YANK, F1_SAVE]))
     assert _eval_to_str(he, LOADE + 'E("AB")') == b'AB'
 
 
 def test_edit_yank_with_no_clip_is_noop(he):
-    """edit('X') + F7 (no kill yet) + F1 → 'X'."""
-    _stub_getin_queue(he, bytes([F7_YANK, F1_SAVE]))
+    """edit('X') + F4 (no kill yet) + F1 → 'X'."""
+    _stub_getin_queue(he, bytes([F4_YANK, F1_SAVE]))
     assert _eval_to_str(he, LOADE + 'E("X")') == b'X'
 
 
@@ -218,7 +220,7 @@ def test_edit_returns_its_buffer_cut_to_the_text(he, edit_plugin_image):
     assert seen["size"] == 5 + 1024 + 2
     assert rv == seen["buf"]
     assert _str(he, rv) == b"helloX"
-    assert he.mpu.memory[rv + H_TYPE] == TYPE_STR
+    assert he.type_of(rv) == TYPE_STR
     assert he.read_word(rv + H_SIZE) == 6 + 2
 
 
@@ -257,7 +259,7 @@ def test_edit_save_needs_no_memory(he):
 
 
 def test_edit_cancel_without_a_seed_returns_an_empty_block(he):
-    _stub_getin_queue(he, b"AB" + bytes([F3_CANCEL]))
+    _stub_getin_queue(he, b"AB" + bytes([F2_CANCEL]))
     rv = _run(he, LOADE + 'E()')
     assert _str(he, rv) == b""
     assert he.read_word(rv + H_SIZE) == 2
@@ -320,9 +322,9 @@ def test_edit_follows_its_buffer_when_a_collection_moves_it(he, edit_plugin_imag
 
 
 def test_edit_kill_longer_than_the_clipboard_keeps_the_rest(he):
-    """F5 on a 100-byte line with an 80-byte clipboard: the old editor
+    """F3 on a 100-byte line with an 80-byte clipboard: the old editor
     deleted all 100 and kept 80."""
-    _stub_getin_queue(he, bytes([LEFT] * 100 + [F5_KILL, F1_SAVE]))
+    _stub_getin_queue(he, bytes([LEFT] * 100 + [F3_KILL, F1_SAVE]))
     rv = _run(he, LOADE + 'E("A" * 100)')
     assert _str(he, rv) == b"A" * 20
 

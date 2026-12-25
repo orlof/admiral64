@@ -14,6 +14,7 @@ Dispatch order (matches Admiral's val_cmp at stdlib.dasm16:158):
 """
 
 from __future__ import annotations
+from conftest import small
 
 from test_int_add import place_int
 from test_str import place_str
@@ -40,7 +41,7 @@ def test_same_handle_zero(h):
 
 
 def test_int_0_static_eq(h):
-    int_0 = h.sym["INT_0"]
+    int_0 = small(0)
     assert run_cmp(h, int_0, int_0) == 0
 
 

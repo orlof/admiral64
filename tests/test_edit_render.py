@@ -16,7 +16,7 @@ SCREEN_ROW, SCREEN_COL = 0x33, 0x34
 ROWS, COLS = 25, 40
 
 DOWN, UP, RIGHT, LEFT = 0x11, 0x91, 0x1D, 0x9D
-RET, BS, F1, F5, F7 = 0x0D, 0x14, 0x85, 0x87, 0x88
+RET, BS, F1, F3, F4 = 0x0D, 0x14, 0x85, 0x86, 0x8A
 
 _PTSC = [0x80, 0x00, 0xC0, 0xE0, 0x40, 0xC0, 0x80, 0x80]
 
@@ -138,8 +138,8 @@ def test_backspace_joins_lines(he):
 
 
 def test_kill_newline_and_yank(he):
-    keys = bytes([DOWN] * 3 + [F5, F5, F5] + [DOWN] * 5 + [F7] + [DOWN] * 20
-                 + [F7, F5, F5, F7, F7] + [UP] * 30 + [F7])
+    keys = bytes([DOWN] * 3 + [F3, F3, F3] + [DOWN] * 5 + [F4] + [DOWN] * 20
+                 + [F4, F3, F3, F4, F4] + [UP] * 30 + [F4])
     _run_edit(he, _text(), keys)
 
 
@@ -154,12 +154,12 @@ def test_edit_after_gap_moves_right_past_view(he):
 def test_mixed_columns(he):
     """The same edits away from column 0 (BS deletes a char there)."""
     keys = bytes([DOWN] * 3 + [RIGHT] * 9 + [DOWN] * 21 + [RET, BS, BS, LEFT, BS]
-                 + [DOWN] * 3 + [RIGHT] * 5 + [F5, F5, F7, UP, F7])
+                 + [DOWN] * 3 + [RIGHT] * 5 + [F3, F3, F4, UP, F4])
     _run_edit(he, _text(), keys)
 
 
 def test_short_buffer_and_tail_rows(he):
-    keys = bytes([DOWN, RET, RET, UP, BS, BS, DOWN, DOWN, F5, F5, F7, F7])
+    keys = bytes([DOWN, RET, RET, UP, BS, BS, DOWN, DOWN, F3, F3, F4, F4])
     _run_edit(he, b"A\rB\rC", keys)
 
 

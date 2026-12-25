@@ -31,7 +31,7 @@ import random
 
 import pytest
 
-from conftest import B7, ERROR_CODE_ZP, RV, TYPE_TUPLE, W0, W1, run_src
+from conftest import B7, ERROR_CODE_ZP, RV, TYPE_TUPLE, W0, W1, run_src, small
 from test_array_round import ints, regs, set_regs
 from test_dict import call_dict_get, call_dict_set, dict_keys_in_order, read_dict_entry
 from test_int_add import H_PTR, H_SIZE, H_TYPE, O_HEADER, O_LEN
@@ -138,7 +138,7 @@ def test_dict_set_keeps_the_register_file(h):
     for i, k in enumerate(keys):                          # the fifth grows it
         set_regs(h)
         want = regs(h)
-        call_dict_set(h, d, k, h.sym["INT_%d" % (i & 1)])
+        call_dict_set(h, d, k, small(i & 1))
         assert regs(h) == want
     set_regs(h)
     want = regs(h)
@@ -153,9 +153,9 @@ def test_dict_set_x_has_no_frame_keeps_b7_and_returns_the_value(h, update):
     d = h.alloc_dict()
     h.rs_push(d)
     a, b, c = strs(h, h.scratch, [b"A", b"B", b"C"])
-    call_dict_set(h, d, a, h.sym["INT_0"])
-    call_dict_set(h, d, c, h.sym["INT_0"])
-    key, value = (a if update else b), h.sym["INT_1"]
+    call_dict_set(h, d, a, small(0))
+    call_dict_set(h, d, c, small(0))
+    key, value = (a if update else b), small(1)
     rsp = h.rsp
     h.rs_push(d); h.rs_push(key); h.rs_push(value)
     h.mpu.memory[B7] = 0x5A
@@ -195,7 +195,7 @@ def test_dict_ins_x_inserts_where_the_search_missed(h, new):
     h.rs_push(d)
     have = [b"B", b"D", b"F", b"H"]                        # a full dict: it grows
     for k in strs(h, h.scratch, have):
-        call_dict_set(h, d, k, h.sym["INT_0"])
+        call_dict_set(h, d, k, small(0))
     key = place_str(h, h.scratch + 0x400, list(new))
     h.write_word(W0, d); h.write_word(W1, key)
     h.call("dict_search")
@@ -204,15 +204,15 @@ def test_dict_ins_x_inserts_where_the_search_missed(h, new):
     index = sorted(have + [new]).index(new)
     assert offset == 4 * index
     rsp = h.rsp
-    h.rs_push(d); h.rs_push(key); h.rs_push(h.sym["INT_1"])
+    h.rs_push(d); h.rs_push(key); h.rs_push(small(1))
     h.mpu.memory[B7] = 0x33
     n = call_count(h, "dict_ins_x", ["dict_find", "dict_search", "preamble_3_0"] if "preamble_3_0" in h.sym
                    else ["dict_find", "dict_search"], a=offset & 0xFF, x=offset >> 8)
     assert not any(n.values())
-    assert h.rsp == rsp and h.mpu.memory[B7] == 0x33 and h.read_word(W0) == h.sym["INT_1"]
+    assert h.rsp == rsp and h.mpu.memory[B7] == 0x33 and h.read_word(W0) == small(1)
     assert str_keys(h, d) == sorted(have + [new])
-    assert call_dict_get(h, d, key) == h.sym["INT_1"]
-    assert read_dict_entry(h, d, index) == (key, h.sym["INT_1"])
+    assert call_dict_get(h, d, key) == small(1)
+    assert read_dict_entry(h, d, index) == (key, small(1))
 
 
 def test_a_new_name_is_searched_for_once(h, built):

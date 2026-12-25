@@ -17,14 +17,19 @@ import pytest
 
 from conftest import (RV, ERROR_CODE_ZP, FSP_ZP, RSP_ZP, NEXT_HANDLE_ZP,
                       HEAP_HANDLE_START, TASK_BLOCK_SIZE, TB_FS_SIZE, IMG_ZPSAVE,
-                      Keys, CON, boot1, turn, irq, keys_row7, run_preempted, run_src,
+                      Keys, CON, boot1, turn, irq, keys_row7, key_irq, key_buf, KEY_F5, KEY_F7,
+                      run_preempted, run_src,
                       run_through_panics, mem, poke, scr, con_rows, task_blk,
                       rest_image, hidden_cells, root_scope)
 from test_parser import _eval, _stub_getin_queue
 
 IMG_SIZE = 0x147                 # defs.asm: HW stack 256 + context 71
 CON_BUF_SIZE = 1000
-TASK_AREA_SIZE = IMG_SIZE + CON_BUF_SIZE + 2 * TASK_BLOCK_SIZE     # 6447
+TA_PARTS = IMG_SIZE + CON_BUF_SIZE + 2 * TASK_BLOCK_SIZE           # 6447
+# One byte below the parts makes the area's size even: the handle table
+# grows down from its base and every handle is at an even address (an odd
+# value word is a small INT).
+TASK_AREA_SIZE = (TA_PARTS + 1) & ~1                               # 6448
 RS_MARGIN = 0x40
 FS_MARGIN = 0x40
 ERR_BREAK = 0x08
@@ -44,8 +49,9 @@ def lines(h, task):
 # --- the task area ------------------------------------------------------------
 
 def test_boot_carves_the_task_area_below_the_handle_ceiling(h):
-    base = HEAP_HANDLE_START - TASK_AREA_SIZE
-    assert h.handle_top == base                      # handles start below it
+    assert h.handle_top == HEAP_HANDLE_START - TASK_AREA_SIZE   # handles start below it
+    assert h.handle_top % 2 == 0                     # ... at even addresses
+    base = HEAP_HANDLE_START - TA_PARTS
     assert rest_image(h) == base
     assert hidden_cells(h) == base + IMG_SIZE
     assert task_blk(h, 1) == base + IMG_SIZE + CON_BUF_SIZE
@@ -75,6 +81,7 @@ def test_task_area_sits_under_the_gfx_ceiling(h):
     h.call("alloc_init")
     h.call("task_boot0")
     assert h.read_word(NEXT_HANDLE_ZP) == 0xDC00 - TASK_AREA_SIZE
+    assert h.read_word(NEXT_HANDLE_ZP) % 2 == 0
     assert task_blk(h, 0) + TASK_BLOCK_SIZE == 0xDC00
     assert h.read_word(RSP_ZP) == 0xDC00             # RSP = the end of task 0's block
 
@@ -82,7 +89,7 @@ def test_task_area_sits_under_the_gfx_ceiling(h):
 def test_compaction_does_not_touch_the_task_area(h):
     boot1(h, 'T = [7, 8, 9]\nSLEEP(1)\nCURSOR(0, 5)\nPRINT T[1]\n')
     turn(h)                                          # task 1 sleeps, T on its RS/scope
-    base = HEAP_HANDLE_START - TASK_AREA_SIZE
+    base = HEAP_HANDLE_START - TA_PARTS
     before = bytes(h.mpu.memory[base:task_blk(h, 0)])   # image, cells, task 1's block
     _eval(h, 'J = "X" * 300\nJ = 0\nMEM()\nK = "Z" * 200\n0', max_steps=20_000_000)
     assert bytes(h.mpu.memory[base:task_blk(h, 0)]) == before
@@ -105,7 +112,7 @@ def test_boot1_builds_task1_in_the_rest_image(h):
     img, blk = rest_image(h), task_blk(h, 1)
     ctx = img + IMG_ZPSAVE
     root = root_scope(h, 1)
-    assert h.mpu.memory[root + 6] == 0x26                      # a TYPE_DICT
+    assert h.type_of(root) == 0x26                      # a TYPE_DICT
     assert h.read_word(ctx + 2) == blk + TASK_BLOCK_SIZE - 2   # RSP: [root scope]
     assert h.read_word(blk + TASK_BLOCK_SIZE - 2) == root      # ... its GC root
     assert h.read_word(ctx + 49) == root                       # ROOT_SCOPE
@@ -326,7 +333,7 @@ def test_two_inputs_at_once_keep_their_own_lines(hd):
              CON, 0x9D, 0x43,              # task 0: LEFT, C -> ACB
              CON, 0x13, 0x57, RET,         # task 1: HOME, W -> WXYZ, done
              CON, RET])                    # task 0: done
-    boot1(h, 'B = INPUT("2>")\nCURSOR(0, 9)\nPRINT B\nGETC()\n')   # (a key wait: the chord's place)
+    boot1(h, 'B = INPUT("2>")\nCURSOR(0, 9)\nPRINT B\nGETC()\n')   # (a key wait: F7's place)
     run_src(h, 'A = INPUT("1>")\nCURSOR(0, 7)\nPRINT A\n', max_steps=40_000_000)
     assert text(con_rows(h, 0)[0]) == "1>ACB"
     assert text(con_rows(h, 0)[7]) == "ACB"
@@ -447,7 +454,7 @@ def test_task1_root_scope_is_a_gc_root_before_its_first_turn(h):
     boot1(h)
     root = root_scope(h, 1)
     _eval(h, 'J = "X" * 300\nJ = 0\nMEM()\n0', max_steps=20_000_000)
-    assert h.mpu.memory[root + 6] == 0x26                      # still a live dict
+    assert h.type_of(root) == 0x26                      # still a live dict
     assert root not in __import__("conftest").free_list(h)
 
 
@@ -518,7 +525,7 @@ def test_both_tasks_asleep_wait_for_the_clock(hd):
     assert text(con_rows(hd, 1)[5]) == "ONE"
 
 
-# --- IRQ: the time slice (the console chord is in test_console.py) ----------------
+# --- IRQ: the time slice (F7 is in test_console.py, F5 in test_bitmap.py) ---------
 
 def test_time_slice_requests_a_switch_every_n_ticks(h):
     keys_row7(h, 0x00)
@@ -728,24 +735,84 @@ def test_irq_entries_are_one_handler(h, bank):
         assert mem(h, "TASK_TICKS") == ticks - 1 and mem(h, "t_wake_lo", 0) == 4, entry
 
 
-def test_chord_is_edge_triggered(h):
-    """CTRL+C= held over many ticks switches the console once; released and
-    pressed again, once more. One key of the two does nothing."""
+def test_f7_is_one_switch_a_press(h):
+    """The key is taken out of the buffer by the IRQ that sees it, so the
+    ticks that follow find nothing (the KERNAL does not repeat a function
+    key that is held)."""
     boot1(h, 'SLEEP(30000)\n')
-    for bits in (0x04, 0x20):
-        keys_row7(h, bits)
-        irq(h)
-        assert mem(h, "CON_VIS") == 0
-    keys_row7(h, 0x24)
+    key_irq(h, KEY_F7)
     for _ in range(5):
         irq(h)
         assert mem(h, "CON_VIS") == 1
-    keys_row7(h, 0x20)                                      # CTRL up: the chord is over
-    irq(h)
-    keys_row7(h, 0x24)
-    irq(h)
+    key_irq(h, KEY_F7)
     irq(h)
     assert mem(h, "CON_VIS") == 0
+
+
+# --- the key buffer's eleventh place ------------------------------------------------
+# The KERNAL drops a key when ten are waiting. A busy program that reads no
+# keys would so lock the user out of the other console, which the old
+# CTRL+C= chord — read from the matrix — could not: SCNKEY gets one place
+# more (KBD_XMAX = 11, task_init) and the IRQ empties it after every scan.
+
+TEN = bytes(range(0x41, 0x4B))
+
+
+def _fill(h, keys):
+    m = h.mpu.memory
+    for i, k in enumerate(keys):
+        m[0x0277 + i] = k
+    m[0xC6] = len(keys)
+
+
+def test_task_init_gives_scnkey_an_eleventh_place(h):
+    h.mpu.memory[0x0289] = 10                                  # the KERNAL's
+    h.call("task_init")
+    assert h.mpu.memory[0x0289] == 11
+
+
+def test_f7_gets_through_a_full_key_buffer(h):
+    boot1(h, 'SLEEP(30000)\n')
+    _fill(h, TEN)
+    key_irq(h, KEY_F7)                                         # lands in the eleventh place
+    assert mem(h, "CON_VIS") == 1 and mem(h, "TASK_SWITCH_PENDING") != 0
+    assert key_buf(h) == TEN                                   # what was typed ahead stays
+    h.mpu.memory[0xC6] = 0
+    poke(h, "CON_VIS", 0)
+    poke(h, "TASK_SWITCH_PENDING", 0)
+
+
+def test_f5_gets_through_a_full_key_buffer(h):
+    m = h.mpu.memory
+    m[h.sym["GFX_CONFIG"]] = 1
+    _fill(h, TEN)
+    key_irq(h, KEY_F5)
+    assert mem(h, "GFX_VIS") == 1 and key_buf(h) == TEN
+    m[0xC6] = m[h.sym["GFX_CONFIG"]] = m[h.sym["GFX_VIS"]] = 0
+    poke(h, "TASK_SWITCH_PENDING", 0)
+
+
+@pytest.mark.parametrize("key", [0x4B, 0x0D, 0x85, 0x86, 0x89, 0x8C, 0x00, 0xFF])
+def test_an_eleventh_ordinary_key_is_dropped_as_the_kernal_drops_it(h, key):
+    """GETIN never finds more than ten keys, and the ten are the oldest."""
+    boot1(h, 'SLEEP(30000)\n')
+    h.mpu.memory[h.sym["GFX_CONFIG"]] = 1
+    _fill(h, TEN)
+    key_irq(h, key)
+    assert key_buf(h) == TEN
+    assert mem(h, "CON_VIS") == 0 and mem(h, "GFX_VIS") == 0
+    assert mem(h, "TASK_SWITCH_PENDING") == 0
+    irq(h)                                                     # ten is no overflow
+    assert key_buf(h) == TEN
+    h.mpu.memory[0xC6] = h.mpu.memory[h.sym["GFX_CONFIG"]] = 0
+
+
+@pytest.mark.parametrize("n", range(0, 10))
+def test_keys_with_room_are_left_alone(h, n):
+    _fill(h, TEN[:n])
+    key_irq(h, 0x5A)
+    assert key_buf(h) == TEN[:n] + b"\x5a"
+    h.mpu.memory[0xC6] = 0
 
 
 # --- BRK ---------------------------------------------------------------------------
@@ -809,8 +876,8 @@ def test_runaway_code_ends_in_err_brk_and_the_shell_goes_on(hd):
 
 ERR_OVERFLOW = 0x03
 ERR_TYPE = 0x05
-T_TABLES, T_TABLES_END = 0x0376, 0x0396          # task.asm (the datasette buffer)
-_BYTES = ["ts_cur", "ts_sp_tmp", "TASK_SWITCH_PENDING", "TASK_TICKS", "CBM_LAST",
+T_TABLES, T_TABLES_END = 0x0377, 0x0396          # task.asm (the datasette buffer)
+_BYTES = ["ts_cur", "ts_sp_tmp", "TASK_SWITCH_PENDING", "TASK_TICKS",
           "STOP_LAST", "ts_hwsp", "ts_two"]
 _PER_TASK = ["t_shell_retry", "t_wake_lo", "t_wake_hi", "t_brk", "t_kwait"]
 

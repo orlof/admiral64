@@ -224,7 +224,7 @@ def test_none_literal_returns_none_handle(h):
     rv = h.read_word(RV)
     # NONE handle has H_TYPE = TYPE_NONE
     from conftest import TYPE_NONE
-    assert h.mpu.memory[rv + 6] == TYPE_NONE  # H_TYPE offset = 6
+    assert h.type_of(rv) == TYPE_NONE  # H_TYPE offset = 6
 
 
 # --- string literal ---------------------------------------------------------
@@ -379,11 +379,24 @@ def test_is(h, text, expected):
     assert _eval_bool(h, text) is expected
 
 
-def test_is_with_int_literals_returns_false_for_separate_handles(h):
-    """Each int literal allocates a fresh handle, so `1 is 1` is False
-    here (in CPython it's True due to small-int caching, but we don't
-    intern). This documents our actual semantics."""
-    assert _eval_bool(h, "1 IS 1") is False
+@pytest.mark.parametrize("text, expected", [
+    # A small INT (-16384..16383) is its value word, no object: equal ones
+    # are the same word.
+    ("1 IS 1", True),
+    ("0 IS 0", True),
+    ("-16384 IS -16384", True),
+    ("16383 IS 16383", True),
+    ("16380 + 3 IS 16383", True),
+    ("1 IS 2", False),
+    ("1 IS NOT 2", True),
+    ("1 IS TRUE", False),
+    # Past that an INT is a handle, and every literal makes its own.
+    ("16384 IS 16384", False),
+    ("-16385 IS -16385", False),
+    ("70000 IS 70000", False),
+])
+def test_is_with_int_literals(h, text, expected):
+    assert _eval_bool(h, text) is expected
 
 
 # --- list literal ----------------------------------------------------------
@@ -456,7 +469,7 @@ def _eval_container_type_and_len(h, source: str) -> tuple[int, int]:
     h.rs_push(handle)
     h.call("parser_eval", max_steps=2_000_000)
     rv = h.read_word(RV)
-    h_type = h.mpu.memory[rv + 6]   # H_TYPE
+    h_type = h.type_of(rv)   # H_TYPE
     obj = h.read_word(rv)
     o_len = h.read_word(obj)
     return h_type, o_len
@@ -721,7 +734,7 @@ def test_float_handle_is_typed(hfp):
     hfp.rs_push(handle)
     hfp.call("parser_eval", max_steps=2_000_000)
     rv = hfp.read_word(RV)
-    assert hfp.mpu.memory[rv + 6] == TYPE_FLOAT  # H_TYPE
+    assert hfp.type_of(rv) == TYPE_FLOAT  # H_TYPE
 
 
 # --- multi-statement float regression --------------------------------------
@@ -1008,7 +1021,7 @@ def test_assignment_returns_none(h):
     h.rs_push(handle)
     h.call("parser_eval", max_steps=2_000_000)
     rv = h.read_word(RV)
-    assert h.mpu.memory[rv + 6] == TYPE_NONE
+    assert h.type_of(rv) == TYPE_NONE
 
 
 def test_assignment_then_lookup(h):
@@ -1096,7 +1109,7 @@ def test_empty_source_returns_none(h):
     h.rs_push(handle)
     h.call("parser_eval", max_steps=2_000_000)
     rv = h.read_word(RV)
-    assert h.mpu.memory[rv + 6] == TYPE_NONE
+    assert h.type_of(rv) == TYPE_NONE
 
 
 def test_just_newlines_returns_none(h):
@@ -1107,7 +1120,7 @@ def test_just_newlines_returns_none(h):
     h.rs_push(handle)
     h.call("parser_eval", max_steps=2_000_000)
     rv = h.read_word(RV)
-    assert h.mpu.memory[rv + 6] == TYPE_NONE
+    assert h.type_of(rv) == TYPE_NONE
 
 
 def test_long_variable_name(h):
@@ -1142,7 +1155,7 @@ def test_pass_alone(h):
     h.rs_push(handle)
     h.call("parser_eval", max_steps=2_000_000)
     rv = h.read_word(RV)
-    assert h.mpu.memory[rv + 6] == TYPE_NONE
+    assert h.type_of(rv) == TYPE_NONE
 
 
 def test_if_truthy_runs_body(h):
@@ -1768,7 +1781,7 @@ def test_str_function_no_return_yields_none(h):
     h.rs_push(handle)
     h.call("parser_eval", max_steps=2_000_000)
     rv = h.read_word(RV)
-    assert h.mpu.memory[rv + 6] == TYPE_NONE
+    assert h.type_of(rv) == TYPE_NONE
 
 
 def test_str_function_with_multiple_kwargs(h):
@@ -2082,7 +2095,7 @@ def test_attribute_assignment_returns_none(h):
     h.rs_push(handle)
     h.call("parser_eval", max_steps=2_000_000)
     rv = h.read_word(RV)
-    assert h.mpu.memory[rv + 6] == TYPE_NONE
+    assert h.type_of(rv) == TYPE_NONE
 
 
 def test_method_can_mutate_unrelated_global(h):
@@ -2141,8 +2154,8 @@ def test_return_at_top_level_ends_the_source(h):
     h.rs_push(handle)
     h.call("parser_eval", max_steps=2_000_000)
     rv = h.read_word(RV)
-    assert h.mpu.memory[rv + 6] == 0x20  # TYPE_INT
-    assert h.read_word(rv) == 42
+    assert h.type_of(rv) == 0x20  # TYPE_INT
+    assert h.int_of(rv) == 42
     assert h.mpu.memory[0x0400] != 0x37  # the PRINT 7 did not run
     assert h.mpu.memory[FLOW] == 0
 
@@ -2220,7 +2233,7 @@ def test_list_slice_returns_new_list_type(h):
     h.rs_push(handle)
     h.call("parser_eval", max_steps=2_000_000)
     rv = h.read_word(RV)
-    assert h.mpu.memory[rv + 6] == TYPE_LIST
+    assert h.type_of(rv) == TYPE_LIST
 
 
 def test_tuple_slice_preserves_tuple_type(h):
@@ -2231,7 +2244,7 @@ def test_tuple_slice_preserves_tuple_type(h):
     h.rs_push(handle)
     h.call("parser_eval", max_steps=2_000_000)
     rv = h.read_word(RV)
-    assert h.mpu.memory[rv + 6] == TYPE_TUPLE
+    assert h.type_of(rv) == TYPE_TUPLE
 
 
 def test_tuple_slice_values(h):
@@ -4450,7 +4463,7 @@ def test_key_returns_none_when_buffer_empty(h):
     h.rs_push(handle)
     h.call("parser_eval", max_steps=2_000_000)
     rv = h.read_word(RV)
-    assert h.mpu.memory[rv + 6] == TYPE_NONE  # H_TYPE
+    assert h.type_of(rv) == TYPE_NONE  # H_TYPE
 
 
 def test_key_returns_str_when_key_available(h):
@@ -4577,7 +4590,7 @@ def test_input_caps_at_64(h):
     h.rs_push(handle)
     h.call("parser_eval", max_steps=10_000_000)
     rv = h.read_word(RV)
-    assert (h.read_word(rv) | (h.read_word(rv + 2) << 16)) == 64
+    assert h.int_of(rv) == 64
 
 
 

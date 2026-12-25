@@ -133,7 +133,7 @@ def test_neg32768_min_signed_short(h):
 def test_returns_type_str(h):
     from conftest import TYPE_STR
     _bytes, handle = run_to_str_and_handle(h, [0x2A])  # 42
-    assert h.mpu.memory[handle + H_TYPE] == TYPE_STR
+    assert h.type_of(handle) == TYPE_STR
 
 
 # --- GC pressure: allocate many temporaries during conversion -----------------
