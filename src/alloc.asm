@@ -50,6 +50,7 @@
 // alloc_init — reset allocator pointers, free list, and reserved list.
 // -----------------------------------------------------------------------------
 alloc_init:
+    jsr tok_cache_clear                // PROTOTYPE: a new heap has no streams
     lda HEAP_BASE                      // data floor (admiral.asm _heap_apply)
     sta NEXT_DATA
     lda HEAP_BASE+1

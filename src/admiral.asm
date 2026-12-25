@@ -257,6 +257,7 @@ _ha_view: .byte GFX_HIRES, $06, COLOR_FG
 #import "keyboard.asm"
 #import "print.asm"
 #import "lexer.asm"
+#import "tokstream.asm"
 #import "int_parse.asm"
 #import "scope.asm"
 #import "rnd.asm"

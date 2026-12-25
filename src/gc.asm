@@ -521,6 +521,7 @@ _gcc_done:
 // it's a no-op.
 // -----------------------------------------------------------------------------
 gc_collect:
+    jsr tok_cache_clear          // PROTOTYPE: streams that do not run are garbage
     jsr gc_mark
     jsr gc_sweep
 

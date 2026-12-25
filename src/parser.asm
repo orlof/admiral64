@@ -1262,24 +1262,39 @@ _infix_lhs:
 // pointer in W2 (_lex_span_w2, which nud_float shares). The lexer is advanced
 // before returning.
 // -----------------------------------------------------------------------------
-nud_bin:
-    ldx #1
-    .byte $2C                     // BIT abs: skip the ldx
-nud_hex:
-    ldx #4
-    .byte $2C
+// PROTOTYPE (token stream): the literals are in the stream as values.
+// nud_int — TK_INT: the two bytes are the small INT's value word.
 nud_int:
-    ldx #0
-    jsr _lex_span_w2
-    jsr int_parse                 // RV = handle
-    jmp lexer_next                // advance past the token
+    ldy #0
+    lda (LEX_TOKEN_START),y
+    sta RV
+    iny
+    lda (LEX_TOKEN_START),y
+    sta RV+1
+    jmp lexer_next
 
-// nud_float — the current TK_FLOAT_LIT span as a TYPE_FLOAT: the text goes to
-// FIN as it lies in the source (float_parse, str_to_float.asm) — no string
-// is made of it and no frame built.
+// nud_hex — TK_HEX: the four bytes of a wide INT.
+nud_bin:
+nud_hex:
+    ldy #3
+!:
+    lda (LEX_TOKEN_START),y
+    sta B0,y
+    dey
+    bpl !-
+    ldx #B0
+    jsr alloc_int_box             // RV = the handle
+    jmp lexer_next
+
+// nud_float — TK_FLOAT_LIT: the five packed bytes into a fresh TYPE_FLOAT.
 nud_float:
-    jsr _lex_span_w2
-    jsr float_parse               // RV = TYPE_FLOAT
+    jsr _fp_alloc                 // RV, W2 = its payload (the stream may move:
+    ldy #4                        // the span is read after)
+!:
+    lda (LEX_TOKEN_START),y
+    sta (W2),y
+    dey
+    bpl !-
     jmp lexer_next
 
 // W2 = LEX_TOKEN_START; A = the token's length (a literal does not span 256
@@ -2652,17 +2667,10 @@ _attr_assign:
 //        token, the current one. A = the rbp (bit 7: see _attr_assign).
 _name_assign:
     pha                          // the rbp: decides the assignment's value
-    sec
-    lda LEX_END
-    sbc W2
+    lda tk_name
     pha
-    lda LEX_END+1
-    sbc W2+1
-    pha
-    lda B0
-    pha
-    lda B1
-    pha
+    lda tk_name+1
+    pha                          // the name's constant waits
     cpx #TK_ASSIGN
     beq _nn_as_plain
     // `NAME op= expr`: the name's value is the left operand of led_<op>.
@@ -2682,20 +2690,10 @@ _nn_as_plain:
 _nn_as_store:
     jsr rs_push_rv               // RS: [value] / [obj, value]
     pla
-    sta B1
+    sta tk_name+1
     pla
-    sta B0
-    pla
-    sta W2+1
-    pla
-    sta W2
-    sec
-    lda LEX_END
-    sbc W2
-    sta W2
-    lda LEX_END+1
-    sbc W2+1
-    sta W2+1                     // W2 = the name's bytes
+    sta tk_name
+    jsr _name_w2                 // W2 / B0:B1 = the name's bytes
     lda #0
     sta B6                       // dict_find: a string key, by its bytes
     pla
@@ -2748,71 +2746,20 @@ _nn_as_attr_new:
     jmp _nn_as_set
 
 _nn_lazy:
-    // A TYPE_NAME object with the span's bytes: `eval` reads the name
-    // through it, `assign` binds it.
-    jsr _span_str_box
-    ldy #H_TYPE
-    lda #TYPE_NAME
-    sta (RV),y
-    rts
-
-// _name_span — the current token (a name) as a span, then lexer_next.
-//   out: W2 = its first byte, B0:B1 = its length.
-_name_span:
-    sec
-    lda LEX_TOKEN_END
-    sbc LEX_TOKEN_START
-    sta B0
-    lda LEX_TOKEN_END+1
-    sbc LEX_TOKEN_START+1
-    sta B1
-    lda LEX_TOKEN_START
-    sta W2
-    lda LEX_TOKEN_START+1
-    sta W2+1
-    jmp lexer_next
-
-// _span_str — a TYPE_STR with the bytes of a span of the source that lies
-// before the current token.
-//   in:  W2 = first byte, B0:B1 = length.
-//   out: RV = the string. clobbers: A, X, Y, W0, W2, W3, GC_DEST.
-// The allocation may compact the heap and move the source, so the span's
-// place is kept as its distance back from the current token, which the gc
-// hook rebases.
-// _span_str_box — the same, always an object.
-_span_str:
-    lda B1
-    bne _span_str_box
-    lda B0
-    cmp #3
-    bcs _span_str_box
-    ldx W2
-    stx GC_DEST
-    ldx W2+1
-    stx GC_DEST+1
-    jmp str_short                // (a name's characters all have a code)
-_span_str_box:
-    sec
-    lda LEX_TOKEN_START
-    sbc W2
-    sta W0
-    lda LEX_TOKEN_START+1
-    sbc W2+1
-    sta W0+1
+    // A TYPE_NAME object with the name's bytes: `eval` reads the name
+    // through it, `assign` binds it. (A copy: the constant is shared.)
     lda B0
     sta ALLOC_SIZE
-    sta W3
     lda B1
     sta ALLOC_SIZE+1
-    sta W3+1                     // W3 = length, for the copy
-    jsr str_alloc                // RV = the string (W/B are left alone)
-    sec
-    lda LEX_TOKEN_START
-    sbc W0
-    sta W2
-    lda LEX_TOKEN_START+1
-    sbc W0+1
-    sta W2+1                     // W2 = the span's bytes again
+    lda #TYPE_NAME
+    sta ALLOC_TYPE
+    jsr alloc
+    jsr _name_w2
+    lda B0
+    sta W3
+    lda B1
+    sta W3+1
     ldy #H_PTR
     clc
     lda (RV),y
@@ -2822,7 +2769,45 @@ _span_str_box:
     lda (RV),y
     adc #0
     sta GC_DEST+1
-    jmp mem_copy_down            // W3 bytes, (W2) → (GC_DEST). RV is kept.
+    jmp mem_copy_down
+
+// _name_span — the current token (a name), then lexer_next.
+//   out: tk_name = its constant, W2 = its first byte, B0:B1 = its length.
+_name_span:
+    ldy #0
+    lda (LEX_TOKEN_START),y
+    sta tk_name
+    iny
+    lda (LEX_TOKEN_START),y
+    sta tk_name+1
+    jsr _name_w2
+    jmp lexer_next
+
+// _name_w2 — W2 / B0:B1 = the bytes of the constant tk_name.
+_name_w2:
+    lda tk_name
+    sta W2
+    lda tk_name+1
+    sta W2+1
+    ldy #H_PTR
+    lda (W2),y
+    tax
+    iny
+    lda (W2),y
+    sta W2+1
+    stx W2
+    jsr _deref_finish_W2
+    sta B0
+    stx B1
+    rts
+
+// _span_str — the name last taken as a TYPE_STR: its constant.
+_span_str:
+    lda tk_name
+    sta RV
+    lda tk_name+1
+    sta RV+1
+    rts
 
 // -----------------------------------------------------------------------------
 // led_assign — TK_ASSIGN binary LED. Right-associative: the RHS is parsed at

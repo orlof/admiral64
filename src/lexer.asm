@@ -88,8 +88,7 @@
 // A short string there becomes an object first (str_box_rs: may collect).
 // Clobbers A, X, Y, W0, W2, W3, RV, GC_DEST.
 // -----------------------------------------------------------------------------
-lexer_init:
-    jsr str_box_rs               // (the pointers below need an object)
+tlex_init:
     ldy #1
     lda (RSP),y
     sta LEX_SRC_HANDLE+1
@@ -128,7 +127,7 @@ lexer_init:
     sta indent_depth
     sta indent_stack
     sta lex_pdepth
-    beq lexer_next               // always: lex the first token
+    beq tlex_next                // always: lex the first token
 
 // -----------------------------------------------------------------------------
 // lexer_advance — the current token must be of kind A (else ERR_SYNTAX);
@@ -136,11 +135,7 @@ lexer_init:
 // lexer_next — scan the next token into LEX_TOKEN_KIND / START / END.
 // Leaf. Clobbers A, X, Y; W0-W3 and B0-B7 are not touched.
 // -----------------------------------------------------------------------------
-lexer_advance:
-    cmp LEX_TOKEN_KIND
-    beq lexer_next
-    jmp panic_syntax             // not the token the grammar wants here
-lexer_next:
+tlex_next:
     // At the end of the source every open block closes: target depth 0.
     jsr _lex_cur
     tax                          // X = the char at LEX_PTR until dispatch
@@ -343,7 +338,7 @@ _lh_newline:
     lda lex_pdepth
     beq !+
     jsr _lex_next_line
-    jmp lexer_next
+    jmp tlex_next
 !:
     jsr _lex_next_line           // X = column of the next content line
     bne _ln_nl_set
@@ -394,91 +389,6 @@ _lex_skip_line:
     rts
 
 // -----------------------------------------------------------------------------
-// _lex_skip_text — from the char at LEX_PTR (a line's first: never the end
-// of the source) to the end of the logical line: the first line end with no
-// `(` or `[` open. Text only — brackets are counted, strings (with their
-// `\` escapes) and comments stepped over, so a bracket inside either does
-// not count.
-//   out: A = that line end (LEX_PTR is on it), or 0 at the end of the source.
-//        Z is NOT valid.
-//   clobbers: X (the brackets open), Y, LEX_TOKEN_END (a string's quote).
-// What the lexer itself would refuse is taken as it comes — a string ends at
-// its line's end at the latest, any other control char is a char like the
-// rest — with one exception: a source that ends with a bracket open is ERR_LEX. Without
-// that an unclosed `[` in an arm that is not taken would quietly swallow the
-// rest of the program (and so would a closer that opens nothing: the count
-// goes below zero and never comes back).
-// Letters, digits and spaces — most of any text — take two or three
-// compares each: skipping a block this way costs 3-15 % more than the plain
-// run to the line end it replaced.
-// -----------------------------------------------------------------------------
-_lex_skip_text:
-    ldx #0
-    jsr _lex_cur
-    bne _lsk_test                // always
-_lsk_open:
-    inx
-    .byte $24                    // BIT zp: skip the dex
-_lsk_close:
-    dex
-_lsk_next:
-    jsr _lex_next_char
-_lsk_test:
-    beq _lsk_end
-    cmp #$2A
-    bcc _lsk_low
-    cmp #$5B                     // [
-    bcc _lsk_next                // digits, capitals, most operators
-    beq _lsk_open
-    cmp #$5D                     // ]
-    beq _lsk_close
-    bne _lsk_next                // always
-_lsk_low:
-    cmp #$20
-    beq _lsk_next
-    cmp #$0A
-    beq _lsk_eol
-    cmp #$0D
-    beq _lsk_eol
-    cmp #$28                     // (
-    beq _lsk_open
-    cmp #$29                     // )
-    beq _lsk_close
-    cmp #$23                     // #
-    beq _lsk_comment
-    cmp #$22                     // "
-    beq _lsk_string
-    cmp #$27                     // '
-    bne _lsk_next
-_lsk_string:
-    sta LEX_TOKEN_END            // the quote that ends it
-!scan:
-    jsr _lex_next_char
-    beq _lsk_end
-    cmp LEX_TOKEN_END
-    beq _lsk_next
-    cmp #$0A
-    beq _lsk_eol                 // not closed on its line
-    cmp #$0D
-    beq _lsk_eol
-    cmp #$5C                     // `\`: whatever follows is no quote
-    bne !scan-
-    jsr _lex_next_char
-    bne !scan-
-_lsk_end:
-    txa                          // A = 0 — unless a bracket is still open
-    bne _lex_panic2
-    rts
-_lsk_comment:
-    jsr _lex_skip_line           // A = the line end, or 0
-    tay
-    beq _lsk_end
-_lsk_eol:
-    cpx #0
-    bne _lsk_next                // inside brackets: white space
-    rts
-
-// -----------------------------------------------------------------------------
 // _lex_set_indent_target — turn a column into a depth.
 //   in:  X = column of the line that follows.
 //   out: indent_depth = LEX_INDENT_TARGET = X = the new depth.
@@ -507,32 +417,6 @@ _lex_set_indent_target:
     stx indent_depth
     stx LEX_INDENT_TARGET
     rts
-
-// -----------------------------------------------------------------------------
-// lexer_skip_block — skip a whole indented block as text.
-//   in:  the current token is the TK_INDENT that opens the block.
-//   out: the lexer is where token-by-token skipping to the matching DEDENT
-//        would have left it: that DEDENT consumed, the token after it current.
-// A block is its logical lines for as long as they start at its depth or
-// deeper; they are measured, not tokenized. (What is skipped is therefore
-// not checked for lexical errors.) A logical line ends at the first line end
-// outside brackets, as it does for lexer_next: _lex_skip_text.
-// Leaf. Clobbers A, X, Y.
-// -----------------------------------------------------------------------------
-lexer_skip_block:
-    jsr _lex_skip_text           // the whole of this logical line
-    tay
-    beq !end+
-    jsr _lex_next_line           // X = column of the next content line
-    bne !set+
-!end:
-    tax                          // the source ended: column 0
-!set:
-    jsr _lex_set_indent_target   // X = its depth
-    cpx LEX_INDENT_CURRENT
-    bcs lexer_skip_block         // as deep as the block or deeper: inside it
-    dec LEX_INDENT_CURRENT       // the block's own DEDENT
-    jmp lexer_next
 
 _lex_panic2:
     jmp panic_lex
@@ -806,161 +690,6 @@ lex_h_hi:
     .byte >(_lh_comment - 1), >(_lh_letter - 1), >(_lh_digit - 1), >(_lh_dot - 1)
 
 // -----------------------------------------------------------------------------
-// lexer_get_token_as_string — the current token's span as a fresh TYPE_STR.
-//   out: RV = the string. For TK_STR the escape sequences are decoded (the
-//        span has no quotes); every other kind is copied byte for byte.
-//
-// No V4' frame and nothing of the W/B file is used: the scratch is ALLOC_SIZE /
-// ALLOC_TYPE (free once the allocation is made), GC_DEST and RV2. Clobbers
-// A, X, Y and RV2. The one allocation comes first and may compact the heap;
-// the `gc_collect` hook rebases the LEX_* pointers, so the span is read from
-// them only after it. Nothing allocates after that, so RV needs no rooting
-// here — the caller roots it as usual.
-// -----------------------------------------------------------------------------
-lexer_get_token_as_string:
-    // Span length. A pointer difference: compaction does not change it.
-    sec
-    lda LEX_TOKEN_END
-    sbc LEX_TOKEN_START
-    sta ALLOC_SIZE
-    lda LEX_TOKEN_END+1
-    sbc LEX_TOKEN_START+1
-    sta ALLOC_SIZE+1
-    bne _lgts_alloc
-    lda ALLOC_SIZE
-    cmp #3
-    bcs _lgts_alloc
-    // Two characters at most: a short string, unless it is an escape.
-    ldy LEX_TOKEN_START
-    sty GC_DEST
-    ldy LEX_TOKEN_START+1
-    sty GC_DEST+1
-    jsr str_short
-    bcc _lgts_alloc
-    ldx LEX_TOKEN_KIND
-    cpx #TK_STR
-    bne _lgts_short
-    ldy ALLOC_SIZE
-    beq _lgts_short
-    ldy #0
-    lda (LEX_TOKEN_START),y
-    cmp #$5C                     // (one cannot start at the second)
-    beq _lgts_alloc
-_lgts_short:
-    rts
-_lgts_alloc:
-    jsr str_alloc                // RV = the string, O_LEN = the span length
-
-    // GC_DEST = its payload.
-    ldy #H_PTR
-    clc
-    lda (RV),y
-    adc #O_HEADER
-    sta GC_DEST
-    iny
-    lda (RV),y
-    adc #0
-    sta GC_DEST+1
-
-    lda LEX_TOKEN_KIND
-    cmp #TK_STR
-    beq _lgts_walk
-    ldx ALLOC_SIZE+1
-    bne _lgts_walk               // 256 bytes or more: the general loop
-    // A name or a number, the common case: one short copy.
-    ldy ALLOC_SIZE
-    beq !done+
-!:
-    dey
-    lda (LEX_TOKEN_START),y
-    sta (GC_DEST),y
-    tya
-    bne !-
-!done:
-    rts
-
-// The general loop: RV2 walks the span up to LEX_TOKEN_END, ALLOC_SIZE counts
-// the bytes written (its low byte is the index from GC_DEST, whose high byte
-// steps a page at a time). An escape turns 2-4 source bytes into one, so the
-// string was allocated at the span's length and gets its real O_LEN at the
-// end. Only a TK_STR span can hold a backslash.
-_lgts_walk:
-    lda LEX_TOKEN_START
-    sta RV2
-    lda LEX_TOKEN_START+1
-    sta RV2+1
-    lda #0
-    sta ALLOC_SIZE
-    sta ALLOC_SIZE+1
-_lgts_loop:
-    lda RV2
-    cmp LEX_TOKEN_END
-    bne !+
-    lda RV2+1
-    cmp LEX_TOKEN_END+1
-    beq _lgts_done
-!:
-    jsr _lgts_get
-    cmp #$5C                     // '\'
-    bne _lgts_put
-    jsr _lgts_get                // the escape char — validated by _lh_string
-    jsr _lex_esc_find
-    lda _lex_esc_val,x
-    dex
-    bpl _lgts_put                // every escape but \X (index 0)
-    jsr _lgts_nibble
-    asl
-    asl
-    asl
-    asl
-    sta ALLOC_TYPE               // scratch
-    jsr _lgts_nibble
-    ora ALLOC_TYPE
-_lgts_put:
-    ldy ALLOC_SIZE
-    sta (GC_DEST),y
-    inc ALLOC_SIZE
-    bne _lgts_loop
-    inc GC_DEST+1
-    inc ALLOC_SIZE+1
-    bne _lgts_loop               // always (a span is shorter than 64 KB)
-_lgts_done:
-    ldy #H_PTR+1                 // GC_DEST = the string's block
-    lda (RV),y
-    sta GC_DEST+1
-    dey
-    lda (RV),y
-    sta GC_DEST
-    lda ALLOC_SIZE               // Y = 0 = O_LEN
-    sta (GC_DEST),y
-    iny
-    lda ALLOC_SIZE+1
-    sta (GC_DEST),y
-    jmp str_norm                 // (escapes: it may have become a short one)
-_lgts_rts:
-    rts
-
-// _lgts_get — A = the next source byte; RV2 += 1. Keeps X.
-_lgts_get:
-    ldy #0
-    lda (RV2),y
-    inc RV2
-    bne !+
-    inc RV2+1
-!:
-    rts
-
-// _lgts_nibble — the next source byte as a hex digit: A = 0..15.
-_lgts_nibble:
-    jsr _lgts_get
-    cmp #$41                     // 'A'
-    bcc !digit+
-    adc #8                       // C = 1: 'A' + 9 has low nibble $A
-!digit:
-    and #$0F
-    rts
-
-// -----------------------------------------------------------------------------
 // _lex_to_offsets / _lex_from_offsets — turn the four payload pointers
 // LEX_PTR, LEX_END, LEX_TOKEN_START, LEX_TOKEN_END into offsets from the
 // source's payload address and back. The address is read from the handle each
@@ -1033,7 +762,7 @@ _lex_from_offsets:
 // -----------------------------------------------------------------------------
 .label LEX_ZP_N   = LEX_INDENT_CURRENT + 1 - LEX_SRC_HANDLE
 .label LEX_AUX_N  = INDENT_STACK_MAX + 2
-.label LEX_SNAP_N = LEX_ZP_N + LEX_AUX_N
+.label LEX_SNAP_N = LEX_ZP_N + 1           // + lex_pdepth: the stream has no indent state
 
 lexer_save:
     lda #LEX_SNAP_N
@@ -1041,7 +770,7 @@ lexer_save:
     jsr _lex_to_offsets
     ldy #LEX_SNAP_N - 1
 !:
-    lda indent_stack - LEX_ZP_N,y
+    lda lex_pdepth - LEX_ZP_N,y
     sta (FSP),y
     dey
     cpy #LEX_ZP_N
@@ -1069,7 +798,7 @@ lexer_reload:
     ldy #LEX_SNAP_N - 1
 !:
     lda (FSP),y
-    sta indent_stack - LEX_ZP_N,y
+    sta lex_pdepth - LEX_ZP_N,y
     dey
     cpy #LEX_ZP_N
     bcs !-
