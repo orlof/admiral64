@@ -671,6 +671,25 @@ _sfor_push_w3:
 // Statement context, no frame.
 // -----------------------------------------------------------------------------
 _sft:
+    // Name cache: a plain name as the target is the name token just parsed
+    // (tk_name is its constant).
+    jsr rs_peek_w0
+    ldy #H_TYPE
+    lda (W0),y
+    cmp #TYPE_NAME
+    bne !+
+    lda W0
+    sta for_tgt
+    lda W0+1
+    sta for_tgt+1
+    lda tk_name
+    sta for_key
+    lda tk_name+1
+    sta for_key+1
+    lda #$FF
+    sta for_off
+    sta for_off+1
+!:
     jsr lexer_next                  // consume `=`
     jsr _sft_int                    // RV = START
     jsr rs_dup                      // RS: [target, target]
@@ -708,13 +727,16 @@ _sft_test_rs:                       // ... or that value on RS top
     ldy #H_SIZE + 1                 // top byte (a BOOL static has a 0 there)
     txa
     eor (W0),y
-    bpl _sft_out                    // above END going up / below going down
+    bmi _sft_body
+    jmp _sft_out                    // above END going up / below going down
                                     // (N = 0: taken as a BREAK — the end)
 _sft_body:
     jsr lexer_reload                // back to the body
     jsr parser_suite
     jsr _loop_flow
-    bne _sft_out                    // BREAK, or RETURN (N = 1)
+    beq !+
+    jmp _sft_out                    // BREAK, or RETURN (N = 1)
+!:
 
     // TARGET = TARGET + STEP. A name bound in the current scope — the usual
     // counter — is read from its entry and the sum goes back into the same
@@ -725,9 +747,46 @@ _sft_body:
     ldy #H_TYPE
     lda (W0),y
     cmp #TYPE_NAME
-    bne _sft_any
+    beq !+
+    jmp _sft_any
+!:
+    lda W0
+    cmp for_tgt
+    bne _sft_search
+    lda W0+1
+    cmp for_tgt+1
+    bne _sft_search
+    // This loop's counter: at the place it was at the last time?
+    lda for_key
+    sta tk_name
+    lda for_key+1
+    sta tk_name+1
+    lda for_off
+    sta tk_off
+    lda for_off+1
+    sta tk_off+1
+    jsr _nc_probe                   // Z = 1: W1 = the block, RV = the place
+    beq _sft_entry
+    jsr name_find                   // (W0 is still the target)
+    bne !+
+    jmp _sft_any
+!:
+    jsr dict_slot                   // the entry's key becomes the constant
+    ldy #O_HEADER
+    lda tk_name
+    sta (W3),y
+    iny
+    lda tk_name+1
+    sta (W3),y
+    lda RV
+    sta for_off
+    lda RV+1
+    sta for_off+1
+    jmp _sft_entry
+_sft_search:
     jsr name_find                   // RV = its entry, W1 = the scope's block
     beq _sft_any                    // not bound here: eval says what it is
+_sft_entry:
     lda RV
     pha
     lda RV+1
@@ -1258,7 +1317,12 @@ _infix_lhs:
 // before returning.
 // -----------------------------------------------------------------------------
 // PROTOTYPE (token stream): the literals are in the stream as values.
-// nud_int — TK_INT: the two bytes are the small INT's value word.
+// nud_int — TK_INT: the two bytes are the handle of the literal's INT, a
+// constant of the unit (tokstream.asm): nothing is parsed and nothing is
+// allocated, however often the literal is met. (TK_HEX / TK_BIN are the
+// text lexer's kinds: the tokenizer turns every base into a TK_INT.)
+nud_hex:
+nud_bin:
 nud_int:
     ldy #0
     lda (LEX_TOKEN_START),y
@@ -1266,19 +1330,6 @@ nud_int:
     iny
     lda (LEX_TOKEN_START),y
     sta RV+1
-    jmp lexer_next
-
-// nud_hex — TK_HEX: the four bytes of a wide INT.
-nud_bin:
-nud_hex:
-    ldy #3
-!:
-    lda (LEX_TOKEN_START),y
-    sta B0,y
-    dey
-    bpl !-
-    ldx #B0
-    jsr alloc_int_box             // RV = the handle
     jmp lexer_next
 
 // nud_float — TK_FLOAT_LIT: the five packed bytes into a fresh TYPE_FLOAT.
@@ -2604,13 +2655,22 @@ _ldot_rts:
 // lazy path allocates, and re-derives it afterwards.
 // -----------------------------------------------------------------------------
 nud_name:
-    jsr _name_span               // W2 / B0:B1 = the name; lexer past it
+    jsr _name_site               // tk_name / tk_off / tk_dist; lexer past it
     jsr _want_lazy               // C = 1: a target; X = the token kind
-    bcs _nn_target
+    bcc !+
+    jsr _name_w2                 // W2 / B0:B1 = the name's bytes
+    ldx LEX_TOKEN_KIND
+    jmp _nn_target
+!:
     cpx #TK_LPAREN
-    bne _nn_read
+    bne _nn_get
     // A call. The builtin table comes first, as it does for a lazy name in
-    // led_lparen: a builtin cannot be shadowed by a variable.
+    // led_lparen: a builtin cannot be shadowed by a variable. This token is
+    // always the callee of a call, and its place is only ever learned below,
+    // after the table said no — so a place that still holds is no builtin.
+    jsr _nc_probe
+    beq _nn_val
+    jsr _name_w2
     ldx B1
     bne _nn_read                 // 256 characters: not a builtin
     ldx B0
@@ -2624,7 +2684,136 @@ nud_name:
     ldx #>BUILTIN_FN
     jmp _rv_set_ax
 _nn_read:
-    jmp scope_find               // RV = value; ERR_NAME if unbound
+    jmp _nn_find
+
+// _nn_get — the value of the name tk_name: from the place its token remembers
+// in the current scope when the name is still there (_nc_probe: ~110 cycles,
+// no search), else by scope_find — and a hit in the current scope is
+// remembered (_nc_learn).
+//   in:  tk_name, tk_off, tk_dist (_name_site).   out: RV = the value.
+_nn_get:
+    jsr _nc_probe                // Z = 1: W3 = the entry
+    bne !+
+_nn_val:
+    ldy #O_HEADER + 2
+    lda (W3),y
+    sta RV
+    iny
+    lda (W3),y
+    sta RV+1
+    rts
+!:
+    jsr _name_w2
+_nn_find:                        // W2 / B0:B1 = the name's bytes
+    jsr scope_find               // RV = value; ERR_NAME if unbound.
+                                 // RV2 = the dict it was in, W1 = that dict's
+                                 // block, W3 = the entry
+    lda RV2
+    cmp CURRENT_SCOPE
+    bne _nn_rts
+    lda RV2+1
+    cmp CURRENT_SCOPE+1
+    bne _nn_rts
+    // Found in the current scope: the entry's key becomes this unit's
+    // constant (the same bytes), so the next read finds it by identity.
+    sec
+    lda W3
+    sbc W1
+    tax
+    lda W3+1
+    sbc W1+1
+    tay                          // Y:X = the place
+    lda RV
+    pha
+    lda RV+1
+    pha
+    stx RV
+    sty RV+1
+    jsr _nc_learn
+    pla
+    sta RV+1
+    pla
+    sta RV
+_nn_rts:
+    rts
+
+// _nc_probe — is the name tk_name at the place tk_off of the current scope?
+//   out: Z = 1 yes: W1 = the scope's block, RV = the place, W3 = the entry
+//        (key at O_HEADER, value at O_HEADER + 2). Z = 0: no.
+//   clobbers: A, Y, W1, W3, RV. Nothing else.
+// The key must be the constant itself: an object this unit keeps alive, so
+// the same handle is the same bytes. The place must be inside the dict's
+// length — what lies past it is stale.
+_nc_probe:
+    ldy #H_PTR
+    lda (CURRENT_SCOPE),y
+    sta W1
+    iny
+    lda (CURRENT_SCOPE),y
+    sta W1+1
+    ldy #O_LEN
+    lda (W1),y
+    asl
+    sta W3
+    iny
+    lda (W1),y
+    rol
+    sta W3+1                     // the bytes in use
+    lda tk_off
+    cmp W3
+    lda tk_off+1
+    sbc W3+1
+    bcs _nc_no
+    clc
+    lda tk_off
+    sta RV
+    adc W1
+    sta W3
+    lda tk_off+1
+    sta RV+1
+    adc W1+1
+    sta W3+1
+    ldy #O_HEADER
+    lda (W3),y
+    cmp tk_name
+    bne _nc_rts
+    iny
+    lda (W3),y
+    cmp tk_name+1
+_nc_rts:
+    rts
+_nc_no:
+    lda #1
+    rts
+
+// _nc_learn — the entry at the place RV of the dict whose block is W1 holds
+// the name tk_name: its key becomes the constant, and the name's token
+// remembers the place.
+// _nc_note — the token alone (a name about to be inserted at RV).
+//   clobbers: A, Y, W3. RV and W1 are kept.
+_nc_learn:
+    jsr dict_slot                // W3 = the entry
+    ldy #O_HEADER
+    lda tk_name
+    sta (W3),y
+    iny
+    lda tk_name+1
+    sta (W3),y
+_nc_note:
+    sec
+    lda LEX_END
+    sbc tk_dist
+    sta W3
+    lda LEX_END+1
+    sbc tk_dist+1
+    sta W3+1                     // the token's operand
+    ldy #2
+    lda RV
+    sta (W3),y
+    iny
+    lda RV+1
+    sta (W3),y
+    rts
 
 // A target. `NAME = expr` and `NAME op= expr` — when this expression takes
 // the assignment (rbp below LBP_ASSIGN; led_assign / led_augass would be the
@@ -2667,6 +2856,10 @@ _name_assign:
     pha
     lda tk_name+1
     pha                          // the name's constant waits
+    lda tk_dist
+    pha
+    lda tk_dist+1
+    pha                          // and its token's place
     cpx #TK_ASSIGN
     beq _nn_as_plain
     // `NAME op= expr`: the name's value is the left operand of led_<op>.
@@ -2674,7 +2867,7 @@ _name_assign:
     sta _nn_as_jsr+1
     lda augass_hi,x
     sta _nn_as_jsr+2
-    jsr scope_find               // RV = the value (ERR_NAME if unbound)
+    jsr _nn_get                  // RV = the value (ERR_NAME if unbound)
     jsr rs_push_rv
 _nn_as_jsr:
     jsr $0000                    // → led_<op>: parses the RHS; RV = result
@@ -2686,24 +2879,56 @@ _nn_as_plain:
 _nn_as_store:
     jsr rs_push_rv               // RS: [value] / [obj, value]
     pla
+    sta tk_dist+1
+    pla
+    sta tk_dist
+    pla
     sta tk_name+1
     pla
     sta tk_name
+    pla
+    sta B7                       // B7 = the rbp again (dict_find keeps it)
+    bmi _nn_as_obj_w2
+    // The place the token remembers, if the name is still there.
+    sec
+    lda LEX_END
+    sbc tk_dist
+    sta W3
+    lda LEX_END+1
+    sbc tk_dist+1
+    sta W3+1
+    ldy #2
+    lda (W3),y
+    sta tk_off
+    iny
+    lda (W3),y
+    sta tk_off+1
+    jsr _nc_probe                // Z = 1: W1 = the block, RV = the place
+    bne !+
+    jsr dict_put_rs              // the value into the entry
+    jmp _assign_rv
+!:
     jsr _name_w2                 // W2 / B0:B1 = the name's bytes
     lda #0
     sta B6                       // dict_find: a string key, by its bytes
-    pla
-    sta B7                       // B7 = the rbp again (dict_find keeps it)
-    bmi _nn_as_obj
     lda CURRENT_SCOPE
     sta W0
     lda CURRENT_SCOPE+1
     sta W0+1                     // W0 = the dict: the scope
     jsr dict_find                // keeps W2, B0, B1
     beq _nn_as_new
+    jsr _nc_learn                // remembered for the next time
     jsr dict_put_rs              // the value into the entry
     jmp _assign_rv
+_nn_as_obj_w2:
+    pha
+    jsr _name_w2
+    lda #0
+    sta B6
+    pla
+    jmp _nn_as_obj
 _nn_as_new:
+    jsr _nc_note                 // it will be at RV, under this constant
     lda RV
     pha
     lda RV+1
@@ -2766,6 +2991,32 @@ _nn_lazy:
     adc #0
     sta GC_DEST+1
     jmp mem_copy_down
+
+// _name_site — the current token, a name read or bound in a scope, then
+// lexer_next.
+//   out: tk_name = its constant, tk_off = the place its token remembers,
+//        tk_dist = the token's operand, back from LEX_END. No W/B register.
+_name_site:
+    ldy #0
+    lda (LEX_TOKEN_START),y
+    sta tk_name
+    iny
+    lda (LEX_TOKEN_START),y
+    sta tk_name+1
+    iny
+    lda (LEX_TOKEN_START),y
+    sta tk_off
+    iny
+    lda (LEX_TOKEN_START),y
+    sta tk_off+1
+    sec
+    lda LEX_END
+    sbc LEX_TOKEN_START
+    sta tk_dist
+    lda LEX_END+1
+    sbc LEX_TOKEN_START+1
+    sta tk_dist+1
+    jmp lexer_next
 
 // _name_span — the current token (a name), then lexer_next.
 //   out: tk_name = its constant, W2 = its first byte, B0:B1 = its length.
