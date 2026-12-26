@@ -3044,6 +3044,17 @@ _name_span:
 // _name_w2 — W2 / B0:B1 = the bytes of the constant tk_name.
 _name_w2:
     lda tk_name
+    lsr
+    bcc !+
+    ldx #W2                      // a short string: its bytes in SS_BUF
+    ldy tk_name
+    lda tk_name+1
+    jsr short_unpack
+    sta B0
+    stx B1
+    rts
+!:
+    lda tk_name
     sta W2
     lda tk_name+1
     sta W2+1

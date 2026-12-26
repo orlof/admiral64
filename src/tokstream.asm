@@ -227,6 +227,7 @@ _tk_oom:
     jmp panic_oom
 tokenize:
     preamble_args(1)
+    jsr str_box_rs               // (a short string: the lexer needs an object)
     jsr tlex_init                // the text lexer, on RS top
     jsr rs_peek_w0
     jsr deref_W0_to_W2           // A:X = the length
@@ -369,6 +370,17 @@ _tk_name:
     bcc !+
 _tk_long:
     jmp panic_lex                // a name of 254 chars or more
+!:
+    // One or two characters: the name is a short string, a word in the
+    // stream with no object behind it (a name's characters all have a code).
+    cmp #3
+    bcs !+
+    ldx LEX_TOKEN_START
+    stx GC_DEST
+    ldx LEX_TOKEN_START+1
+    stx GC_DEST+1
+    jsr str_short
+    bcs _tk_name_emit
 !:
     jsr _tk_setw2
     jsr _tk_find                 // Z clear: RV = the constant
@@ -593,7 +605,12 @@ _tks_done:
     adc #0
     sta GC_DEST+1
     jsr mem_copy_down
+    jsr str_norm                 // a short string is a word: no constant
+    lda RV
+    lsr
+    bcs !+
     jsr _tk_add
+!:
     lda #TK_STR
     jmp _tk_const
 
@@ -719,7 +736,8 @@ _tc_lookup:
     lda RV
     lsr
     and #$1C
-    adc #O_HEADER                // (C = 0 or 1: RV is even, bit 0 was 0)
+    clc
+    adc #O_HEADER
     tay
     lda (GC_DEST),y
     cmp RV
