@@ -47,6 +47,17 @@ Ohjelmat, joita `make profile` ei sisällä (sykliä, base → uusi):
 | vain pitkiä nimiä (8–9 merkkiä) | 1 572 518 | 1 613 063 | +3 % |
 | `FOR I=9000 TO 9099` | 801 510 | 877 503 | +9 % |
 
+Esimerkkiohjelmat (`examples/`, sykliä lataus mukaan lukien, samat syötteet, sama ruutu tai kuva molemmilla):
+
+| Ohjelma | base | uusi | | keräyksiä |
+|---|---|---|---|---|
+| ASM (7 käskyn rutiini) | 11 344 561 | 10 391 645 | -8,4 % | 4 → 1 |
+| NEURON (10 kierrosta 100:sta) | 6 714 997 | 6 270 326 | -6,6 % | 3 → 3 |
+| MASTER (10 arvausta) | 9 091 223 | 8 562 169 | -5,8 % | 1 → 0 |
+| MCDEMO | 5 291 581 | 5 046 508 | -4,6 % | 2 → 1 |
+| LESS (HELP-teksti) | 4 452 941 | 4 282 940 | -3,8 % | 0 → 0 |
+| GUESS (puolitushaku) | 341 262 | 320 774 | -6,0 % | 0 → 0 |
+
 Keon käyttö, tavua (kahvat + data):
 
 | Sisältö | base | uusi |
