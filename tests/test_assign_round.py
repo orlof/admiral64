@@ -70,7 +70,7 @@ def test_no_lazy_object_is_left_in_the_scope(h):
         blk = h.read_word(keys[0] + H_PTR)
         assert h.read_word(blk + O_LEN) == 4
         assert bytes(h.read_bytes(blk + O_HEADER, 4)) == b"NAME"
-        assert h.type_of(name) == TYPE_NAME      # the target is as it was
+        assert h.mpu.memory[name + H_TYPE] == TYPE_NAME      # the target is as it was
 
 
 def test_for_target_is_bound_once_and_reused(h, built):

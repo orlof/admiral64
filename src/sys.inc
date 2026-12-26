@@ -31,8 +31,8 @@
 .const SYSD_NONE  = SYSD_BASE + 0    // .word NONE   (statics.asm)
 .const SYSD_TRUE  = SYSD_BASE + 2    // .word TRUE
 .const SYSD_FALSE = SYSD_BASE + 4    // .word FALSE
-.const SYSD_INT0  = SYSD_BASE + 6    // the value word of 0
-.const SYSD_INT1  = SYSD_BASE + 8    // the value word of 1
+.const SYSD_INT0  = SYSD_BASE + 6    // .word INT_0
+.const SYSD_INT1  = SYSD_BASE + 8    // .word INT_1
                                      // $081A-$081F reserved (zero)
 
 // Kernel root slots: 4 handle words at KROOTS (fixed RAM, zeroed at boot)
@@ -155,10 +155,9 @@
 .const SYS_TASK_CUR             = SYS_TAB + 3*49  // → A = the running task's index, 0 or 1 (leaf)
 .const SYS_CONSOLE              = SYS_TAB + 3*50  // does nothing: every task has its console (a
                                                   //  plugin once asked for one here). Slot kept.
-.const SYS_ARG_INT              = SYS_TAB + 3*51  // an integer argument: the value word at the ZP
+.const SYS_ARG_INT              = SYS_TAB + 3*51  // an integer argument: the handle at the ZP
                                                   //  address X (W1, W2, W3, B0, B2, B4 — as the
                                                   //  call passed it) becomes the low 16 bits of
-                                                  //  the INT it stands for; ERR_TYPE unless an
-                                                  //  INT. → A = the low byte, X = X + 2 (the next
+                                                  //  its INT; ERR_TYPE unless an INT. → A = the low byte, X = X + 2 (the next
                                                   //  argument). Clobbers Y, RV. No allocation.
 .const SYS_TAB_END              = SYS_TAB + 3*52  // = $08BC (kernel code start)

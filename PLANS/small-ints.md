@@ -1,69 +1,9 @@
 # Pienet kokonaisluvut suoraan paikassa (tagged immediates)
 
-Tila: **toteutettu 2026-12-25** (vaiheet 0, 1 ja 2; työpuussa, lähtötila commit `314d72f`). Alla ensin toteutuksen yhteenveto ja mittaukset, sen jälkeen alkuperäinen suunnitelma sellaisenaan — sen tavu- ja sykliluvut ovat arvioita, ja kohdat, joissa toteutus poikkeaa, on lueteltu yhteenvedossa.
+Tila 2026-12-26: **toteutettu haarassa `feature/short-int-short-str`; ei kuulu haaraan `feature/baseline`**, jonka ydin on ilman tätä optimointia. Alla suunnitelma sellaisena kuin se kirjattiin ennen toteutusta.
 
-## Toteutus
-
-### Päätökset (käyttäjältä 2026-12-25)
-
-1. **Plugin-argumentit kulkevat arvosanoina** (ei kahvoitusta jakelijassa). ABI muuttui: uusi hyppytaulun paikka 51 `SYS_ARG_INT` (`$08B9`), grafiikkapluginit muutettu ja käännetty uudelleen.
-2. **`5 IS 5` on `TRUE` ja `ID(5)` on 11** — hyväksytty.
-3. **Levyformaatti muuttui samassa muutoksessa.**
-
-### Mitä tehtiin
-
-- **Arvosana**: `0` = tyhjä, parillinen = kahva, pariton = pieni luku `2n + 1` (−16384…16383). Kaikki kahvat parillisissa osoitteissa: taskialueeseen täytetavu (`TA_IMG`, alueen alapäähän; `TASK_AREA_SIZE` `$192F` → `$1930`), `.align 2` jokaisen staattisen kahvan edessä, `.errorif`it molemmille katoille ja staattisille.
-- **Tyypin luku**: `w0_type` / `w1_type` / `rv_type` / `rs_peek_w0_type` (handle.asm); jokainen tyypinluku arvolle, jonka tyyppiä ei tiedetä, kulkee niiden kautta (parser, assign, dict, print, str, builtins, float, array, val, shell).
-- **Tuottajat**: `alloc_int_x` (+ `alloc_inline_int`, `alloc_int_b0`) valitsee muodon arvon mukaan; `alloc_int_a` / `_sa` ovat aina sanoja, `alloc_int_ax` sana kun X < `$40`. `alloc_int_box` tekee aina kahvan, `alloc_int_zbox` kahvan arvolle 0 (levylatauksen paikanpitäjä). Pieni luku ei kulje `_alloc_tick`in kautta.
-- **Lukijat**: `int_load_a` / `_b`, `int_index_w1_b5b6`, `int_to_unsigned_byte_W0`, `_num_w0_to_fac1` / `_fac2`, `val_truthy`, `val_cmp` (kaksi pientä suoraan sanoina; pieni + kahvallinen INT ilman kehystä `VC_TMP`in kautta), `dict_find`in luotain, keräin (`_gm_visit`, `_gm_slot` ohittavat parittoman sanan).
-- **`INT_0` ja `INT_1` poistettu**; vakiot `SMALL_INT_0` / `SMALL_INT_1` (defs.asm), `SYSD_INT0` / `SYSD_INT1` ovat sanat `$0001` / `$0003`. `INT_MAX` on yhä kahva.
-- **Levy**: REF 0 = seuraavan tietueen olio, pariton = pieni luku sellaisenaan, 2 / 4 / 6 = `NONE` / `FALSE` / `TRUE`, `2n` = listan alkio `n − 1` (ensimmäinen tietue on REF 8). `SAVE` kirjoittaa INT-tietueen vain alueen ulkopuoliselle luvulle; `LOAD` hyväksyy minkä tahansa arvon INT-tietueessa. Yhden STR- tai CODE-tietueen virta on tavulleen sama kuin ennen, joten `tools/pack_str_record.py` ja `tools/build_plugin.py` eivät muuttuneet (toisin kuin suunnitelma oletti) ja vanhat ohjelma- ja plugin-tiedostot latautuvat; säiliöitä tai lukuja sisältävät vanhat tiedostot eivät.
-- **Pluginit**: `arg_int_x` (int_util.asm) = `SYS_ARG_INT`: X = argumenttirekisterin ZP-osoite, sana korvataan luvun 16 alimmalla bitillä (kumpi tahansa muoto), A = alatavu, X += 2 (peräkkäiset argumentit peräkkäisillä kutsuilla), muu kuin INT on `ERR_TYPE`, ei varauksia. `SYS_TAB_END` `$08B9` → `$08BC`, BASIC-tynkä `SYS2236`. Kahdeksan grafiikkapluginia (`plugins/gfx/*`) lukevat argumenttinsa sen kautta; SORT ja EDIT tarkistavat sanan bitin 0 ennen `H_TYPE`n lukua (suunnitelma väitti, ettei niitä tarvitse muuttaa: `S(5)` ja `E(5)` olisivat lukeneet tyypin nollasivulta).
-- **Vaihe 2**: `int_add` ja `int_sub` laskevat kaksi paritonta sanaa purkamatta (V → pitkä polku), `led_plus` hyppää kahdelle pienelle suoraan `int_add`iin, `num_pair` palaa heti kahdelle pienelle. **Ei tehty, mittauksen perusteella:** `nud_int`in oikopolku (literaali maksaa 566 sykliä, josta muodon valinta alle 100; `count`-ohjelmassa 0,2 % sykleistä) ja laskuri-`FOR`in oma yhteenlasku (`int_add` on pikapolun jälkeen 108 sykliä kierrosta kohden, 1,0 % `count`in sykleistä).
-
-### Tarkistuslistan löydökset
-
-- "Ylätavu 0 = tyhjä" -testejä löytyi keräimestä (`_gm_visit`) ja levyn `_dk_visit`istä; molemmat testaavat nyt parittomuuden ensin. Sanat `$0001`…`$00FF` on testattu säiliöiden paikoissa ja keräimen yli (`test_the_collector_leaves_page_zero_alone`: nollasivulle ei kirjoiteta merkkibittiä).
-- INT-kahvan muokkaus paikallaan: vain levylatauksen paikanpitäjä (`_dld_morph`) → `alloc_int_zbox`. `disk_deserialize` pitää juuren arvosanan HW-pinossa (se voi olla pieni luku, jolla ei ole listapaikkaa).
-- Laskuri-`FOR`in askeleen etumerkki luettiin kahvan `H_SIZE+1`:stä: pienelle luvulle se on sanan ylätavu.
-- `array_merge`n toisen operandin tyyppi ja `stmt_del` / `stmt_for` / `led_dot` / `_llp_framed` / `_llcc`n paluuarvon tarkistus lukivat tyypin suoraan.
-- Testivaljaat: `Harness.make_int` tekee aina kahvan (`alloc_int_box`), `int_word(n)` ytimen normaalimuodon, `int_of(sana)` ja `type_of(sana)` lukevat kumman tahansa muodon; 50 suoraa `H_TYPE`-lukua 19 testitiedostossa vaihdettu `type_of`iin.
-
-### Mitattu
-
-| | ennen (`314d72f`) | nyt |
-|---|---|---|
-| Ydin (`admiral.prg`) | 20 587 t | 21 045 t (**+458 t**; tavoite oli ≤ 300) |
-| Keko tekstikonfiguraatiossa | 36 447 t | 35 988 t (32 kt:n säännön marginaali 3 220 t) |
-| 1000 pienen luvun lista (`MEM()`-erotus) | noin 10 kt | **2 078 t** (isoilla luvuilla 10 942 t) |
-| Testit | 4 070 | 4 446 läpi (uudet: `tests/test_small_ints.py` 366, SORT / EDIT -argumentit) |
-
-Ytimen kasvu rutiineittain (symbolitaulujen erotus): `val_cmp` +111 (josta pieni + kahvallinen INT ilman kehystä noin 60), `int_load_a` / `_b` +56, `arg_int_x` +30, `int_index_w1_b5b6` +37, `int_add` + `int_sub` +76 (vaihe 2), `alloc_int_*` +49, tyyppirutiinit +31, `int_to_unsigned_byte_W0` +18, levy +23, `led_plus` + `num_pair` +18 (vaihe 2), loput alle 10 kukin; `INT_0` / `INT_1` −16. Vaiheen 1 osuus on noin 360 t, vaiheen 2 noin 95 t. Karsittavaa on lähinnä `val_cmp`in sekamuotopolussa (60 t, hinta: `I < 100000` pienellä `I`:llä kulkisi kehystetyn polun kautta, noin +700 sykliä vertailua kohden) — jätetty nopeuden hyväksi.
-
-`make profile` (syklit / keruut), lähtötaso → nyt:
-
-| Ohjelma | ennen | nyt | muutos |
-|---|---|---|---|
-| loop | 2 806 492 / 3 | 2 474 038 / 0 | −11,8 % |
-| vars | 5 549 297 / 6 | 4 796 455 / 0 | −13,6 % |
-| func | 3 314 008 / 3 | 3 091 905 / 1 | −6,7 % |
-| attr | 2 477 214 / 2 | 2 235 049 / 0 | −9,8 % |
-| sub | 2 712 547 / 3 | 2 412 350 / 0 | −11,1 % |
-| call0 | 2 172 743 / 2 | 1 959 450 / 0 | −9,8 % |
-| call2 | 3 132 756 / 3 | 2 870 641 / 1 | −8,4 % |
-| names | 4 110 087 / 3 | 3 797 414 / 0 | −7,6 % |
-| count | 2 452 389 / 0 | 2 355 714 / 0 | −3,9 % |
-| render | 821 281 / 0 | 797 941 / 0 | −2,8 % |
-| target | 3 205 697 / 4 | 3 023 145 / 2 | −5,7 % |
-| member | 3 098 344 / 2 | 2 840 366 / 0 | −8,3 % |
-| bcall | 3 658 192 / 4 | 3 270 339 / 0 | −10,6 % |
-| strm | 2 010 444 / 2 | 1 903 652 / 1 | −5,3 % |
-
-Hyväksymiskriteerit: testisarja läpi ✔; `make` tuottaa levykuvan ✔; VICE-savutesti (x64sc, oikea KERNAL ja 1541-emulaatio: käynnistys, `PRINT`, `IS` / `ID`, `SAVE` / `LOAD`, laskuri-`FOR` alueen rajan yli, HIRES-kirjaston `COLOR` / `DRAW` / `PLOT` / `TEXT` / `SHOW`, SORT, EDIT) ✔; `loop`, `vars`, `count`, `sub`, `attr` 0 keruuta ✔; yksikään ohjelma ei hidastunut ✔; 1000 luvun lista alle 2,2 kt ✔; **ydin kasvoi 458 t, ei ≤ 300 ✘**. VICEssä ei kokeiltu: MC- ja TEXT-kirjastot (samat argumenttirutiinit kuin HIRES; py65-testit `tests/test_gfx.py` kattavat ne), kahden konsolin käyttö.
-
----
-
-Alkuperäinen suunnitelma (kirjattu 2026-12-25 ennen toteutusta; lähtötilana siinä commit `b284891`, ydin 20 712 tavua):
+Tila: **suunnitelma, ei toteutettu** (kirjattu 2026-12-25). Mitään tästä ei ole käännetty tai kokeiltu; tavu- ja sykliluvut ovat arvioita koodin lukemisesta, ellei kohdalla lue "mitattu".
+Lähtötila: commit `b284891`, ydin 20 712 tavua (`$0801`–`$58E6`), 32 kt:n säännön marginaali 3 554 tavua.
 
 ## Miksi
 
@@ -212,8 +152,6 @@ Uudet testit (`tests/test_small_ints.py`): alueen rajat molemmin puolin (−1638
 - **BOOL ja NONE** pysyvät staattisina kahvoina.
 
 ## Avoimet päätökset
-
-(Ratkaistu 2026-12-25: 1 = sana sellaisenaan, 2 = hyväksytään, 3 = samassa muutoksessa. Ks. "Toteutus".)
 
 1. Plugin-argumentit: kahvoitus jakelijassa (ABI säilyy, mutta grafiikkasilmukat roskaavat enemmän kuin nyt) vai sana sellaisenaan (ei varauksia, ABI muuttuu ja grafiikkapluginit käännetään uudelleen)?
 2. `IS` pienille luvuille: hyväksytäänkö arvovertailu (yllä), vai pitääkö `IS`:n olla luvuille virhe tai dokumentoimaton?

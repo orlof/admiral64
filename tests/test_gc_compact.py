@@ -238,7 +238,7 @@ def test_heap_base_need_not_be_on_a_page_boundary(h, odd):
     # nothing live the heap is empty down to it.
     node, lowest = h.read_word(RESERVED_HEAD_ZP), None
     while node:
-        if h.type_of(node) != TYPE_INT:          # (an INT has no block: H_TYPE)
+        if h.mpu.memory[node + 6] != TYPE_INT:          # (an INT has no block: H_TYPE)
             lowest = min(lowest or 0xFFFF, h.read_word(node))
         node = h.read_word(node + 4)
     assert (lowest or h.read_word(NEXT_DATA_ZP)) == base

@@ -117,14 +117,10 @@ entry:
     sts(lv_argc)
     tax
     beq _en_alloc                     // no seed: A / X = 0, the length of no text
-    lda W1                            // an argument is a value word: an odd
-    lsr                               // one is a small INT, not a handle
-    bcs !+
     ldy #H_TYPE
     lda (W1),y
     cmp #TYPE_STR
-    beq !++
-!:
+    beq !+
     jmp SYS_PANIC_TYPE
 !:
     lda W1

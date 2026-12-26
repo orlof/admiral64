@@ -40,7 +40,7 @@ MC_TEXT:
         adc #>(_mt_petscii - MC_TEXT)
         sta B7
 
-        // The integer arguments: their value words → their values.
+        // The integer arguments: their handles → their values.
         ldx #W1
         jsr SYS_ARG_INT              // W1 = col
         jsr SYS_ARG_INT              // W2 = row

@@ -1,11 +1,7 @@
 // -----------------------------------------------------------------------------
 // int_add — fixed 32-bit addition (wraps mod 2^32; no overflow trap).
-//   in:  2 value words on RS — a (deeper), b (top)
-//   out: RV = a + b.
-//
-// Two small INTs — the usual pair — are added as their words, with nothing
-// unpacked: (2a + 1) + (2b + 1) - 1 = 2(a + b) + 1. A sum outside the small
-// range overflows the word (V) and takes the long way, as any other pair.
+//   in:  2 handles on RS — a (deeper), b (top)
+//   out: RV = a + b (inline int).
 // -----------------------------------------------------------------------------
 
 #importonce
@@ -15,27 +11,6 @@
 #import "int_util.asm"
 
 int_add:
-    ldy #2
-    lda (RSP),y                  // a's low byte
-    ldy #0
-    and (RSP),y                  // ... and b's: bit 0 = both small
-    lsr
-    bcc _iadd_long
-    lda (RSP),y
-    eor #1                       // b's word - 1
-    ldy #2
-    clc
-    adc (RSP),y
-    tax
-    dey
-    lda (RSP),y
-    ldy #3
-    adc (RSP),y
-    bvs _iadd_long
-    sta RV+1
-    stx RV
-    jmp rs_drop2
-_iadd_long:
     jsr int_enter2               // a → B0..B3, b → B4..B7; both off RS
     clc
     lda B0

@@ -138,21 +138,20 @@ def test_sort_list_reverse_wraps(hs):
     assert _eval(hs, src) == 1
 
 
-# --- arguments are value words: a small INT is no handle ----------------------------
+# --- arguments of the wrong type ------------------------------------------------------
 
 @pytest.mark.parametrize("arg", ["0", "1", "5", "127", "128", "-1", "70000", "NONE", "1.5"])
 def test_sort_of_a_number_is_a_type_error(hs, arg):
-    """An INT -16384..16383 arrives as an odd word (2n + 1), not as a handle:
-    SORT looks at the word before it reads a type through it."""
+    """SORT takes a string, a list or a tuple; a number is ERR_TYPE."""
     from conftest import load_basic_rom
     from test_regressions import err
     load_basic_rom(hs.mpu)                    # (the float literal)
     assert err(hs, LOADS + "S(%s)\n" % arg) == 0x05
 
 
-def test_sort_small_ints_and_a_small_int_flag(hs):
+def test_sort_ints_across_the_word_range_and_an_int_flag(hs):
     from test_regressions import out
     src = LOADS + ('L=[3,-1,70000,0,127,128,-16384,16383,-70000,1]\nS(L)\nPRINT L[0:5]\nPRINT L[5:]\n'
-                   'S(L,1)\nPRINT L[0:5]\nS(L,0)\nPRINT L[0] IS -70000, L[1] IS -16384\n')
+                   'S(L,1)\nPRINT L[0:5]\nS(L,0)\nPRINT L[0], L[1]\n')
     assert out(hs, src, max_steps=60_000_000) == [
-        "[-70000,-16384,-1,0,1]", "[3,127,128,16383,70000]", "[70000,16383,128,127,3]", "FALSE TRUE"]
+        "[-70000,-16384,-1,0,1]", "[3,127,128,16383,70000]", "[70000,16383,128,127,3]", "-70000 -16384"]

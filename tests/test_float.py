@@ -205,7 +205,7 @@ def run_int_to_float(hfp, payload: list[int]) -> float:
     hfp.call("int_to_float")
     assert hfp.rsp == rsp_initial, "int_to_float violated stack discipline"
     handle = hfp.read_word(RV)
-    assert hfp.type_of(handle) == TYPE_FLOAT
+    assert hfp.mpu.memory[handle + H_TYPE] == TYPE_FLOAT
     return read_float_value(hfp, handle)
 
 
@@ -277,7 +277,7 @@ def run_float_to_int(hfp, value: float) -> list[int]:
     hfp.call("float_to_int")
     assert hfp.rsp == rsp_initial, "float_to_int violated stack discipline"
     handle = hfp.read_word(RV)
-    assert hfp.type_of(handle) == TYPE_INT
+    assert hfp.mpu.memory[handle + H_TYPE] == TYPE_INT
     return read_int(hfp, handle)
 
 
@@ -455,7 +455,7 @@ def run_binop(hfp, op_label: str, left: float, right: float) -> float:
     hfp.call(op_label)
     assert hfp.rsp == rsp_initial, f"{op_label} violated stack discipline"
     handle = hfp.read_word(RV)
-    assert hfp.type_of(handle) == TYPE_FLOAT
+    assert hfp.mpu.memory[handle + H_TYPE] == TYPE_FLOAT
     return read_float_value(hfp, handle)
 
 
@@ -663,7 +663,7 @@ def run_to_str(hfp, value: float) -> str:
     assert hfp.rsp == rsp_initial
     from conftest import TYPE_STR
     handle = hfp.read_word(RV)
-    assert hfp.type_of(handle) == TYPE_STR
+    assert hfp.mpu.memory[handle + H_TYPE] == TYPE_STR
     payload = read_str(hfp, handle)
     return "".join(chr(b) for b in payload)
 
@@ -841,7 +841,7 @@ def test_float_one_static_value(hfp):
 
 def test_float_one_static_type(hfp):
     fo = hfp.sym["FLOAT_ONE"]
-    assert hfp.type_of(fo) == TYPE_FLOAT
+    assert hfp.mpu.memory[fo + H_TYPE] == TYPE_FLOAT
 
 
 # --- Integration: ops chain through stack discipline -------------------------

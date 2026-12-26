@@ -252,11 +252,6 @@
 // W/B file, so the lexer's keyword lookup may use it.
 .const NAME_TAB   = $55   // word
 
-// val_cmp's cell for a small INT it compares with an INT handle: the four
-// value bytes, read through RV / GC_DEST as if they were a handle's. Lives
-// for a few instructions (the PIC cells are dead outside a trampoline).
-.const VC_TMP     = PIC_A // 4 bytes: $57-$5A
-
 // $02D0-$02D7 (unused KERNAL workspace) hold the kernel root slots KROOTS
 // (sys.inc, ABI): 4 handle words the GC marks; slot 0 = SYS.
 
@@ -296,30 +291,6 @@
 .const H_TYPE        = 6   // 1 byte  — pure type tag (no embedded bits)
 .const H_FLAGS       = 7   // 1 byte  — GC state + future bits
 .const SIZEOF_HANDLE = 8
-
-// --- Value words ---------------------------------------------------------------
-// Whatever holds a value — a container's slot, an RS word, RV, a W register —
-// holds one 16-bit word:
-//
-//   0              nothing (an empty slot, an empty root)
-//   even, not 0    a handle: the address of the 8-byte struct above
-//   odd            a small INT, the word itself: 2n + 1 for n = -16384..16383.
-//                  No handle, no allocation, nothing behind it.
-//
-// So every handle is at an even address (the task area's size, the statics'
-// `.align 2`, the `.errorif`s in admiral.asm / statics.asm), and **nothing may
-// read through a value word before it knows the word is a handle**: the type
-// of a value is asked with w0_type / w1_type / rv_type (handle.asm), which
-// answer TYPE_INT for an odd word. An INT that does not fit keeps its 32-bit
-// value in a handle (H_PTR + H_SIZE), as before; every INT is produced by
-// alloc_int_x (alloc.asm), which picks the form, and read by int_load_a / _b
-// (int_util.asm), which take either — so a handle holding a small value is
-// read like any other, but none is made (two equal small INTs are one word:
-// `A IS B`).
-//   pack:   sec / rol lo / rol hi
-//   unpack: lda hi / cmp #$80 / ror hi / ror lo, then the sign into the top
-.const SMALL_INT_0 = $0001   // the word of 0
-.const SMALL_INT_1 = $0003   // the word of 1
 // RES_ANCHOR — the zero-page address that, read as a handle, has
 // RESERVED_HEAD for its H_NEXT. The RESERVED list's links are all written
 // through "the handle before": with the anchor standing in for the handle
@@ -540,15 +511,11 @@
 .const RS_MARGIN   = $40
 .const FS_MARGIN   = $40
 .const TASK_BLOCK_SIZE = TB_FS_SIZE + TB_RS_SIZE                    // $A00
-// The handle table grows down from the area's base, and every handle must be
-// at an even address (an odd value word is a small INT — "Value words"
-// below): the area's size is even. Its parts end at the handle ceiling; the
-// byte that makes the size even (TA_IMG) is the lowest one.
-.const TA_IMG      = (IMG_SIZE + CON_BUF_SIZE) & 1                   // 1
+.const TA_IMG      = 0
 .const TA_CON      = TA_IMG + IMG_SIZE
 .const TA_BLK1     = TA_CON + CON_BUF_SIZE
 .const TA_BLK0     = TA_BLK1 + TASK_BLOCK_SIZE
-.const TASK_AREA_SIZE = TA_BLK0 + TASK_BLOCK_SIZE                   // $1930 = 6448
+.const TASK_AREA_SIZE = TA_BLK0 + TASK_BLOCK_SIZE                   // $192F = 6447
 
 // --- Heap region layout (bump allocator) -------------------------------------
 // With MEM_NORMAL ($34) the entire upper RAM is ours: $A000-$BFFF (under

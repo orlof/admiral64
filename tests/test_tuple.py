@@ -49,7 +49,7 @@ def read_tuple_slot(h, tuple_handle: int, index: int) -> int:
 
 def test_alloc_tuple_sets_type_tag(h):
     handle = h.alloc_tuple(3)
-    assert h.type_of(handle) == TYPE_TUPLE
+    assert h.mpu.memory[handle + H_TYPE] == TYPE_TUPLE
 
 
 def test_alloc_tuple_sets_o_len_to_element_count(h):
@@ -65,7 +65,7 @@ def test_alloc_tuple_h_size_is_header_plus_2N(h):
 
 def test_alloc_tuple_zero_elements(h):
     handle = h.alloc_tuple(0)
-    assert h.type_of(handle) == TYPE_TUPLE
+    assert h.mpu.memory[handle + H_TYPE] == TYPE_TUPLE
     obj = h.read_word(handle + H_PTR)
     assert h.read_word(obj + O_LEN) == 0
 
@@ -230,7 +230,7 @@ def test_tuple_with_null_slot_does_not_crash_gc(h):
     t = h.alloc_tuple(3)  # all slots null
     h.rs_push(t)
     h.call("gc_collect")
-    assert h.type_of(t) == TYPE_TUPLE
+    assert h.mpu.memory[t + H_TYPE] == TYPE_TUPLE
 
 
 def test_partial_fill_traces_only_set_children(h):

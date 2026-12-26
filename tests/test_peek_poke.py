@@ -18,7 +18,7 @@ def _eval_int(h, src: str, max_steps: int = 2_000_000) -> int:
     h.rs_push(handle)
     h.call("parser_eval", max_steps=max_steps)
     rv = h.read_word(RV)
-    return h.int_of(rv)
+    return h.read_word(rv) | (h.read_word(rv + 2) << 16)
 
 
 def test_poke_writes_to_int_address(h):

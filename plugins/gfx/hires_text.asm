@@ -42,7 +42,7 @@ lib_base:
 //   W3 (lo)  = the pen's part of the row (after the string is dereferenced).
 //   B6:B7    = PETSCII->screen offset table pointer (set once at entry).
 HIRES_TEXT:
-        // 0) The integer arguments: their value words → their values. The
+        // 0) The integer arguments: their handles → their values. The
         // modes are taken at once, before B0 and B2 are reused.
         ldx #W1
         jsr SYS_ARG_INT              // W1 = col

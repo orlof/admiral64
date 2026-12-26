@@ -22,9 +22,7 @@ def _read_int(h, handle: int) -> int:
     reads the payload bytes as a signed little-endian int — the historical
     behavior many tests rely on (BOOL → 0/1, 1-char STR → its byte value).
     """
-    if handle & 1:                        # a small INT: the value is the word
-        return h.int_of(handle)
-    if h.type_of(handle) == TYPE_INT:
+    if h.mpu.memory[handle + H_TYPE] == TYPE_INT:
         lo = h.read_word(handle + H_PTR)
         hi = h.read_word(handle + H_SIZE)
         val = lo | (hi << 16)
@@ -87,8 +85,7 @@ def test_int_parse_dec_returns_type_int(h):
     _stage_span(h, "42")
     h.call("int_parse", a=2, x=0)
     handle = h.read_word(RV)
-    assert h.type_of(handle) == TYPE_INT
-    assert handle == 2 * 42 + 1               # a small INT: the word itself
+    assert h.mpu.memory[handle + H_TYPE] == TYPE_INT
 
 
 # --- int_parse_hex ----------------------------------------------------------
@@ -186,18 +183,14 @@ def test_int_parse_first_digit_costs_no_multiply(h):
     ("16383", 16383), ("16384", 16384), ("0X3FFF", 16383), ("0X4000", 16384),
     ("0B11111111111111", 16383), ("0B100000000000000", 16384), ("4294967295", -1),
 ])
-def test_int_parse_picks_the_form_by_the_value(h, text, value):
-    """Up to 16383 the result is the value word, past it a handle — and a
-    literal that wraps to -1 is the small -1."""
+def test_int_parse_makes_an_int_object(h, text, value):
+    """Every literal is a TYPE_INT handle; one past 2^31 - 1 wraps."""
     bits = 4 if text[:2] == "0X" else 1 if text[:2] == "0B" else 0
     length = _stage_span(h, text)
     h.call("int_parse", a=length, x=bits)
     word = h.read_word(RV)
+    assert h.type_of(word) == TYPE_INT
     assert h.int_of(word) == value
-    if -16384 <= value <= 16383:
-        assert word == h.int_word(value)
-    else:
-        assert word & 1 == 0 and h.type_of(word) == TYPE_INT
 
 
 @pytest.mark.parametrize("src", ["X=0X\n", "X=0B\n", "X=0X+5\n", "X=0XG\n", "X=0B2\n"])

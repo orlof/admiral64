@@ -137,7 +137,7 @@ def test_heap_starts_right_above_the_kernel(h):
     assert sym["HEAP_BASE_DEFAULT"] == sym["kernel_end"]
     assert h.read_word(sym["HEAP_BASE"]) == sym["kernel_end"]
     # The 32 KB rule (admiral.asm), with what is left over it.
-    assert 0xFFF8 - 6448 - sym["kernel_end"] >= 0x8000
+    assert 0xFFF8 - 6447 - sym["kernel_end"] >= 0x8000
 
 
 def test_boot_clears_the_pause_flags(h):

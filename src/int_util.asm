@@ -29,19 +29,14 @@
 #import "preamble.asm"
 #import "alloc.asm"
 
-// int_load_a — the integer value of the value word in W0 → B0..B3
-//   (little-endian). int_load_b — the same for W1 → B4..B7.
-//   A small INT (an odd word, 2n + 1) is unpacked and sign-extended; an INT
-//   handle gives its four bytes — whatever the value: a boxed INT that would
-//   fit a word is read like any other; TRUE / FALSE count as 1 / 0 (a BOOL
-//   is a number in arithmetic); anything else is ERR_TYPE. Every integer
-//   operation gets its operands through these two, so none of them can take
-//   a non-number's handle bytes for a value.
+// int_load_a — integer value of the handle in W0 → B0..B3 (little-endian).
+// int_load_b — the same for the handle in W1 → B4..B7.
+//   An INT gives its value; TRUE / FALSE count as 1 / 0 (a BOOL is a number
+//   in arithmetic); anything else is ERR_TYPE. Every integer operation gets
+//   its operands through these two, so none of them can take a non-number's
+//   handle bytes for a value.
 //   clobbers: A, Y.
 int_load_a:
-    lda W0
-    lsr
-    bcs _ila_small
     ldy #H_TYPE
     lda (W0),y
     cmp #TYPE_INT
@@ -55,9 +50,6 @@ int_load_a:
     rts
 
 int_load_b:
-    lda W1
-    lsr
-    bcs _ilb_small
     ldy #H_TYPE
     lda (W1),y
     cmp #TYPE_INT
@@ -68,37 +60,6 @@ int_load_b:
     sta B4,y
     dey
     bpl !-
-    rts
-
-// A small INT: the word shifted right as a signed 16-bit number is the
-// value's low word, its sign the high one.
-_ila_small:
-    lda W0+1
-    cmp #$80                     // C = the sign
-    ror
-    sta B1
-    lda W0
-    ror
-    sta B0
-    ldy #B0
-    bne _il_ext                  // (always)
-_ilb_small:
-    lda W1+1
-    cmp #$80
-    ror
-    sta B5
-    lda W1
-    ror
-    sta B4
-    ldy #B4
-_il_ext:
-    lda $0001,y
-    ora #$7F                     // $FF negative, $7F not
-    bmi !+
-    lda #0
-!:
-    sta $0002,y
-    sta $0003,y
     rts
 
 // Not an INT. A = the type; Y := the ZP address of the destination.
@@ -185,32 +146,13 @@ int_post_b0:
     jsr alloc_int_b0
     jmp postamble
 
-// int_index_w1_b5b6 — the INT in W1 as a subscript or a slice bound:
-//   out: B5:B6 = the low 16 bits of its value (lo:hi),
-//        Y = byte 2 and A = byte 3 of it (N and Z from A): the high word,
-//        which the caller looks at — $0000 or $FFFF for a value that fits.
-// ERR_TYPE unless W1 is an INT (a subscript or a slice bound is nothing
-// else — not a BOOL either). A negative index is the caller's to handle.
-//   clobbers: A, Y. X is kept.
+// int_index_w1_b5b6 — read the inline int in W1 as a signed 16-bit subscript
+// index: B5 = low byte, B6 = high byte (the low 16 bits of the 32-bit value).
+// ERR_TYPE unless W1 is a TYPE_INT (a subscript or a slice bound is nothing
+// else — not a BOOL either). The high 16 bits are the caller's to look at
+// (array_index, _asl_bound), and so is a negative index.
+//   clobbers: A, Y.
 int_index_w1_b5b6:
-    lda W1
-    lsr
-    bcc _iix_handle
-    lda W1+1                     // a small INT: unpack, then its sign twice
-    cmp #$80
-    ror
-    sta B6
-    lda W1
-    ror
-    sta B5
-    lda B6
-    ora #$7F
-    bmi !+
-    lda #0
-!:
-    tay
-    rts
-_iix_handle:
     ldy #H_TYPE
     lda (W1),y
     cmp #TYPE_INT
@@ -223,13 +165,6 @@ _iix_handle:
     iny
     lda (W1),y
     sta B6
-    ldy #3
-    lda (W1),y
-    pha
-    dey
-    lda (W1),y
-    tay
-    pla
     rts
 
 // int_abs_b0 — B0..B3 = |B0..B3|, B5 = $FF if the value was negative else 0.
@@ -261,23 +196,13 @@ _iab_done:
 
 // -----------------------------------------------------------------------------
 // arg_int_x — SYS_ARG_INT: an integer argument of a TYPE_CODE payload. A call
-// passes its arguments as value words (parser.asm, _llp_code_call); the word
+// passes its arguments as handles (parser.asm, _llp_code_call); the handle
 // at the ZP address X — W1, W2, W3, B0, B2 or B4 — is replaced by the low 16
-// bits of the INT it stands for, a small one or a handle. ERR_TYPE for
-// anything else.
+// bits of its INT. ERR_TYPE for anything else.
 //   out: A = the low byte; X = X + 2, the next argument's place.
 //   clobbers: Y, RV. No allocation.
 // -----------------------------------------------------------------------------
 arg_int_x:
-    lda $00,x
-    lsr
-    bcc _aix_handle
-    lda $01,x                    // small: the word >> 1, arithmetically
-    cmp #$80
-    ror $01,x
-    ror $00,x
-    bcs _aix_out                 // (always: bit 0 was set)
-_aix_handle:
     lda $00,x
     sta RV
     lda $01,x
@@ -292,8 +217,6 @@ _aix_handle:
     dey
     lda (RV),y
     sta $00,x
-_aix_out:
-    lda $00,x
     inx
     inx
     rts

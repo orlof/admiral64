@@ -232,7 +232,8 @@ stmt_del:
     lda #LBP_COMMA
     jsr expr_a                      // RV = the target, still lazy
     jsr rv_to_w0
-    jsr w0_type
+    ldy #H_TYPE
+    lda (W0),y
     cmp #TYPE_NAME
     beq _sd_name
     sta B0
@@ -243,7 +244,8 @@ stmt_del:
 !:
     jsr _pair_unpack                // W0 = container, W1 = key / index
     jsr rs_push_w0                  // RS: [container] — array_del takes it
-    jsr w0_type
+    ldy #H_TYPE
+    lda (W0),y
     cmp #TYPE_DICT
     beq _sd_dict
     cmp #TYPE_LIST
@@ -518,7 +520,8 @@ stmt_for:
     jsr lexer_advance               // consume `in`
     jsr expr_value_0                // RV = the container
     jsr rs_push_rv                  // RS: [target, container]
-    jsr rv_type
+    ldy #H_TYPE
+    lda (RV),y
     cmp #TYPE_DICT
     beq !+
     jsr _is_seq_type                // STR / LIST / TUPLE
@@ -602,7 +605,8 @@ _sfor_dict:
 !:
     ldy #2
     jsr rs_peek_at_w0               // the target
-    jsr w0_type
+    ldy #H_TYPE
+    lda (W0),y
     cmp #TYPE_TUPLE
     bne _sfor_dtuple
     jsr deref_W0_to_W2              // W2 = the targets, A:X = their count
@@ -679,10 +683,10 @@ _sft:
     lda LEX_TOKEN_KIND
     cmp #TK_STEP
     beq _sft_step
-    lda #<SMALL_INT_1
-    ldx #>SMALL_INT_1
+    lda #<INT_1
+    ldx #>INT_1
     jsr _rv_set_ax
-    beq _sft_have                   // always: the word's high byte is 0
+    bne _sft_have                   // always: a static's high byte
 _sft_step:
     jsr lexer_next
     jsr _sft_int                    // RV = STEP
@@ -700,17 +704,10 @@ _sft_test_rs:                       // ... or that value on RS top
     jsr val_cmp                     // A = $FF / 0 / 1: value < / == / > END
     tax
     beq _sft_body                   // END itself is in
-    stx B0
-    jsr rs_peek_w0                  // the step. Its sign: a small INT's is its
-    lda W0                          // word's; an INT handle has it in the
-    lsr                             // value's top byte (a BOOL static has a 0
-    bcs !+                          // there)
-    ldy #H_SIZE + 1
-    lda (W0),y
-    .byte $2C                       // BIT abs: skip the lda
-!:
-    lda W0+1
-    eor B0
+    jsr rs_peek_w0                  // the step: an inline INT, its sign in the
+    ldy #H_SIZE + 1                 // top byte (a BOOL static has a 0 there)
+    txa
+    eor (W0),y
     bpl _sft_out                    // above END going up / below going down
                                     // (N = 0: taken as a BREAK — the end)
 _sft_body:
@@ -725,7 +722,8 @@ _sft_body:
     // is looked up again after it; the entry's index stays what it was.
     ldy #4
     jsr rs_peek_at_w0               // W0 = the target
-    jsr w0_type
+    ldy #H_TYPE
+    lda (W0),y
     cmp #TYPE_NAME
     bne _sft_any
     jsr name_find                   // RV = its entry, W1 = the scope's block
@@ -1176,14 +1174,11 @@ _skipe_done:
 // -----------------------------------------------------------------------------
 num_pair:
     jsr rs_peek2_w0_w1
-    lda W0
-    and W1
-    and #1
-    bne !+                            // two small INTs (Z = 0): the usual pair
-    jsr w0_type
+    ldy #H_TYPE
+    lda (W0),y
     cmp #TYPE_FLOAT
     beq !+
-    jsr w1_type
+    lda (W1),y
     cmp #TYPE_FLOAT
 !:
     rts
@@ -1313,17 +1308,12 @@ _lex_span_w2:
 //   - Anything else surfaces as ERR_TYPE via array_merge or num_pair.
 led_plus:
     jsr infix_eval                    // RS: [LHS, RHS]; RV = RHS
-    ldy #2
-    lda (RSP),y
-    and RV
-    lsr
-    bcc !+
-    jmp int_add                       // two small INTs: nothing to dispatch
-!:
-    jsr rv_type
+    ldy #H_TYPE
+    lda (RV),y
     sta B1                            // B1 = RHS type tag
     rs_peek_at(W0, 1)
-    jsr w0_type                       // A = LHS type tag
+    ldy #H_TYPE
+    lda (W0),y                        // A = LHS type tag
 
     // STR involved on either side?
     cmp #TYPE_STR
@@ -1393,10 +1383,11 @@ led_minus:
 led_star:
     jsr infix_eval                    // RS: [LHS, RHS]
     jsr rs_peek2_w0_w1
-    jsr w0_type
+    ldy #H_TYPE
+    lda (W0),y
     jsr _is_seq_type
     beq _ls_repeat                    // LHS is the container
-    jsr w1_type
+    lda (W1),y
     jsr _is_seq_type
     beq _ls_swap_repeat               // RHS is: swap it to the deeper slot
 
@@ -1447,7 +1438,8 @@ nud_minus:
     jsr rs_push_rv
     // A FLOAT → float_neg; anything else → int_negate, which takes INT and
     // BOOL and panics with ERR_TYPE for the rest. Either consumes the operand.
-    jsr rv_type
+    ldy #H_TYPE
+    lda (RV),y
     cmp #TYPE_FLOAT
     beq _nm_float
     jmp int_negate
@@ -1458,7 +1450,8 @@ nud_plus:
     jsr lexer_next
     lda #LBP_UNARY
     jsr expr_value                    // RV = the operand's value
-    jsr rv_type
+    ldy #H_TYPE
+    lda (RV),y
     cmp #TYPE_FLOAT
     beq _nup_done                     // a FLOAT is its own +
     jsr rs_push_rv
@@ -1921,7 +1914,8 @@ led_lparen:
 _llp_framed:
     preamble_args(1)             // the callee on RS
     jsr eval_top                    // RS: [callee], forced; RV = it
-    jsr rv_type
+    ldy #H_TYPE
+    lda (RV),y
     cmp #TYPE_CODE
     beq _llp_code_call
     cmp #TYPE_STR
@@ -2090,9 +2084,9 @@ _llcc_jsr:
 
     // C set → W0 is a handle. Validate the type tag before trusting it:
     // a routine that forgot `clc` hands us garbage — panic loudly instead
-    // of feeding a bogus root to the GC. (A small INT is a value word like
-    // any other: w0_type knows it by its bit 0.)
-    jsr w0_type
+    // of feeding a bogus root to the GC.
+    ldy #H_TYPE
+    lda (W0),y
     cmp #TYPE_INT                   // $20 = lowest value type tag
     bcc _llcc_bad_ret
     cmp #TYPE_CODE+1                // $2D = highest
@@ -2410,11 +2404,11 @@ _llb_sub:
 
 // Slice form. Entry: RS top = container, RV = start handle, `:` is the
 // current token. RS entering array_slice: [container, start, stop (top)].
-// Either end may be left out: `a[:n]` starts at 0, `a[n:]` stops at
+// Either end may be left out: `a[:n]` starts at INT_0, `a[n:]` stops at
 // INT_MAX, which array_slice clips to the length like any bound past the end.
 _llb_from0:
-    lda #<SMALL_INT_0
-    ldx #>SMALL_INT_0
+    lda #<INT_0
+    ldx #>INT_0
     jsr rs_push_const_ax              // RS: [container, 0] (leaves Z clear)
     bne !stop+                        // always
 _llb_slice:
@@ -2479,7 +2473,8 @@ led_dot:
 
     // Read.
     jsr rs_pop_w0                   // W0 = obj
-    jsr w0_type
+    ldy #H_TYPE
+    lda (W0),y
     cmp #TYPE_DICT
     bne _ldot_no_method             // ERR_TYPE
     jsr dict_attr                   // Z set: absent
@@ -2518,7 +2513,8 @@ _ldot_method:
     lda W0+1
     sta METHOD_RECEIVER+1
 
-    jsr w0_type
+    ldy #H_TYPE
+    lda (W0),y
     ldx #<dict_methods
     ldy #>dict_methods
     cmp #TYPE_DICT
@@ -2564,7 +2560,8 @@ _ldot_own:
     // does before a variable of its name: `O.KEYS()` is the method whatever
     // O holds under "KEYS" (`O.KEYS` without the call reads the entry).
     // (W0 is still the receiver: method_lookup uses no W/B register but W3.)
-    jsr w0_type
+    ldy #H_TYPE
+    lda (W0),y
     cmp #TYPE_DICT
     bne _ldot_no_method
     jsr dict_attr

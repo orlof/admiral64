@@ -58,7 +58,7 @@ def list_capacity(h, list_handle: int) -> int:
 
 def test_list_alloc_sets_type_tag(h):
     handle = h.alloc_list(3)
-    assert h.type_of(handle) == TYPE_LIST
+    assert h.mpu.memory[handle + H_TYPE] == TYPE_LIST
 
 
 def test_list_alloc_sets_o_len_to_count(h):
@@ -69,7 +69,7 @@ def test_list_alloc_sets_o_len_to_count(h):
 
 def test_list_alloc_zero_count(h):
     handle = h.alloc_list(0)
-    assert h.type_of(handle) == TYPE_LIST
+    assert h.mpu.memory[handle + H_TYPE] == TYPE_LIST
     obj = h.read_word(handle + H_PTR)
     assert h.read_word(obj + O_LEN) == 0
 

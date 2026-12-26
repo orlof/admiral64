@@ -19,7 +19,7 @@ def _eval_int(h, src: str, max_steps: int = 3_000_000) -> int:
     h.rs_push(handle)
     h.call("parser_eval", max_steps=max_steps)
     rv = h.read_word(RV)
-    return h.int_of(rv)
+    return h.read_word(rv) | (h.read_word(rv + 2) << 16)
 
 
 TYPE_CODE = 0x2D
@@ -39,7 +39,7 @@ def test_code_call_returns_constant(h):
 
 
 def test_code_call_one_arg_positional(h):
-    # arg1 arrives in W1 (not W0 — that's the base now) as a value word;
+    # arg1 arrives in W1 (not W0 — that's the base now) as a handle;
     # SYS_ARG_INT ($08B9, X = the register) makes it the integer.
     # LDX #W1 ; JSR SYS_ARG_INT ; ASL ; STA W0 ; LDA #0 ; STA W0+1 ; RTS
     code = "\\XA2\\X12\\X20\\XB9\\X08\\X0A\\X85\\X10\\XA9\\X00\\X85\\X11\\X60"
@@ -67,13 +67,11 @@ def test_code_call_five_args_no_crash(h):
 
 def test_code_call_six_args_reach_b4_b5(h):
     # Arg 6 lands in B4:B5 ($1C:$1D): the sixth and last argument slot.
-    # LDA B4 ; STA W0 ; LDA B5 ; STA W0+1 ; CLC ; RTS → returns arg 6's value
-    # word as a number: 13 for the small INT 6, a handle's address for 70000.
+    # LDA B4 ; STA W0 ; LDA B5 ; STA W0+1 ; CLC ; RTS → returns arg 6's handle
+    # address, which is a nonzero heap address.
     code = "\\XA5\\X1C\\X85\\X10\\XA5\\X1D\\X85\\X11\\X18\\X60"
     src = 'F = CODE("' + code + '")\nF(1, 2, 3, 4, 5, 6)'
-    assert _eval_int(h, src) == 13
-    src = 'F = CODE("' + code + '")\nF(1, 2, 3, 4, 5, 70000)'
-    assert _eval_int(h, src) >= h.heap_base and _eval_int(h, src) % 2 == 0
+    assert _eval_int(h, src) != 0
 
 
 def test_code_call_seven_args_panics(h):

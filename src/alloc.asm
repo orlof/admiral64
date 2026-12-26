@@ -146,89 +146,46 @@ _al_ok:
     rts
 
 // -----------------------------------------------------------------------------
-// The INT makers. RV = the value word of a 32-bit integer (defs.asm, "Value
-// words"): a small INT — the odd word 2n + 1, for -16384 <= n <= 16383 —
-// which is no object, costs nothing and is made right here; or the handle of
-// a new TYPE_INT whose value lies INLINE in H_PTR (low 16 bits) + H_SIZE
-// (high 16 bits), with no payload. Every maker but the last two picks the
-// form by the value — the small one whenever it fits — so equal integers
-// are equal words in that range (`5 IS 5`).
+// alloc_inline_int — allocate a TYPE_INT handle whose 32-bit value lives INLINE
+// in H_PTR (low 16 bits) + H_SIZE (high 16 bits). No data-heap payload is
+// carved and no O_LEN header is written, so NEXT_DATA is untouched.
 //
-//   alloc_inline_int   W2 = the low 16 bits, W3 = the high 16
-//   alloc_int_b0       B0..B3 = the value, little-endian
-//   alloc_int_x        X = the ZP address of the four value bytes
-//   alloc_int_a        A = 0..255
-//   alloc_int_ax       A:X = 0..65535 (lo:hi): a length, a count
-//   alloc_int_sa       A = a signed byte, -128..127
-//   alloc_int_box      as alloc_int_x, but always a handle
-//   alloc_int_zbox     a handle holding 0: LOAD's placeholder, which a
-//                      record later fills in or retypes (disk.asm)
+//   in:  W2 = value low 16 bits, W3 = value high 16 bits (alloc_inline_int)
+//        B0..B3 = the value, little-endian                (alloc_int_b0)
+//        X = the ZP address of the four value bytes       (alloc_int_x)
+//   out: RV = new handle. OOM is a fatal panic, not a return value.
+//   clobbers: A, X, Y. No frame (see alloc): the value stays where it is.
 //
-//   out: RV. OOM is a fatal panic, not a return value.
-//   clobbers: A, X, Y; alloc_int_ax (a value past 16383) and alloc_int_zbox
-//   also W2, W3. No frame (see alloc): the value stays where it is.
-//
-// A handle needs only its slot: reuse from FREE_HEAD, or carve SIZEOF_HANDLE
+// Only a handle slot is needed: reuse from FREE_HEAD, or carve SIZEOF_HANDLE
 // from NEXT_HANDLE if the free list is empty. gc_sweep reclaims it like any
-// handle (H_NEXT/H_FLAGS only); gc_compact skips TYPE_INT (no payload to
-// move). A small INT is not an allocation: no tick, no collection.
+// handle (H_NEXT/H_FLAGS only); gc_compact skips TYPE_INT (no payload to move).
 // -----------------------------------------------------------------------------
+// alloc_int_a / alloc_int_ax — RV = a new INT 0..255 from A / 0..65535 from
+// A:X (lo:hi): a length, a count, a byte read. clobbers: A, X, Y, W2, W3.
+// alloc_int_sa — the same from a signed byte in A (-128..127).
 alloc_int_sa:
     ldx #0
     cmp #$80
-    bcc _aii_small_ax
+    bcc alloc_int_ax
     dex                           // $FF: the sign, all the way up
-    bcs _aii_small_ax             // (always)
+    ldy #$FF
+    bne _aii_put                  // (always)
 alloc_int_a:
     ldx #0
 alloc_int_ax:
-    cpx #$40
-    bcs _aii_wide                 // 16384..65535: a handle
-_aii_small_ax:
-    sec                           // the word 2n + 1
-    rol
-    sta RV
-    txa
-    rol
-    sta RV+1
-    rts
-alloc_int_zbox:
-    lda #0
-    tax
-_aii_wide:
     ldy #0
+_aii_put:
     sta W2
     stx W2+1
     sty W3
     sty W3+1
-    ldx #W2
-    bne alloc_int_box             // (always)
+    // fall through
 alloc_inline_int:
     ldx #W2
     .byte $2C                     // BIT abs: skip the ldx
 alloc_int_b0:
     ldx #B0
 alloc_int_x:
-    // Small — -16384 <= n <= 16383 — is n + $4000 in 0..$7FFF.
-    clc
-    lda $01,x
-    adc #$40
-    bmi alloc_int_box
-    lda $02,x
-    adc #0
-    bne alloc_int_box
-    lda $03,x
-    adc #0
-    bne alloc_int_box
-    lda $00,x
-    sec
-    rol
-    sta RV
-    lda $01,x
-    rol
-    sta RV+1
-    rts
-alloc_int_box:
     stx _aii_src+1                // where the four value bytes are
     jsr _alloc_tick
 _aii_check:

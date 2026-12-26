@@ -538,7 +538,8 @@ _num_w0_to_fac1:
 _num_w0_to_fac2:
     lda #FAC2 - FAC1
     pha                         // the FAC's offset from FAC1
-    jsr w0_type
+    ldy #H_TYPE
+    lda (W0),y
     cmp #TYPE_FLOAT
     bne _i2f_int
     jsr deref_W0_to_W2

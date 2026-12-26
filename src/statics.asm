@@ -19,14 +19,20 @@
 #importonce
 #import "defs.asm"
 
-// The one inline-int static: the 32-bit value lives in H_PTR (lo16) + H_SIZE
-// (hi16), just like a heap-allocated inline int. No _OBJ payload. gc_compact
-// skips TYPE_INT, and statics aren't on the reserved list anyway. (0 and 1
-// need no object: they are the value words SMALL_INT_0 / SMALL_INT_1.)
+// Inline-int statics: the 32-bit value lives in H_PTR (lo16) + H_SIZE (hi16),
+// just like a heap-allocated inline int. No _OBJ payload. gc_compact skips
+// TYPE_INT, and statics aren't on the reserved list anyway.
+
+// INT_0 — used for "is this zero?" comparisons, default values, etc.
+INT_0:
+    .word 0                  // H_PTR  = value lo16
+    .word 0                  // H_SIZE = value hi16
+    .word 0                  // H_NEXT
+    .byte TYPE_INT           // H_TYPE
+    .byte 0                  // H_FLAGS
 
 // INT_MAX — the largest INT: the stop of an open slice `a[n:]` (led_lbrack),
 // which array_slice clips to the container's length.
-    .align 2
 INT_MAX:
     .word $FFFF
     .word $7FFF
@@ -34,10 +40,17 @@ INT_MAX:
     .byte TYPE_INT
     .byte 0
 
+// INT_1 — unit value, loop counters, sign markers.
+INT_1:
+    .word 1
+    .word 0
+    .word 0
+    .byte TYPE_INT
+    .byte 0
+
 // TRUE / FALSE — bool singletons. Payload byte distinguishes them (so a
 // hypothetical freshly-allocated bool would still byte-compare correctly),
 // but in practice val_eq's handle-identity short-circuit catches both.
-    .align 2
 TRUE:
     .word TRUE_OBJ
     .word 3                  // O_HEADER + 1
@@ -48,7 +61,6 @@ TRUE_OBJ:
     .word 1
     .byte 1
 
-    .align 2
 FALSE:
     .word FALSE_OBJ
     .word 3
@@ -60,7 +72,6 @@ FALSE_OBJ:
     .byte 0
 
 // NONE — the singleton none value. Empty payload; equality is type-and-handle.
-    .align 2
 NONE:
     .word NONE_OBJ
     .word 2                  // O_HEADER + 0
@@ -72,7 +83,6 @@ NONE_OBJ:
 
 // FLOAT_ONE — packed 1.0. Exp = $81 (excess-128 form of 2^0 = 1); mantissa
 // MSB byte $00 (sign clear; hidden bit implicit); rest zero.
-    .align 2
 FLOAT_ONE:
     .word FLOAT_ONE_OBJ
     .word 7
@@ -86,7 +96,6 @@ FLOAT_ONE_OBJ:
 // Pre-allocated TYPE_STR singletons for print rendering of bool / None.
 // Bytes are PETSCII uppercase ($41-$5A) — matches the platform's native
 // keyboard / disk encoding.
-    .align 2
 STR_TRUE:
     .word STR_TRUE_OBJ
     .word 6                  // O_HEADER + 4
@@ -97,7 +106,6 @@ STR_TRUE_OBJ:
     .word 4
     .byte $54, $52, $55, $45  // "TRUE"
 
-    .align 2
 STR_FALSE:
     .word STR_FALSE_OBJ
     .word 7
@@ -108,7 +116,6 @@ STR_FALSE_OBJ:
     .word 5
     .byte $46, $41, $4C, $53, $45  // "FALSE"
 
-    .align 2
 STR_NONE:
     .word STR_NONE_OBJ
     .word 6
@@ -121,7 +128,6 @@ STR_NONE_OBJ:
 
 // TYPE_CODE renders as the fixed string "<code>" — same shape STR(true),
 // STR(none) etc. take (render, print.asm).
-    .align 2
 STR_CODE:
     .word STR_CODE_OBJ
     .word 8                  // O_HEADER + 6
@@ -143,7 +149,6 @@ STR_CODE_OBJ:
 // led_lparen, which expr_a runs next, takes the address and drops the
 // handle. It exists only between those two routines (no allocation, no yield
 // point, no other name in between), so one static is enough for any nesting.
-    .align 2
 BUILTIN_FN:
     .word 0                  // H_PTR: impl address (written by nud_name)
     .word 0
@@ -162,7 +167,6 @@ BUILTIN_FN:
 // against this string's byte. Not an identifier, so no program name can
 // bind, read or shadow it ("_", the shell's last result, is an ordinary
 // name).
-    .align 2
 STR_PARENT:
     .word STR_PARENT_OBJ
     .word 3                  // O_HEADER + 1
@@ -175,7 +179,6 @@ STR_PARENT_OBJ:
 
 // System dict name: SYS["SYS"] = SYS, so the name SYS resolves in every
 // scope through the implicit SYS lookup (scope_find).
-    .align 2
 STR_SYS:
     .word STR_SYS_OBJ
     .word 5                  // O_HEADER + 3
@@ -189,7 +192,6 @@ STR_SYS_OBJ:
 // Receiver-binding key: `ME`. led_lparen's str-call binds `ME` to the
 // method's receiver dict when called via attribute access (`obj.method(...)`).
 // Mirrors Admiral's STR_ME (parser.dasm16:2046).
-    .align 2
 STR_ME:
     .word STR_ME_OBJ
     .word 4                  // O_HEADER + 2
@@ -199,7 +201,3 @@ STR_ME:
 STR_ME_OBJ:
     .word 2
     .byte $4D, $45            // "ME"
-
-// Every handle is at an even address: an odd value word is a small INT
-// (defs.asm, "Value words").
-.errorif ((INT_MAX | TRUE | FALSE | NONE | FLOAT_ONE | STR_TRUE | STR_FALSE | STR_NONE | STR_CODE | BUILTIN_FN | STR_PARENT | STR_SYS | STR_ME) & 1) != 0, "a static handle is at an odd address"

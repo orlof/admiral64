@@ -97,12 +97,6 @@ RESERVED_TAIL_ZP = 0x2D  # word
 ERR_OOM = 0x01
 
 TYPE_INT = 0x20
-
-
-def small(n: int) -> int:
-    """The value word of a small INT, -16384..16383: 2n + 1 (defs.asm)."""
-    assert -16384 <= n <= 16383
-    return ((n << 1) | 1) & 0xFFFF
 TYPE_STR = 0x21
 TYPE_BOOL = 0x22
 TYPE_NONE = 0x23
@@ -812,36 +806,23 @@ class Harness:
         return self.alloc(size, TYPE_INT)
 
     def make_int(self, value: int) -> int:
-        """A TYPE_INT *handle* holding `value` (signed 32-bit), whatever the
-        value: the form every integer outside -16384..16383 has, and one the
-        kernel's readers take for a small value too. For a test that wants an
-        object — to root, to collect, to look at. Returns RV."""
-        value &= 0xFFFFFFFF
-        self.write_word(W2, value & 0xFFFF)
-        self.write_word(W3, (value >> 16) & 0xFFFF)
-        self.call("alloc_int_box", x=W2)
-        return self.read_word(RV)
-
-    def int_word(self, value: int) -> int:
-        """The value word the kernel itself makes for `value`: the odd word
-        2n + 1 for -16384..16383 (no object), else a new TYPE_INT handle."""
+        """Allocate an inline TYPE_INT holding `value` (signed 32-bit). Returns RV."""
         value &= 0xFFFFFFFF
         self.write_word(W2, value & 0xFFFF)
         self.write_word(W3, (value >> 16) & 0xFFFF)
         self.call("alloc_inline_int")
         return self.read_word(RV)
 
-    def int_of(self, word: int) -> int:
-        """The signed value of an INT value word (small, or a handle)."""
-        if word & 1:
-            n = word >> 1
-            return n - 0x8000 if n & 0x4000 else n
-        v = self.read_word(word) | (self.read_word(word + 2) << 16)
+    int_word = make_int
+
+    def int_of(self, handle: int) -> int:
+        """The signed value of a TYPE_INT handle."""
+        v = self.read_word(handle) | (self.read_word(handle + 2) << 16)
         return v - (1 << 32) if v & 0x8000_0000 else v
 
-    def type_of(self, word: int) -> int:
-        """The type tag of a value word (a small INT has no handle to ask)."""
-        return TYPE_INT if word & 1 else self.mpu.memory[word + 6]
+    def type_of(self, handle: int) -> int:
+        """The type tag of a handle."""
+        return self.mpu.memory[handle + 6]
 
     def alloc_str(self, size: int) -> int:
         """Call str_alloc with the given payload size. Returns RV."""

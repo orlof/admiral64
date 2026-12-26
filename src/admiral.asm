@@ -133,7 +133,6 @@ HEAP_BASE:  .word 0          // data-heap floor (alloc_init / gc_compact)
 // The rule: without the graphics mode the heap — handle table and data
 // together — is 32 KB. What the kernel and the task area (defs.asm) leave
 // between HEAP_BASE and the handle ceiling must be that much.
-.errorif ((HEAP_HANDLE_START | HEAP_HANDLE_START_GFX | TASK_AREA_SIZE | SIZEOF_HANDLE | STR_SH_NAME) & 1) != 0, "handles must be at even addresses: an odd value word is a small INT"
 .errorif HEAP_HANDLE_START - TASK_AREA_SIZE - HEAP_BASE_DEFAULT < $8000, "the text-config heap must be at least 32 KB: shrink the kernel or the task area"
 
 _heap_apply:

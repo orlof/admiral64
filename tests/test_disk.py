@@ -35,14 +35,7 @@ SS_TYPE_FLOAT = 0x27
 SS_TYPE_CODE = 0x2D
 CONTAINERS = (SS_TYPE_TUPLE, SS_TYPE_LIST, SS_TYPE_DICT)
 
-# A REF: 0 = the next record's object, an odd word = a small INT (the value
-# word itself, 2n + 1), 2 / 4 / 6 = the singletons, 8 + 2k = record k.
-REF_NEW, REF_NONE, REF_FALSE, REF_TRUE = 0, 2, 4, 6
-REF_FIRST = 8
-
-
-def SMALL(n: int) -> int:
-    return (2 * n + 1) & 0xFFFF
+REF_NEW, REF_NONE, REF_FALSE, REF_TRUE = 0, 1, 2, 3
 
 DISK_BUF = 0x0200
 KERNAL_ST = 0x90
@@ -93,17 +86,15 @@ def parse_stream(data: bytes) -> tuple[int, list[dict]]:
 def resolve(data: bytes) -> tuple[int, list[dict]]:
     """parse_stream with every REF 0 replaced by the number it stands for and
     the children put back in their own order: (root REF, records), where
-    record k is the object of REF 8 + 2k. A small INT's REF (odd) stays."""
+    record k is the object of REF k + 4."""
     root, records = parse_stream(data)
-    nxt = REF_FIRST
+    nxt = 4
 
     def number(ref: int) -> int:
         nonlocal nxt
-        if ref & 1:
-            return ref
         if ref == REF_NEW:
-            nxt += 2
-            return nxt - 2
+            nxt += 1
+            return nxt - 1
         assert ref < nxt, f"REF {ref} before its first REF"
         return ref
 
@@ -111,7 +102,7 @@ def resolve(data: bytes) -> tuple[int, list[dict]]:
     for rec in records:
         if "refs" in rec:
             rec["refs"] = [number(r) for r in rec["refs"]][::-1]
-    assert nxt == REF_FIRST + 2 * len(records), "a REF without a record, or a record without one"
+    assert nxt == 4 + len(records), "a REF without a record, or a record without one"
     return root, records
 
 
@@ -446,17 +437,11 @@ def _int_payload(data: bytes) -> int:
 
 
 def test_save_flat_int(hd):
-    """A small INT is its REF — the value word — and no record. A wide one:
-    REF 0 (the next record), TYPE, the 4 value bytes, the end: no number, no
-    length."""
-    assert _saved(hd, 'SAVE("FILE", 42)') == bytes([85, 0, 0])
-    assert _saved(hd, 'SAVE("FILE", 0)') == bytes([1, 0, 0])
-    assert _saved(hd, 'SAVE("FILE", -2)') == bytes([0xFD, 0xFF, 0])
-    assert _saved(hd, 'SAVE("FILE", 16383)') == bytes([0xFF, 0x7F, 0])
-    assert _saved(hd, 'SAVE("FILE", -16384)') == bytes([0x01, 0x80, 0])
-    assert _saved(hd, 'SAVE("FILE", 16384)') == bytes([0, 0, SS_TYPE_INT, 0, 0x40, 0, 0, 0])
-    assert _saved(hd, 'SAVE("FILE", -16385)') == bytes([0, 0, SS_TYPE_INT, 0xFF, 0xBF, 0xFF, 0xFF, 0])
-    assert _saved(hd, 'SAVE("FILE", 100000)') == bytes([0, 0, SS_TYPE_INT, 0xA0, 0x86, 1, 0, 0])
+    """REF 0 (the next record), TYPE, the 4 value bytes, the end: no number,
+    no length."""
+    blob = _saved(hd, 'SAVE("FILE", 42)')
+    assert blob == bytes([0, 0, SS_TYPE_INT, 42, 0, 0, 0, 0])
+    assert _saved(hd, 'SAVE("FILE", -2)')[3:7] == b"\xfe\xff\xff\xff"
 
 
 def test_save_flat_string(hd):
@@ -477,31 +462,21 @@ def test_save_empty_list(hd):
 def test_save_list_of_ints(hd):
     """A container: LEN = its children, then their REFs last to first — and
     the records come in the order of the first REFs."""
-    src = 'SAVE("FILE", [100000, 200000, 300000])'
-    root, records = parse_stream(_saved(hd, src))
+    root, records = parse_stream(_saved(hd, 'SAVE("FILE", [1, 2, 3])'))
     assert root == REF_NEW
     assert records[0] == {"TYPE": SS_TYPE_LIST, "refs": [0, 0, 0]}
-    assert [_int_payload(r["data"]) for r in records[1:]] == [300000, 200000, 100000]
-    root, records = _save_and_parse(hd, src)
-    assert (root, records[0]["refs"]) == (8, [14, 12, 10])
-
-
-def test_save_list_of_small_ints(hd):
-    """Small INTs are REFs of their own — the value words — and the list's
-    record is the whole stream."""
-    root, records = parse_stream(_saved(hd, 'SAVE("FILE", [1, 2, 3, -1, 0, 127, 128])'))
-    assert root == REF_NEW
-    assert records == [{"TYPE": SS_TYPE_LIST,
-                        "refs": [SMALL(128), SMALL(127), SMALL(0), SMALL(-1), 7, 5, 3]}]
+    assert [_int_payload(r["data"]) for r in records[1:]] == [3, 2, 1]
+    root, records = _save_and_parse(hd, 'SAVE("FILE", [1, 2, 3])')
+    assert (root, records[0]["refs"]) == (4, [7, 6, 5])
 
 
 def test_save_shared_subobject_dedup(hd):
     """`[x, x]`: one record for x; its first REF (the last child) is a 0,
     the second its number."""
-    root, records = parse_stream(_saved(hd, 'X = 100000\nSAVE("FILE", [X, X])'))
+    root, records = parse_stream(_saved(hd, 'X = 42\nSAVE("FILE", [X, X])'))
     assert len(records) == 2
-    assert records[0] == {"TYPE": SS_TYPE_LIST, "refs": [0, 10]}
-    assert _int_payload(records[1]["data"]) == 100000
+    assert records[0] == {"TYPE": SS_TYPE_LIST, "refs": [0, 5]}
+    assert _int_payload(records[1]["data"]) == 42
 
 
 def test_save_singletons_inside(hd):
@@ -513,36 +488,28 @@ def test_save_singletons_inside(hd):
 def test_save_cycle(hd):
     root, records = parse_stream(_saved(hd, 'L = [7]\nL.APPEND(L)\nSAVE("FILE", L)'))
     assert root == REF_NEW
-    assert records == [{"TYPE": SS_TYPE_LIST, "refs": [8, SMALL(7)]}]   # itself, then 7
+    assert records[0] == {"TYPE": SS_TYPE_LIST, "refs": [4, 0]}     # itself, then 7
 
 
 def test_save_nested_list(hd):
     """Breadth first: outer, its children (last first), then theirs."""
-    root, records = _save_and_parse(hd, 'SAVE("FILE", [[100000, 200000], [300000]])')
-    assert [r["TYPE"] for r in records] == [SS_TYPE_LIST] * 3 + [SS_TYPE_INT] * 3
-    assert records[0]["refs"] == [12, 10]               # [1,2] is 12, [3] is 10
-    assert records[1]["refs"] == [14]                   # [3]
-    assert records[2]["refs"] == [18, 16]               # [1,2]
-    assert [_int_payload(r["data"]) for r in records[3:]] == [300000, 200000, 100000]
     root, records = _save_and_parse(hd, 'SAVE("FILE", [[1, 2], [3]])')
-    assert [r["TYPE"] for r in records] == [SS_TYPE_LIST] * 3
-    assert [r["refs"] for r in records] == [[12, 10], [SMALL(3)], [SMALL(1), SMALL(2)]]
+    assert [r["TYPE"] for r in records] == [SS_TYPE_LIST] * 3 + [SS_TYPE_INT] * 3
+    assert records[0]["refs"] == [6, 5]                 # [1,2] is 6, [3] is 5
+    assert records[1]["refs"] == [7]                    # [3]
+    assert records[2]["refs"] == [9, 8]                 # [1,2]
+    assert [_int_payload(r["data"]) for r in records[3:]] == [3, 2, 1]
 
 
 def test_save_tuple_and_dict(hd):
     root, records = _save_and_parse(hd, 'SAVE("FILE", (10, ["K": 20]))')
     # A dict's record holds its slots — key, value, key, value … — like any
     # other container's: no record of a pair in between.
-    assert [r["TYPE"] for r in records] == [SS_TYPE_TUPLE, SS_TYPE_DICT, SS_TYPE_STR]
-    assert records[0]["refs"] == [SMALL(10), 10]        # 10, and the dict: REF 10
-    assert records[1]["refs"] == [12, SMALL(20)]        # the entry: key 12, value 20
-    assert records[2]["data"] == b"K"
-    root, records = _save_and_parse(hd, 'SAVE("FILE", (70000, ["K": 80000]))')
     assert [r["TYPE"] for r in records] == [
         SS_TYPE_TUPLE, SS_TYPE_DICT, SS_TYPE_INT, SS_TYPE_INT, SS_TYPE_STR]
-    assert records[0]["refs"] == [12, 10]               # 70000 is 12, the dict 10
-    assert records[1]["refs"] == [16, 14]               # the entry: key 16, value 14
-    assert _int_payload(records[3]["data"]) == 80000
+    assert records[0]["refs"] == [6, 5]                 # 10 is 6, the dict 5
+    assert records[1]["refs"] == [8, 7]                 # the entry: key 8, value 7
+    assert _int_payload(records[3]["data"]) == 20
     assert records[4]["data"] == b"K"
 
 
@@ -553,7 +520,7 @@ def test_save_string_past_a_page(hd):
 
 def test_save_overwrites_existing(hd):
     hd.kernal_mock.files[b"FILE"] = b"\xAA" * 50
-    assert _saved(hd, 'SAVE("FILE", 42)') == bytes([85, 0, 0])
+    assert _saved(hd, 'SAVE("FILE", 42)') == bytes([0, 0, SS_TYPE_INT, 42, 0, 0, 0, 0])
 
 
 def _count_calls_panic(h, src: str, label: str, max_steps=2_000_000) -> int:
@@ -594,9 +561,8 @@ def _count_calls(h, src: str, label: str, max_steps=20_000_000) -> int:
 
 
 @pytest.mark.parametrize("src, finds", [
-    ("L=[]\nFOR I=1 TO 40: L.APPEND(I+70000)\n", 41),      # the object + 40 children
-    ("L=[]\nFOR I=1 TO 40: L.APPEND(I+70000)\nL=[L,L,L]\n", 1 + 3 + 40 + 2),
-    ("L=[]\nFOR I=1 TO 40: L.APPEND(I)\n", 1),             # a small INT is no object
+    ("L=[]\nFOR I=1 TO 40: L.APPEND(I)\n", 41),            # the object + 40 children
+    ("L=[]\nFOR I=1 TO 40: L.APPEND(I)\nL=[L,L,L]\n", 1 + 3 + 40 + 2),
     ("L=[NONE]*40\n", 1 + 40 + 40),                         # found at once: entry 0
 ])
 def test_save_searches_once_per_child(hd, src, finds):
@@ -614,7 +580,7 @@ def test_save_out_of_memory_leaves_the_old_file(hd):
     opens = []
     orig = hd.kernal_mock._do_open
     hd.kernal_mock._do_open = lambda: (opens.append(1), orig())[1]
-    code = err(hd, 'L=[]\nFOR I=1 TO 300: L.APPEND(I+70000)\n'
+    code = err(hd, 'L=[]\nFOR I=1 TO 300: L.APPEND(I)\n'
                    'X="A"*(MEM()-200)\nSAVE("T",L)\n', max_steps=80_000_000)
     assert code == ERR_OOM
     assert opens == []
@@ -710,13 +676,13 @@ def test_load_round_trip_string_with_escape(hd):
 def test_load_round_trip_bool(hd):
     """True/False round-trip as TYPE_BOOL with the right payload byte."""
     h_true = _eval_handle(hd, 'SAVE("F", TRUE)\nLOAD("F")')
-    assert hd.type_of(h_true) == 0x22  # TYPE_BOOL
+    assert hd.mpu.memory[h_true + H_TYPE] == 0x22  # TYPE_BOOL
     obj = hd.read_word(h_true + H_PTR)
     # Bool payload is a single byte: 1 = True, 0 = False.
     assert hd.mpu.memory[obj + O_HEADER] == 1
 
     h_false = _eval_handle(hd, 'SAVE("F", FALSE)\nLOAD("F")')
-    assert hd.type_of(h_false) == 0x22
+    assert hd.mpu.memory[h_false + H_TYPE] == 0x22
     obj = hd.read_word(h_false + H_PTR)
     assert hd.mpu.memory[obj + O_HEADER] == 0
 
@@ -725,7 +691,7 @@ def test_load_round_trip_none(hd):
     """None as the root: after load, identity must equal the global NONE."""
     handle = _eval_handle(hd, 'SAVE("F", NONE)\nLOAD("F")')
     # Verify it's TYPE_NONE.
-    assert hd.type_of(handle) == 0x23  # TYPE_NONE
+    assert hd.mpu.memory[handle + H_TYPE] == 0x23  # TYPE_NONE
 
 
 def test_load_round_trip_list_of_ints(hd):
@@ -807,7 +773,7 @@ def test_save_load_16_char_name(hd):
 
 def test_dir_empty_disk_returns_empty_dict(hd):
     handle = _eval_handle(hd, "DIR()")
-    assert hd.type_of(handle) == 0x26  # TYPE_DICT
+    assert hd.mpu.memory[handle + H_TYPE] == 0x26  # TYPE_DICT
     obj = hd.read_word(handle + H_PTR)
     assert hd.read_word(obj + O_LEN) == 0
 
@@ -916,14 +882,10 @@ INT7 = bytes([SS_TYPE_INT, 7, 0, 0, 0])
     bytes([0, 0]) + INT7,                                   # no terminator
     bytes([0, 0, 0]),                                       # REF 0, no record
     bytes([0, 0]) + INT7 + INT7 + b"\x00",                  # a record nothing refers to
-    bytes([8, 0]) + INT7 + b"\x00",                         # REF 8 before a REF 0
-    bytes([10, 0, 0]),                                      # REF past the list
-    bytes([4, 0]) + INT7 + b"\x00",                         # FALSE, and a record no REF led to
-    bytes([85, 0]) + INT7 + b"\x00",                        # a small INT, and such a record
-    bytes([85, 0]),                                         # a small INT, no terminator
-    bytes([85]),
+    bytes([4, 0]) + INT7 + b"\x00",                         # REF 4 before a REF 0
+    bytes([9, 0, 0]),                                       # REF past the list
     bytes([0, 0, SS_TYPE_LIST, 1, 0, 0, 0, 0]),             # a child without its record
-    bytes([0, 0, SS_TYPE_LIST, 1, 0, 10, 0, 0]),            # a child REF past the list
+    bytes([0, 0, SS_TYPE_LIST, 1, 0, 6, 0, 0]),             # a child REF past the list
     bytes([0, 0, SS_TYPE_BOOL, 1, 0, 1, 0]),                # the singletons are REFs,
     bytes([0, 0, SS_TYPE_NONE, 0, 0, 0]),                   # never records
     bytes([0, 0, 0x2B, 0, 0, 0]),                           # TYPE_SUB: internal
@@ -942,38 +904,13 @@ def test_load_hand_made_stream(hd):
     """The format, read: [x, x, NONE, TRUE, [x]] with x = "AB", children
     last to first, a 0 for a first REF."""
     stream = bytes([0, 0,
-                    SS_TYPE_LIST, 5, 0,   0, 0,  6, 0,  2, 0,  0, 0,  12, 0,
-                    SS_TYPE_LIST, 1, 0,   12, 0,
+                    SS_TYPE_LIST, 5, 0,   0, 0,  3, 0,  1, 0,  0, 0,  6, 0,
+                    SS_TYPE_LIST, 1, 0,   6, 0,
                     SS_TYPE_STR, 2, 0]) + b"AB" + b"\x00"
     hd.kernal_mock.files[b"T"] = stream
     assert out(hd, 'M=LOAD("T")\nPRINT M\nPRINT M[0] IS M[1], M[0] IS M[4][0], '
                    'M[2] IS NONE, M[3] IS TRUE\n') == [
         "['AB','AB',NONE,TRUE,['AB']]", "TRUE TRUE TRUE TRUE"]
-
-
-@pytest.mark.parametrize("stream, want", [
-    (bytes([85, 0, 0]), ["42 TRUE TRUE"]),                             # the object itself
-    (bytes([0xFD, 0xFF, 0]), ["-2 TRUE FALSE"]),
-    (bytes([1, 0, 0]), ["0 TRUE FALSE"]),
-    # An INT record takes any value: the old format wrote every integer so.
-    (bytes([0, 0]) + INT7 + b"\x00", ["7 TRUE FALSE"]),
-    (bytes([0, 0, SS_TYPE_INT, 0xA0, 0x86, 1, 0, 0]), ["100000 TRUE FALSE"]),
-])
-def test_load_an_int_stream(hd, stream, want):
-    hd.kernal_mock.files[b"T"] = stream
-    assert out(hd, 'M=LOAD("T")\nPRINT M, TYPE(M)==TYPE(1), M==42\n') == want
-
-
-def test_load_small_ints_in_a_hand_made_stream(hd):
-    """[42, -1, 0, x, 16383, -16384] with x a record: the odd REFs are the
-    values, children last to first."""
-    stream = bytes([0, 0,
-                    SS_TYPE_LIST, 6, 0,   0x01, 0x80,  0xFF, 0x7F,  0, 0,  1, 0,  0xFF, 0xFF,  85, 0,
-                    SS_TYPE_INT, 0xA0, 0x86, 1, 0,
-                    0])
-    hd.kernal_mock.files[b"T"] = stream
-    assert out(hd, 'M=LOAD("T")\nPRINT M\nPRINT M[0]+M[1], M[3]+M[4], M[0] IS 42\n') == [
-        "[42,-1,0,100000,16383,-16384]", "41 116383 TRUE"]
 
 
 def test_load_under_gc_pressure(hd):

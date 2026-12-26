@@ -48,7 +48,7 @@ def test_alloc_populates_handle_struct(h):
     assert h.read_word(handle + H_PTR) == h.heap_base
     assert h.read_word(handle + H_SIZE) == 10 + O_HEADER
     assert h.read_word(handle + H_NEXT) == 0
-    assert h.type_of(handle) == TYPE_INT
+    assert h.mpu.memory[handle + H_TYPE] == TYPE_INT
     assert h.mpu.memory[handle + H_FLAGS] == 0
     assert h.read_word(h.heap_base) == 10  # O_LEN header
 
@@ -92,8 +92,9 @@ def test_alloc_one_byte_short_panics_oom(h):
 
 
 def test_alloc_gap_overflow_panics_oom(h):
-    # Fresh heap gap is ~30 KB ($FFF8 - $8800). Ask for 32 KB — definite OOM.
-    h.alloc_panics(32_000, TYPE_INT, ERR_OOM)
+    # The fresh heap's gap is some 36 KB at most (the handle ceiling less the
+    # task area and the kernel). Ask for 40 KB — definite OOM.
+    h.alloc_panics(40_000, TYPE_INT, ERR_OOM)
 
 
 # --- OOM (need-overflow, 17th-bit carry) → panic ----------------------------
@@ -117,4 +118,4 @@ def test_alloc_size_fff5_no_need_overflow_but_still_panics(h):
 
 def test_alloc_int_uses_type_int(h):
     handle = h.alloc_int(5)
-    assert h.type_of(handle) == TYPE_INT
+    assert h.mpu.memory[handle + H_TYPE] == TYPE_INT

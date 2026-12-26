@@ -16,8 +16,8 @@
 .word NONE
 .word TRUE
 .word FALSE
-.word SMALL_INT_0                // (value words: small INTs, no objects)
-.word SMALL_INT_1
+.word INT_0
+.word INT_1
 .word 0, 0, 0                       // reserved → pad to SYS_TAB ($0820)
 
 // --- jump slots ($0820) ------------------------------------------------------

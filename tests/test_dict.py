@@ -9,7 +9,7 @@ Supported key types: int, bool, str, tuple — anything val_cmp orders.
 
 from __future__ import annotations
 
-from conftest import RV, TYPE_DICT, TYPE_TUPLE, FSP_ZP, W0, W1, small
+from conftest import RV, TYPE_DICT, TYPE_TUPLE, FSP_ZP, W0, W1
 from test_int_add import (
     H_FLAGS,
     H_PTR,
@@ -81,7 +81,7 @@ def call_dict_len(h, d: int) -> int:
 
 def test_dict_alloc_sets_type_tag(h):
     d = h.alloc_dict()
-    assert h.type_of(d) == TYPE_DICT
+    assert h.mpu.memory[d + H_TYPE] == TYPE_DICT
 
 
 def test_dict_alloc_is_empty(h):
@@ -129,7 +129,7 @@ def test_set_then_get(h):
 def test_set_then_get_with_static_key(h):
     """Static-handle keys also work — handle identity short-circuits val_cmp."""
     d = h.alloc_dict()
-    int_1 = small(1)
+    int_1 = h.sym["INT_1"]
     value = place_int(h, h.scratch, [0xAB])
     call_dict_set(h, d, int_1, value)
     assert call_dict_get(h, d, int_1) == value

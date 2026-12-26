@@ -26,10 +26,7 @@ from test_parser import _eval, _stub_getin_queue
 IMG_SIZE = 0x147                 # defs.asm: HW stack 256 + context 71
 CON_BUF_SIZE = 1000
 TA_PARTS = IMG_SIZE + CON_BUF_SIZE + 2 * TASK_BLOCK_SIZE           # 6447
-# One byte below the parts makes the area's size even: the handle table
-# grows down from its base and every handle is at an even address (an odd
-# value word is a small INT).
-TASK_AREA_SIZE = (TA_PARTS + 1) & ~1                               # 6448
+TASK_AREA_SIZE = TA_PARTS
 RS_MARGIN = 0x40
 FS_MARGIN = 0x40
 ERR_BREAK = 0x08
@@ -50,7 +47,6 @@ def lines(h, task):
 
 def test_boot_carves_the_task_area_below_the_handle_ceiling(h):
     assert h.handle_top == HEAP_HANDLE_START - TASK_AREA_SIZE   # handles start below it
-    assert h.handle_top % 2 == 0                     # ... at even addresses
     base = HEAP_HANDLE_START - TA_PARTS
     assert rest_image(h) == base
     assert hidden_cells(h) == base + IMG_SIZE
@@ -81,7 +77,6 @@ def test_task_area_sits_under_the_gfx_ceiling(h):
     h.call("alloc_init")
     h.call("task_boot0")
     assert h.read_word(NEXT_HANDLE_ZP) == 0xDC00 - TASK_AREA_SIZE
-    assert h.read_word(NEXT_HANDLE_ZP) % 2 == 0
     assert task_blk(h, 0) + TASK_BLOCK_SIZE == 0xDC00
     assert h.read_word(RSP_ZP) == 0xDC00             # RSP = the end of task 0's block
 

@@ -492,7 +492,7 @@ def test_comparison_level_operators_do_not_chain(h, src):
 def test_comparisons_combine_through_brackets_and_logic(h):
     rows = out(h, "PRINT (1<2)==TRUE, (1 IN [1])==TRUE, 1==(1 IN [TRUE]), (NONE IS NONE) IS TRUE\n"
                   "PRINT 1<2 AND 2<3, 1 IN [1] AND 2 NOT IN [1], NOT 1==2, NOT 1 IN [2], 1<2 OR 1 IS 2\n"
-                  "PRINT [1<2, 2<1, 1 IN [1]], (1<2, 70000 IS 70000)\nPRINT [(1<2): (2>1)], 1+1==2, 2*3<7, 1<2+3\n")
+                  "PRINT [1<2, 2<1, 1 IN [1]], (1<2, 3 IS 3)\nPRINT [(1<2): (2>1)], 1+1==2, 2*3<7, 1<2+3\n")
     assert rows == ["TRUE TRUE TRUE TRUE", "TRUE TRUE TRUE TRUE TRUE",
                     "[TRUE,FALSE,TRUE] (TRUE,FALSE)", "[TRUE:TRUE] TRUE TRUE TRUE"]
 

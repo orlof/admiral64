@@ -10,9 +10,8 @@
 //
 // CALL convention (the TYPE_CODE ABI, parser.asm _llp_code_call): after the
 // SYS_LENTER signature, W0 = this routine's own entry address. Args (up to 5)
-// arrive as value words in W1, W2, W3, B0:B1, B2:B3 ($12..$1B): a handle, or
-// a small INT (an odd word — defs.asm, "Value words"), so nothing is read
-// through one as it comes. An integer argument goes through SYS_ARG_INT
+// arrive as handles in W1, W2, W3, B0:B1, B2:B3 ($12..$1B). An integer
+// argument goes through SYS_ARG_INT
 // first (X = the register's address; it leaves the low 16 bits of the value
 // in the register, the low byte in A and X at the next register — a row of
 // `jsr SYS_ARG_INT` takes the arguments in order; ERR_TYPE unless an INT).

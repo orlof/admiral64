@@ -34,8 +34,9 @@ TYPE_TUPLE = 0x24
 
 
 def read_int(h, handle):
-    """The value of an INT value word (small, or a handle)."""
-    return h.int_of(handle)
+    """The value of an inline INT."""
+    v = h.read_word(handle + H_PTR) | h.read_word(handle + H_SIZE) << 16
+    return v - (1 << 32) if v & 0x80000000 else v
 
 
 def ints(h, src):
@@ -89,7 +90,7 @@ def test_grow_doubles_with_a_floor(h, slots, want):
 
 def test_empty_list_has_room(h):
     lst = run_src(h, "L=[]\nL\n")
-    assert h.type_of(lst) == TYPE_LIST
+    assert h.mpu.memory[lst + H_TYPE] == TYPE_LIST
     assert read_list(h, lst) == [] and list_capacity(h, lst) == 4
 
 
@@ -228,7 +229,7 @@ def test_allocator_leaves_the_register_file_alone(h):
         h.call(label, a=a, x=TYPE_LIST)
         assert regs(h) == before, label
     lst = h.read_word(RV)
-    assert h.type_of(lst) == TYPE_DICT and h.read_word(h.read_word(lst + H_PTR)) == 0
+    assert h.mpu.memory[lst + H_TYPE] == TYPE_DICT and h.read_word(h.read_word(lst + H_PTR)) == 0
 
 
 def test_seq_new_sets_length_and_destination(h):
@@ -311,7 +312,7 @@ def test_repeat_lists_and_tuples(h, n, k):
     src = "L=[]\nFOR I=0 TO %d: L.APPEND(I)\n" % (n - 1)
     assert ints(h, src + "L*%d\n" % k) == model
     lst = run_src(h, src + "T=(1,)+(2,)\n(T*%d)+T*0\n" % max(k, 0), max_steps=60_000_000)
-    assert h.type_of(lst) == TYPE_TUPLE
+    assert h.mpu.memory[lst + H_TYPE] == TYPE_TUPLE
     assert [read_int(h, x) for x in read_list(h, lst)] == [1, 2] * max(k, 0)
 
 

@@ -95,7 +95,7 @@ def test_alloc_ref_sets_type_tag(h):
     receiver = h.alloc_dict()
     name = place_str(h, h.scratch + 0x300, [0x41])
     ref = call_alloc_ref(h, receiver, name)
-    assert h.type_of(ref) == TYPE_REF
+    assert h.mpu.memory[ref + H_TYPE] == TYPE_REF
 
 
 def test_alloc_ref_payload_holds_receiver_and_name(h):
@@ -121,7 +121,7 @@ def test_alloc_sub_sets_type_tag(h):
     container = h.alloc_list(0)
     index = place_int(h, h.scratch + 0x300, [0x00])
     sub = call_alloc_sub(h, container, index)
-    assert h.type_of(sub) == TYPE_SUB
+    assert h.mpu.memory[sub + H_TYPE] == TYPE_SUB
 
 
 def test_alloc_sub_payload_holds_container_and_index(h):

@@ -27,16 +27,13 @@ from disk. `TYPE_CODE` records saved under an older framing fail with
 
 - **`code`** — any `TYPE_CODE` value. Admiral SMC-patches a JSR with the
   payload's first byte and jumps to it.
-- **`arg1..arg6`** — 0 to 6 positional arguments. Each argument's **value
-  word** is placed in one of the ZP registers below: a handle address (even),
-  or — for an integer -16384..16383 — the odd word `2n + 1`, which is the
-  value itself and no address (see "Reading arguments").
+- **`arg1..arg6`** — 0 to 6 positional arguments. Each argument's **handle
+  address** is placed in one of the ZP registers below.
 - **Returns** — end with `clc; rts` and the 16-bit value in `W0` (zero-
-  extended to a non-negative integer 0..65535), or `sec; rts` with a value
-  word in `W0` — a handle address, or an argument handed straight back — to
-  return that value verbatim. A set carry with anything else in `W0` panics
-  `ERR_TYPE` — so always `clc` before a plain return; carry is otherwise
-  whatever your last instruction left.
+  extended to a non-negative inline integer 0..65535), or `sec; rts` with a
+  handle address in `W0` to return that value verbatim. A set carry with a
+  non-handle in `W0` panics `ERR_TYPE` — so always `clc` before a plain
+  return; carry is otherwise whatever your last instruction left.
 
 | Slot | Holds |
 |------|-------|
@@ -73,18 +70,16 @@ BASIC FP workspace (`$57-$70`) are load-bearing. Staying inside `W`/`B`/`A`/`X`/
 
 ### Reading arguments
 
-Each arg slot holds the argument's **value word**. A value word is a handle
-address — always even — or a *small INT*: an integer -16384..16383 is the odd
-word `2n + 1` and has no handle at all (0 is `$0001`, 1 is `$0003`, -1 is
-`$FFFF`). **Never read through a slot before you know it is a handle**: the
-odd words point into zero page.
+Each arg slot holds the **handle address** of the argument. How you read the
+data depends on the argument's type:
 
-- **Integer** — call `SYS_ARG_INT` (`$08B9`, slot 51 of the jump table) with
-  `X` = the slot's zero-page address. It replaces the word in the slot with
-  the integer's low 16 bits — whichever form the integer came in — and returns
-  the low byte in `A` and `X` moved on to the next slot, so consecutive
-  integer arguments are a row of calls. Anything that is no INT is `ERR_TYPE`.
-  It clobbers `Y` and allocates nothing.
+- **Integer** — the value lives *inline* in the handle: 4 little-endian bytes at
+  `(slot)+0..3` (low byte first). Take it with `SYS_ARG_INT` (`$08B9`, slot 51
+  of the jump table), `X` = the slot's zero-page address: it replaces the
+  handle in the slot with the integer's low 16 bits and returns the low byte
+  in `A` and `X` moved on to the next slot, so consecutive integer arguments
+  are a row of calls. Anything that is no INT is `ERR_TYPE`. It clobbers `Y`
+  and `RV` and allocates nothing.
 
   ```asm
   ldx #W1             ; $12
@@ -92,12 +87,7 @@ odd words point into zero page.
   jsr SYS_ARG_INT     ; W2 = arg 2
   ```
 
-  (Before small INTs an argument was always a handle and the value was read at
-  `(slot),y`. A blob written that way must be changed: its slots now hold odd
-  words for most integers.)
-
-- **String** (or list/dict/tuple) — a handle (test bit 0 of the slot's low byte
-  if the caller may pass anything). The handle's first two bytes are a pointer
+- **String** (or list/dict/tuple) — the handle's first two bytes are a pointer
   to the heap object; the object's payload starts `O_HEADER` (2) bytes in, with
   a 16-bit length at offset 0:
 
@@ -112,7 +102,7 @@ odd words point into zero page.
 ### Returning a value
 
 Leave a 16-bit result in `W0` (`$10` lo, `$11` hi) and `RTS`. The dispatcher
-reads it and hands back a non-negative integer. If your routine is a pure
+reads it and hands back a non-negative inline int. If your routine is a pure
 side-effect (e.g. plotting a pixel), wrap the user-facing method body to
 discard the result — see how the wrappers in `examples/hires.admiral` end with
 `RETURN NONE` to keep the shell quiet.
@@ -183,7 +173,7 @@ F = CODE("\xA9\x2A\x85\x10\xA9\x00\x85\x11\x60")
 F()                          -- 42
 ```
 
-**Double an int argument** — `arg1`'s value word is in `W1`; `SYS_ARG_INT`
+**Double an int argument** — `arg1`'s handle is in `W1`; `SYS_ARG_INT`
 (`$08B9`) makes it the integer and leaves the low byte in `A`:
 
 ```
@@ -475,16 +465,6 @@ with, is kept in the table and does nothing.)
 4. Structure: `#import "defs.asm"`, `"sys.inc"`, `"pic.inc"`, the
    `cmdLineVars` base preamble, and the 3-byte header — copy the top of
    `plugins/sort.asm`.
-5. **A value word is not always a handle.** An argument, a list / tuple /
-   dict slot and anything a kernel slot returns in `RV` is a value word: 0
-   (empty), an even handle address, or an odd word — a small INT, `2n + 1`
-   for -16384..16383, with no object behind it. Test bit 0 before reading a
-   type through a word (`plugins/sort.asm`, `plugins/edit.asm`), take an
-   integer argument with `SYS_ARG_INT`, and leave everything else to the
-   kernel: `SYS_VAL_CMP`, `SYS_VAL_TRUTHY` and the container slots take
-   either form. `SYSD_INT0` / `SYSD_INT1` hold the value words of 0 and 1
-   (`$0001`, `$0003`), `SYS_ALLOC_INLINE_INT` returns the small form
-   whenever the value fits.
 
 Build: `python3 tools/build_plugin.py plugins/foo.asm build/plugin_foo.bin`
 

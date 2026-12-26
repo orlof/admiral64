@@ -1,10 +1,7 @@
 // -----------------------------------------------------------------------------
 // int_sub — fixed 32-bit subtraction (wraps mod 2^32; no overflow trap).
-//   in:  2 value words on RS — a (deeper), b (top)
-//   out: RV = a - b.
-//
-// Two small INTs are subtracted as their words (int_add):
-// (2a + 1) - (2b + 1) + 1 = 2(a - b) + 1; V sends the pair the long way.
+//   in:  2 handles on RS — a (deeper), b (top)
+//   out: RV = a - b (inline int).
 // -----------------------------------------------------------------------------
 
 #importonce
@@ -14,27 +11,6 @@
 #import "int_util.asm"
 
 int_sub:
-    ldy #2
-    lda (RSP),y                  // a's low byte
-    ldy #0
-    and (RSP),y                  // ... and b's: bit 0 = both small
-    lsr
-    bcc _isub_long
-    ldy #2                       // (C = 1)
-    lda (RSP),y
-    ldy #0
-    sbc (RSP),y
-    ora #1                       // even + 1
-    tax
-    ldy #3
-    lda (RSP),y
-    ldy #1
-    sbc (RSP),y
-    bvs _isub_long
-    sta RV+1
-    stx RV
-    jmp rs_drop2
-_isub_long:
     jsr int_enter2               // a → B0..B3, b → B4..B7; both off RS
     sec
     lda B0

@@ -95,8 +95,7 @@ def test_edit_cancel_no_arg_returns_empty(he):
 
 
 def test_edit_wrong_arg_type_panics(he):
-    """edit(123) panics ERR_TYPE — a small INT (an odd value word, no handle),
-    a wide one (a handle), anything that is no string."""
+    """edit(123) panics ERR_TYPE — an INT, anything that is no string."""
     from conftest import ERROR_CODE_ZP, ERR_TYPE
     for arg in ("123", "0", "1", "5", "-1", "70000", "NONE", "[1]"):
         he.mpu.memory[ERROR_CODE_ZP] = 0

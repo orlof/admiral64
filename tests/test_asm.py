@@ -51,10 +51,13 @@ def _assemble_and_call(h, asm_text: str, *args: int) -> int:
     rv = _run(h, _ASM_LIB
               + '\nC = A.GO(SRC="' + asm_text + '")'
               + '\nC(' + arglist.lstrip(", ") + ')')
-    return h.int_of(rv)
+    lo = h.read_word(rv)                 # inline int: value = H_PTR | H_SIZE<<16
+    hi = h.read_word(rv + 2)
+    val = lo | (hi << 16)
+    return val - 0x1_0000_0000 if val & 0x8000_0000 else val
 
 
-# Doubles its int argument: arg1's value word is in W1 ($12) under the
+# Doubles its int argument: arg1's handle is in W1 ($12) under the
 # `code(args)` ABI (W0 holds the code's own load address); SYS_ARG_INT
 # ($08B9, X = the register) leaves the integer's low byte in A.
 #   LDX #$12 ; JSR $08B9 ; ASL ; STA $10 ; LDA #0 ; STA $11 ; RTS
