@@ -15,7 +15,10 @@
 //   TK_HEX        4 bytes: a wide INT's value (any base in the source)
 //   TK_FLOAT_LIT  5 bytes: the packed float
 //   TK_STR        length (word), then the bytes with the escapes decoded
-//   TK_NAME       length (byte), then the name
+//   TK_NAME       4 bytes: the name's constant (a TYPE_STR of the unit), then
+//                 the place the name was last found at in a scope — a byte
+//                 offset as dict_find gives it, $FFFF before the first
+//                 time (name cache: _nc_probe / _nc_learn, parser.asm)
 // The layout tokens NEWLINE / INDENT / DEDENT / EOF are in it as the text
 // lexer gives them. LEX_TOKEN_START / END are the operand's span (the name's
 // or the string's bytes, the number's bytes), so the parser's span code
@@ -154,7 +157,7 @@ _ln_one:
     inc LEX_PTR+1
 _ln_rts:
     rts
-_ln_size: .byte 2, 4, 0, 5, 2, 2 // TK_INT, TK_HEX, TK_BIN, TK_FLOAT_LIT, TK_STR, TK_NAME
+_ln_size: .byte 2, 4, 0, 5, 2, 4 // TK_INT, TK_HEX, TK_BIN, TK_FLOAT_LIT, TK_STR, TK_NAME
 .errorif TK_HEX != TK_INT + 1 || TK_FLOAT_LIT != TK_INT + 3 || TK_STR != TK_INT + 4 || TK_NAME != TK_STR + 1 || TK_LPAREN != TK_NAME + 1, "lexer_next: the operand kinds are TK_INT .. TK_NAME"
 
 // -----------------------------------------------------------------------------
@@ -198,6 +201,19 @@ lexer_get_token_as_string:
 // there to the store that needs the key; no yield in between (across the
 // right-hand side of an assignment it waits on the HW stack).
 tk_name: .word 0
+// Name cache (branch feature/name-cache): the place cached in the token of
+// that name, and the token's operand as a distance back from LEX_END — the
+// form that survives a compaction and a call in an assignment's right-hand
+// side, where it waits on the HW stack beside tk_name.
+tk_off:  .word 0
+tk_dist: .word 0
+// The counting loop's counter (_sft, parser.asm): the lazy target of the loop
+// that started last, the constant of its name and the place it was found at.
+// One entry: an inner loop takes it over and the outer one searches again —
+// its target is another object, so it never reads the inner loop's place.
+for_tgt: .word 0
+for_key: .word 0
+for_off: .word 0
 
 // -----------------------------------------------------------------------------
 // tokenize — a source string as a token stream.
@@ -379,7 +395,17 @@ _tk_long:
     bcs !-
     jsr _tk_add
 _tk_name_emit:
+    jsr _tk_open
     lda #TK_NAME
+    jsr _tk_put
+    lda RV
+    jsr _tk_put
+    lda RV+1
+    jsr _tk_put
+    lda #$FF                     // its place in a scope: none known yet
+    jsr _tk_put
+    lda #$FF
+    jmp _tk_last
 _tk_const:                       // A = the kind, RV = the constant
     pha
     jsr _tk_open
