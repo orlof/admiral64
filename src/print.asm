@@ -100,6 +100,11 @@ _out_store:
 //   clobbers: A, X, Y, W2.
 // -----------------------------------------------------------------------------
 out_str:
+    jsr str_short_buf                // up to two characters: no object
+    bcc !+
+    clc
+    rts
+!:
     jsr alloc_str                    // ALLOC_SIZE bytes
     jsr deref_RV_to_W2               // W2 = the bytes, A:X = their count
     cpx #0

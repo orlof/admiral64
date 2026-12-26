@@ -7,7 +7,7 @@ the type tag plumbing and that strings survive GC like any other heap object.
 
 from __future__ import annotations
 
-from conftest import RV, TYPE_STR
+from conftest import short_bytes, RV, TYPE_STR
 from test_int_add import (
     H_FLAGS,
     H_PTR,
@@ -50,7 +50,10 @@ def place_str(h, addr: int, payload: list[int]) -> int:
 
 
 def read_str(h, handle_addr: int) -> list[int]:
-    """Read payload bytes of a string handle, trusting O_LEN."""
+    """The bytes of a string: a short one's word, else the payload of its
+    handle, trusting O_LEN."""
+    if handle_addr & 1:
+        return list(short_bytes(handle_addr))
     obj = h.read_word(handle_addr + H_PTR)
     length = h.read_word(obj + O_LEN)
     return h.read_bytes(obj + O_HEADER, length)

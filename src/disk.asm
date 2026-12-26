@@ -992,7 +992,6 @@ _ddir_eol:
     sta ALLOC_SIZE+1
     jsr rs_dup                        // RS: [dict, dict]
     jsr alloc_str
-    jsr rs_push_rv                    // RS: [dict, dict, name]
     jsr deref_RV_to_W2
     ldy B4
 !:
@@ -1001,6 +1000,8 @@ _ddir_eol:
     sta (W2),y
     tya
     bne !-
+    jsr str_norm
+    jsr rs_push_rv                    // RS: [dict, dict, name]
     lda B0
     ldx B1
     jsr alloc_int_ax

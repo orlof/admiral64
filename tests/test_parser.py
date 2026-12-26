@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import pytest
 
-from conftest import RV, NEXT_HANDLE_ZP, FSP_ZP, GETIN_QUEUE_OFF
+from conftest import short_bytes, RV, NEXT_HANDLE_ZP, FSP_ZP, GETIN_QUEUE_OFF
 from test_int_parse import _read_int
 from test_str import place_str
 
@@ -380,18 +380,18 @@ def test_is(h, text, expected):
 
 
 @pytest.mark.parametrize("text, expected", [
-    # A small INT (-16384..16383) is its value word, no object: equal ones
+    # A small INT (-8192..8191) is its value word, no object: equal ones
     # are the same word.
     ("1 IS 1", True),
     ("0 IS 0", True),
-    ("-16384 IS -16384", True),
-    ("16383 IS 16383", True),
-    ("16380 + 3 IS 16383", True),
+    ("-8192 IS -8192", True),
+    ("8191 IS 8191", True),
+    ("8188 + 3 IS 8191", True),
     ("1 IS 2", False),
     ("1 IS NOT 2", True),
     ("1 IS TRUE", False),
     # Past that an INT is a handle, and every literal makes its own.
-    ("16384 IS 16384", False),
+    ("8192 IS 8192", False),
     ("-16385 IS -16385", False),
     ("70000 IS 70000", False),
 ])
@@ -4303,11 +4303,7 @@ def test_wget_returns_petscii_str(h):
     handle = place_str(h, h.scratch, payload)
     h.rs_push(handle)
     h.call("parser_eval", max_steps=2_000_000)
-    rv = h.read_word(RV)
-    obj = h.read_word(rv)
-    o_len = h.read_word(obj)
-    assert o_len == 1
-    assert h.mpu.memory[obj + 2] == 0x41  # PETSCII 'A'
+    assert short_bytes(h.read_word(RV)) == b"A"
 
 
 def test_wget_passes_through_high_codes(h):
@@ -4318,9 +4314,7 @@ def test_wget_passes_through_high_codes(h):
     handle = place_str(h, h.scratch, payload)
     h.rs_push(handle)
     h.call("parser_eval", max_steps=2_000_000)
-    rv = h.read_word(RV)
-    obj = h.read_word(rv)
-    assert h.mpu.memory[obj + 2] == 0x7A
+    assert short_bytes(h.read_word(RV)) == b"\x7a"
 
 
 def test_wset_wget_roundtrip(h):
@@ -4330,11 +4324,7 @@ def test_wset_wget_roundtrip(h):
     handle = place_str(h, h.scratch, payload)
     h.rs_push(handle)
     h.call("parser_eval", max_steps=2_000_000)
-    rv = h.read_word(RV)
-    obj = h.read_word(rv)
-    o_len = h.read_word(obj)
-    assert o_len == 1
-    assert h.mpu.memory[obj + 2] == ord("Q")
+    assert short_bytes(h.read_word(RV)) == b"Q"
 
 
 def test_cursor_set_updates_zp(h):
@@ -4438,10 +4428,8 @@ def _eval_to_str(h, source: str, max_steps: int = 2_000_000) -> bytes:
     handle = place_str(h, h.scratch, payload)
     h.rs_push(handle)
     h.call("parser_eval", max_steps=max_steps)
-    rv = h.read_word(RV)
-    obj = h.read_word(rv)
-    o_len = h.read_word(obj)
-    return bytes(h.mpu.memory[obj + 2 + i] for i in range(o_len))
+    from test_str import read_str
+    return bytes(read_str(h, h.read_word(RV)))
 
 
 def test_getc_returns_petscii_str(h):

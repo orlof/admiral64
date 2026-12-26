@@ -4,7 +4,7 @@
 //   out: RV = a + b.
 //
 // Two small INTs — the usual pair — are added as their words, with nothing
-// unpacked: (2a + 1) + (2b + 1) - 1 = 2(a + b) + 1. A sum outside the small
+// unpacked: (4a + 3) + (4b + 3) - 3 = 4(a + b) + 3. A sum outside the small
 // range overflows the word (V) and takes the long way, as any other pair.
 // -----------------------------------------------------------------------------
 
@@ -18,11 +18,12 @@ int_add:
     ldy #2
     lda (RSP),y                  // a's low byte
     ldy #0
-    and (RSP),y                  // ... and b's: bit 0 = both small
-    lsr
-    bcc _iadd_long
+    and (RSP),y                  // ... and b's: 11 = both small INTs
+    and #3
+    cmp #3
+    bne _iadd_long
     lda (RSP),y
-    eor #1                       // b's word - 1
+    eor #3                       // b's word - 3
     ldy #2
     clc
     adc (RSP),y

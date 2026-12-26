@@ -39,9 +39,13 @@ val_truthy:
     lda W0
     lsr
     bcc _vt_handle
-    ora W0+1                     // a small INT: false for the word $0001 (0)
+    lda W0+1                     // the INT 0 is $0003, "" is $0001
     bne _vt_true
-    rts                          // A = 0
+    lda W0
+    cmp #4
+    bcs _vt_true
+    lda #0
+    rts
 _vt_handle:
     ldy #H_TYPE
     lda (W0),y
@@ -181,24 +185,47 @@ val_cmp:
     lda RV
     and GC_DEST
     lsr
-    bcc _vc_handle               // not two small INTs
-    // Two small INTs — every `I < N`: the words 2n + 1 order as their values
+    bcc _vc_handle               // a handle among them
+    lsr
+    bcc _vc_odd                  // a short string among them
+    // Two small INTs — every `I < N`: the words 4n + 3 order as their values
     // do, as signed 16-bit numbers.
     jsr rs_drop2                 // both consumed
     lda RV+1
     eor GC_DEST+1
-    bpl !+
+    bpl _vci_words
     lda GC_DEST+1
     bmi _vci_gt                  // b negative, a not: a > b
     bpl _vci_lt
-!:
+_vci_words:
     lda RV+1
     cmp GC_DEST+1
     bne _vci_diff
     lda RV
     cmp GC_DEST
     bne _vci_diff
-    beq _vci_eq                  // (always)
+    // fall through
+_vci_eq:
+    lda #0
+    rts
+_vci_diff:
+    bcs _vci_gt
+_vci_lt:
+    lda #$FF
+    rts
+_vci_gt:
+    lda #1
+    rts
+
+    // Two odd words, not both INTs: two short strings order as unsigned
+    // words, a string and an INT by their classes.
+_vc_odd:
+    lda RV
+    ora GC_DEST
+    and #2
+    bne _vc_other
+    jsr rs_drop2
+    jmp _vci_words
 
     // A handle among the two. Two INTs still need no frame: a small one is
     // unpacked into VC_TMP and its register pointed there, so the compare
@@ -207,13 +234,15 @@ _vc_handle:
     ldy #H_TYPE
     lda GC_DEST
     lsr
-    bcs _vc_b_small
+    bcs _vc_b_odd
     lda (GC_DEST),y
     cmp #TYPE_INT
     bne _vc_other
     lda RV
     lsr
     bcc !+
+    lsr
+    bcc _vc_other                // a short string
     ldy #RV                      // a is the small one
     bne _vc_unpack               // (always)
 !:
@@ -237,7 +266,9 @@ _vci_bytes:
     dey
     bpl _vci_bytes
     bmi _vci_eq                  // (always)
-_vc_b_small:
+_vc_b_odd:
+    lsr
+    bcc _vc_other                // a short string
     lda (RV),y                   // (a is a handle: the two were not both small)
     cmp #TYPE_INT
     bne _vc_other
@@ -251,6 +282,10 @@ _vc_unpack:                      // the small INT in the ZP word at Y → VC_TMP
     ror
     sta VC_TMP
     lda VC_TMP+1
+    cmp #$80
+    ror VC_TMP+1
+    ror VC_TMP
+    lda VC_TMP+1
     ora #$7F                     // $FF negative, $7F not
     bmi !+
     lda #0
@@ -263,28 +298,18 @@ _vc_unpack:                      // the small INT in the ZP word at Y → VC_TMP
     sta $0001,y
     beq _vc_boxed                // (always)
 
-_vci_eq:
-    lda #0
-    rts
-_vci_diff:
-    bcs _vci_gt
-_vci_lt:
-    lda #$FF
-    rts
-_vci_gt:
-    lda #1
-    rts
-
     // Not two INTs. b's class is patched into the compare (nothing yields
     // in here), so the front needs no register.
 _vc_other:
     lda GC_DEST
     lsr
-    lda #TYPE_INT
-    bcs !+                       // (a small INT has no handle to ask)
+    bcs _vc_b_tag
     ldy #H_TYPE
     lda (GC_DEST),y
     jsr type_class
+    jmp !+
+_vc_b_tag:                       // (an odd word has no handle to ask)
+    jsr _wt_odd_lsr
 !:
     sta _vc_bclass + 1
     jsr rv_type
@@ -295,8 +320,10 @@ _vc_bclass:
     php                          // C = 1: a's class is the greater
     jsr rs_drop2
     plp
-    bcs _vci_gt
-    bcc _vci_lt
+    bcs !+
+    jmp _vci_lt
+!:
+    jmp _vci_gt
 _vc_one_class:
     lda RV
     cmp GC_DEST

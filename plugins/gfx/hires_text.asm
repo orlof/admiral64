@@ -89,25 +89,24 @@ HIRES_TEXT:
 !:
 
         // 3) Deref STR. (W3),0..1 = H_PTR; (H_PTR),0..1 = O_LEN; bytes at +2.
-        ldy #0
-        lda (W3),y
-        sta W2
-        iny
-        lda (W3),y
-        sta W2+1
-        // Read length low byte. Long strings are truncated at 255 chars —
-        // safe since a screen row is only 40 cols anyway.
-        ldy #0
-        lda (W2),y
-        sta B1                       // remaining = O_LEN low
-        // Advance W2 past O_LEN to point at first payload byte.
-        lda W2
-        clc
-        adc #2
-        sta W2
-        bcc !+
-        inc W2+1
-!:
+        // W3 = the string's value word: the kernel derefs it (a short one has no
+        // object). W0, the bitmap base, waits on the HW stack.
+        lda W0
+        pha
+        lda W0+1
+        pha
+        lda W3
+        sta W0
+        lda W3+1
+        sta W0+1
+        jsr SYS_DEREF_W0_TO_W2       // W2 = the bytes, A:X = their count
+        // Long strings are truncated to the length's low byte — a screen row
+        // is only 40 columns anyway.
+        sta B1
+        pla
+        sta W0+1
+        pla
+        sta W0
 
         // 4) Bank flip: sei; push $01; set $01=$31 (char ROM at $D000).
         sei

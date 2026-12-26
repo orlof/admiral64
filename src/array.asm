@@ -232,7 +232,7 @@ array_slice:
     asl B0
     rol B1
 !:
-    jsr seq_part                 // RV = the part
+    jsr _part_x                 // RV = the part
     jsr _rs_inc_rsp
     jmp rs_drop2
 _asl_type:
@@ -247,6 +247,26 @@ _asl_type:
 //   clobbers: A, X, Y, W2, W3, GC_DEST. W0, W1, B0..B7 are kept.
 // -----------------------------------------------------------------------------
 str_part:
+    ldx #TYPE_STR
+_part_x:
+    cpx #TYPE_STR
+    bne seq_part
+    lda B1
+    bne seq_part
+    lda B0
+    cmp #3
+    bcs seq_part
+    jsr deref_W0_to_W2           // maybe a short string: no object then
+    clc
+    lda W2
+    adc B2
+    sta GC_DEST
+    lda W2+1
+    adc B3
+    sta GC_DEST+1
+    lda B0
+    jsr str_short
+    bcs _part_rts
     ldx #TYPE_STR
 seq_part:
     lda B0
@@ -267,6 +287,8 @@ seq_part:
     lda B1
     sta W3+1
     jmp mem_copy_down
+_part_rts:
+    rts
 
 // _asl_bound — W1 = a slice bound (handle), B0:B1 = container length.
 //   out: B5:B6 = the bound as an element position 0..len.
@@ -731,7 +753,9 @@ array_merge:
     jsr w1_type
     jsr type_class
     cmp B6
-    bne _amrg_type
+    beq _amrg_same
+    jmp _amrg_type               // (out of a branch's reach)
+_amrg_same:
     jsr _is_seq_type
     bne _amrg_type
 
@@ -758,6 +782,41 @@ array_merge:
     sta ALLOC_SIZE+1
     bcs _amrg_oom                // more than a block holds
     ldx B6
+    cpx #TYPE_STR
+    bne _amrg_alloc
+    lda ALLOC_SIZE+1
+    bne _amrg_alloc
+    lda ALLOC_SIZE
+    cmp #3
+    bcs _amrg_alloc
+    // Two characters at most: gathered in OUT_BUF, a short string.
+    ldy #0
+!:
+    cpy B2
+    beq !+
+    lda (W2),y
+    sta OUT_BUF,y
+    iny
+    bne !-                       // (always)
+!:
+    tya
+    tax
+    ldy #0
+!:
+    cpy B4
+    beq !+
+    lda (W3),y
+    sta OUT_BUF,x
+    inx
+    iny
+    bne !-                       // (always)
+!:
+    jsr str_short_buf
+    bcc !+
+    jmp rs_drop2
+!:
+    ldx #TYPE_STR
+_amrg_alloc:
     jsr seq_new                  // RV; GC_DEST = its payload
 
     // Both sources are derefed here, after the allocation (a collection may
@@ -795,12 +854,21 @@ _amrg_copy:
 // No frame: expression context (led_star). clobbers: W0..W3, B0..B7.
 // array_repeat_f is the framed entry, for a plugin (SYS_ARRAY_REPEAT).
 // -----------------------------------------------------------------------------
+// (A plugin gets an object whatever the length — SORT writes into its clone.)
 array_repeat_f:
     preamble_args(2)
-    jsr array_repeat             // (takes the two off RS, as the frame would)
+    jsr _array_repeat            // (takes the two off RS, as the frame would)
     jmp postamble
 
 array_repeat:
+    jsr _array_repeat
+    jsr rv_type
+    cmp #TYPE_STR
+    bne !+
+    jmp str_norm
+!:
+    rts
+_array_repeat:
     jsr rs_peek2_w0_w1           // W0 = the sequence, W1 = n
     jsr int_load_b               // B4..B7 = n
     jsr w0_type

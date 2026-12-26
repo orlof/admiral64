@@ -157,12 +157,49 @@ dict_find:
     sta W0+1
     lda W2+1
     sta _df_keyhi + 1            // str_cmp steps W2+1 on a 256-byte key
+    // DF_KEY = the key's first two characters as a short string's word:
+    // against a stored short string that word decides — a longer key with
+    // the same two is the greater. 0: a character no short string has.
+    lda B6
+    bne _df_loop
+    lda B1
+    bne _dfk_two
+    ldx B0
+    beq _dfk_empty
+    dex
+    beq _dfk_one                 // (A = 0)
+_dfk_two:
+    ldy #1
+    lda (W2),y
+    beq _dfk_none
+    bmi _dfk_none
+_dfk_one:
+    asl
+    sec
+    rol
+    sta DF_KEY
+    ldy #0
+    lda (W2),y
+    beq _dfk_none
+    bmi _dfk_none
+    rol
+    sta DF_KEY+1
+    jmp _df_loop
+_dfk_empty:
+    sta DF_KEY+1
+    lda #1
+    .byte $2C
+_dfk_none:
+    lda #0
+    sta DF_KEY
 _df_loop:
     lda W0
     cmp B4
     lda W0+1
     sbc B5
-    bcs _df_miss                 // lo >= hi
+    bcc !+
+    jmp _df_miss                 // lo >= hi
+!:
     // RV = mid = (lo + hi) / 2 — the carry of the sum is its 17th bit.
     clc
     lda W0
@@ -190,10 +227,12 @@ _df_loop:
     sta W3+1
     stx W3                       // W3 = the stored key
     lda B6
-    bne _df_generic
+    beq _df_strkey
+    jmp _df_generic              // (out of a branch's reach)
+_df_strkey:
     txa
     lsr
-    bcs _df_upper                // a small INT: a number, below the key
+    bcs _df_odd
     ldy #H_TYPE
     lda (W3),y
     cmp #TYPE_STR                // (a stored key is never a TYPE_NAME: assign)
@@ -205,6 +244,34 @@ _df_loop:
     jsr is_num_type              // (keeps A, X, Y)
     beq _df_upper                // a number: the key is larger
     bne _df_lower                // always: the key is smaller
+_df_odd:
+    lsr
+    bcs _df_upper                // a small INT: a number, below the key
+    lda DF_KEY
+    beq _df_unpack
+    lda DF_KEY+1
+    cmp W3+1
+    bne !+
+    lda DF_KEY
+    cmp W3
+    bne !+
+    lda B1                       // the same two characters
+    bne _df_upper
+    lda B0
+    cmp #3
+    bcs _df_upper
+    bcc _df_hit                  // (always)
+!:
+    bcs _df_upper
+    bcc _df_lower                // (always)
+_df_unpack:
+    ldy W3
+    lda W3+1
+    ldx #W3
+    jsr short_unpack
+    sta B2
+    stx B3
+    jmp _df_cmp
 _df_str:
     ldy #H_PTR
     lda (W3),y
@@ -226,6 +293,7 @@ _df_str:
     bcc !+
     inc W3+1
 !:
+_df_cmp:
     jsr str_cmp                  // A = cmp(key, stored)
 _df_keyhi:
     ldx #$00                     // (patched) the key pointer's high byte back
@@ -350,7 +418,7 @@ _dc_dict:
     jsr _dc_find
     bne _dc_rts
     // Not here: the link — same dict, the one-byte string key "^" (the
-    // bytes of the static STR_PARENT).
+    // bytes of STR_PARENT).
     // The caller's key waits on the HW stack meanwhile.
     lda W2
     pha
@@ -362,9 +430,9 @@ _dc_dict:
     pha
     lda B6
     pha
-    lda #<(STR_PARENT_OBJ + O_HEADER)
+    lda #<_dc_link
     sta W2
-    lda #>(STR_PARENT_OBJ + O_HEADER)
+    lda #>_dc_link
     sta W2+1
     ldx #1
     stx B0
@@ -403,6 +471,8 @@ _dc_loop:
     jmp panic_stack
 _dc_links:
     .byte 0
+_dc_link:
+    .byte $5E                    // "^": the bytes of STR_PARENT
 
 _dc_find:
     lda RV2

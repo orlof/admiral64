@@ -147,7 +147,7 @@ _al_ok:
 
 // -----------------------------------------------------------------------------
 // The INT makers. RV = the value word of a 32-bit integer (defs.asm, "Value
-// words"): a small INT — the odd word 2n + 1, for -16384 <= n <= 16383 —
+// words"): a small INT — the word 4n + 3, for -8192 <= n <= 8191 —
 // which is no object, costs nothing and is made right here; or the handle of
 // a new TYPE_INT whose value lies INLINE in H_PTR (low 16 bits) + H_SIZE
 // (high 16 bits), with no payload. Every maker but the last two picks the
@@ -165,7 +165,7 @@ _al_ok:
 //                      record later fills in or retypes (disk.asm)
 //
 //   out: RV. OOM is a fatal panic, not a return value.
-//   clobbers: A, X, Y; alloc_int_ax (a value past 16383) and alloc_int_zbox
+//   clobbers: A, X, Y; alloc_int_ax (a value past 8191) and alloc_int_zbox
 //   also W2, W3. No frame (see alloc): the value stays where it is.
 //
 // A handle needs only its slot: reuse from FREE_HEAD, or carve SIZEOF_HANDLE
@@ -182,15 +182,19 @@ alloc_int_sa:
 alloc_int_a:
     ldx #0
 alloc_int_ax:
-    cpx #$40
-    bcs _aii_wide                 // 16384..65535: a handle
+    cpx #$20
+    bcs _aii_wide                 // 8192..65535: a handle
 _aii_small_ax:
-    sec                           // the word 2n + 1
+    sec                           // the word 4n + 3
     rol
     sta RV
     txa
     rol
     sta RV+1
+_aii_shl:
+    sec
+    rol RV
+    rol RV+1
     rts
 alloc_int_zbox:
     lda #0
@@ -209,11 +213,12 @@ alloc_inline_int:
 alloc_int_b0:
     ldx #B0
 alloc_int_x:
-    // Small — -16384 <= n <= 16383 — is n + $4000 in 0..$7FFF.
+    // Small — -8192 <= n <= 8191 — is n + $2000 in 0..$3FFF.
     clc
     lda $01,x
-    adc #$40
-    bmi alloc_int_box
+    adc #$20
+    and #$C0                      // (keeps C)
+    bne alloc_int_box
     lda $02,x
     adc #0
     bne alloc_int_box
@@ -227,7 +232,7 @@ alloc_int_x:
     lda $01,x
     rol
     sta RV+1
-    rts
+    jmp _aii_shl
 alloc_int_box:
     stx _aii_src+1                // where the four value bytes are
     jsr _alloc_tick

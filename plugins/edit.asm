@@ -119,7 +119,11 @@ entry:
     beq _en_alloc                     // no seed: A / X = 0, the length of no text
     lda W1                            // an argument is a value word: an odd
     lsr                               // one is a small INT, not a handle
-    bcs !+
+    bcc !+
+    lsr                               // odd: a short string (01) or an INT (11)
+    bcc !+++
+    bcs !++
+!:
     ldy #H_TYPE
     lda (W1),y
     cmp #TYPE_STR

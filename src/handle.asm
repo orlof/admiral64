@@ -40,6 +40,9 @@ deref_RV_to_W2:
     sta W2+1
     jmp _deref_finish_W2
 deref_W0_to_W2:
+    lda W0
+    lsr
+    bcs _dw_short0
     ldy #H_PTR
     lda (W0),y
     sta W2
@@ -61,6 +64,126 @@ _deref_finish_W2:
     inc W2+1
 !:
     pla                              // A = O_LEN low byte
+    rts
+
+deref_W1_to_W3:
+    lda W1
+    lsr
+    bcs _dw_short1
+    ldy #H_PTR
+    lda (W1),y
+    sta W3
+    iny
+    lda (W1),y
+    sta W3+1
+_deref_finish_W3:
+    ldy #O_LEN+1
+    lda (W3),y
+    tax
+    dey
+    lda (W3),y
+    pha
+    lda W3
+    clc
+    adc #O_HEADER
+    sta W3
+    bcc !+
+    inc W3+1
+!:
+    pla
+    rts
+
+// A short string (the caller has checked the type: an odd word that is no
+// INT): its bytes into the next place of SS_BUF.
+_dw_short0:
+    ldx #W2
+    ldy W0
+    lda W0+1
+    bcs short_unpack             // always
+_dw_short1:
+    ldx #W3
+    ldy W1
+    lda W1+1
+// short_unpack — A:Y = the word (hi:lo), X = the ZP pointer to set.
+//   out: as deref_*: the pointer, A:X = the length, Y = 0.
+short_unpack:
+    stx _su_lo + 1
+    inx
+    stx _su_hi + 1
+    lsr                          // the first character; C = bit 6 of the second
+    pha
+    tya
+    ror
+    lsr                          // the second
+    pha
+    lda SS_NEXT
+    clc
+    adc #4
+    and #$1C
+    sta SS_NEXT
+    tax
+    pla
+    sta SS_BUF + 3,x
+    cmp #1                       // C = there is a second one
+    pla
+    sta SS_BUF + 2,x
+    beq !+                       // none at all: length 0
+    lda #1
+    adc #0
+!:
+    sta SS_BUF,x
+    tay                          // the length waits
+    lda #0
+    sta SS_BUF + 1,x
+    txa
+    ora #<(SS_BUF + O_HEADER)
+_su_lo:
+    sta $00                      // (patched)
+    lda #>SS_BUF
+_su_hi:
+    sta $00                      // (patched)
+    tya
+    ldx #0
+    ldy #0
+    rts
+.errorif (SS_BUF & $1F) != 0 || O_HEADER != 2, "short_unpack: 8 places of 4 bytes, aligned"
+
+// str_short — a string of A bytes at (GC_DEST) as a short string, if it is one.
+//   out: C = 1: RV = the word. C = 0: it needs an object (RV is undefined).
+//   clobbers: A, Y. X is kept.
+str_short:
+    cmp #3
+    bcs _ssh_no
+    tay
+    beq _ssh_empty
+    dey
+    beq !+                       // one character: A = 1 → 0 below
+    lda (GC_DEST),y
+    beq _ssh_no                  // a NUL has no code of its own here
+    bpl !++
+_ssh_no:
+    clc
+    rts
+!:
+    tya
+!:
+    asl
+    sec
+    rol                          // C = bit 6 of the second character
+    sta RV
+    ldy #0
+    lda (GC_DEST),y
+    beq _ssh_no
+    bmi _ssh_no
+    rol
+    sta RV+1
+    sec
+    rts
+_ssh_empty:
+    sta RV+1
+    lda #1
+    sta RV
+    sec
     rts
 
 // hptr_size_w0_to_w2w3 — W2 = W0.H_PTR (block address), W3 = W0.H_SIZE (block
@@ -105,8 +228,8 @@ rv_to_w0:
 // -----------------------------------------------------------------------------
 // w0_type / w1_type / rv_type — the type tag of the value word in W0 / W1 / RV.
 //   out: A = the tag (N and Z from it), Y = H_TYPE. Keeps X and C.
-// A value word is a handle (even, not 0) or a small INT (odd: 2n + 1, no
-// object behind it — defs.asm, "Value words"). **These three are the only
+// A value word is a handle (even, not 0), a small INT (..11) or a short
+// string (..01: no object behind either — defs.asm, "Value words"). **These three are the only
 // way to ask a value of unknown type what it is**: nothing may read through
 // a word before it knows the word is a handle.
 // rs_peek_w0_type — W0 = RS top (not popped), then w0_type.
@@ -115,14 +238,14 @@ w1_type:
     ldy #H_TYPE
     lda W1
     and #1
-    bne _wt_int
+    bne _wt_odd1
     lda (W1),y
     rts
 rv_type:
     ldy #H_TYPE
     lda RV
     and #1
-    bne _wt_int
+    bne _wt_oddrv
     lda (RV),y
     rts
 rs_peek_w0_type:
@@ -131,35 +254,31 @@ w0_type:
     ldy #H_TYPE
     lda W0
     and #1
-    bne _wt_int
+    bne _wt_odd0
     lda (W0),y
     rts
-_wt_int:
+_wt_odd_lsr:                     // A = an odd word's low byte >> 1
+    lsr
     lda #TYPE_INT
-    rts
-
-deref_W1_to_W3:
-    ldy #H_PTR
-    lda (W1),y
-    sta W3
-    iny
-    lda (W1),y
-    sta W3+1
-_deref_finish_W3:
-    ldy #O_LEN+1
-    lda (W3),y
-    tax
-    dey
-    lda (W3),y
-    pha
-    lda W3
-    clc
-    adc #O_HEADER
-    sta W3
-    bcc !+
-    inc W3+1
+    bcs !+
+    lda #TYPE_STR
 !:
-    pla
+    rts
+_wt_odd1:
+    lda W1
+    bne _wt_odd                  // (always: it is odd)
+_wt_oddrv:
+    lda RV
+    bne _wt_odd
+_wt_odd0:
+    lda W0
+_wt_odd:
+    and #2
+    bne !+
+    lda #TYPE_STR
+    rts
+!:
+    lda #TYPE_INT
     rts
 
 // -----------------------------------------------------------------------------
@@ -178,14 +297,19 @@ int_to_unsigned_byte_W0:
     lda W0
     lsr
     bcc _itub_handle
-    tay                          // a small INT, 2n + 1: n is 0..255 when the
-    lda W0+1                     // word's high byte is 0 or 1
     lsr
-    bne _itub_fail
-    tya
-    bcc !+
-    ora #$80                     // (the high byte's bit 0 is n's bit 7)
+    bcs !+
+    jmp panic_type               // a short string
 !:
+    lda W0+1                     // a small INT, 4n + 3: n is 0..255 when the
+    cmp #4                       // word's high byte is 0..3
+    bcs _itub_fail
+    lsr
+    sta W2
+    lda W0
+    ror
+    lsr W2
+    ror
     sec
     rts
 _itub_handle:

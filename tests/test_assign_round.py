@@ -244,7 +244,7 @@ def test_for_with_a_subscript_target_builds_no_frame(built):
 
 @pytest.mark.parametrize("setup, stmt, allocs", [
     ("L=[1,2,3,4]\n", "L[2]+=1\n", 1),            # the TYPE_SUB
-    ('O=["V":1,"W":2]\n', "O.V+=1\n", 2),         # the name, the TYPE_REF
+    ('O=["V":1,"W":2]\n', "O.V+=1\n", 1),         # the TYPE_REF (the name is a word)
     ("A=1\nB=2\n", "A,B=B,A\n", 6),               # four lazy names, two tuples
     ("L=[1,2,3,4]\nX=0\n", "L[2]=X\n", 0),
 ])
@@ -426,7 +426,7 @@ def _out_collecting(h, src, max_steps=40_000_000):
     alloc, hits = h.sym["alloc"], 0
     for _ in range(max_steps):
         if m.pc == sentinel + 1:
-            assert hits > 10
+            assert hits > 5
             return [t for t in map(_text, screen_rows(h)) if t]
         assert m.pc != h.sym["error_handler"], "panic $%02X" % m.memory[ERROR_CODE_ZP]
         if m.pc == alloc:

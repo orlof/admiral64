@@ -303,23 +303,39 @@
 //
 //   0              nothing (an empty slot, an empty root)
 //   even, not 0    a handle: the address of the 8-byte struct above
-//   odd            a small INT, the word itself: 2n + 1 for n = -16384..16383.
-//                  No handle, no allocation, nothing behind it.
+//   ..11           a small INT, the word itself: 4n + 3 for n = -8192..8191.
+//   ..01           a short string: 0, 1 or 2 characters of code 1..127, the
+//                  first in bits 9-15, the second in bits 2-8, 0 = none. As
+//                  unsigned words they order as the strings do.
+//                  Either: no handle, no allocation, nothing behind it.
 //
 // So every handle is at an even address (the task area's size, the statics'
 // `.align 2`, the `.errorif`s in admiral.asm / statics.asm), and **nothing may
 // read through a value word before it knows the word is a handle**: the type
 // of a value is asked with w0_type / w1_type / rv_type (handle.asm), which
-// answer TYPE_INT for an odd word. An INT that does not fit keeps its 32-bit
+// answer TYPE_INT / TYPE_STR for an odd word. A string's bytes are reached
+// through deref_W0_to_W2 / deref_W1_to_W3, which unpack a short one into
+// SS_BUF: read-only. An INT that does not fit keeps its 32-bit
 // value in a handle (H_PTR + H_SIZE), as before; every INT is produced by
 // alloc_int_x (alloc.asm), which picks the form, and read by int_load_a / _b
 // (int_util.asm), which take either — so a handle holding a small value is
 // read like any other, but none is made (two equal small INTs are one word:
 // `A IS B`).
-//   pack:   sec / rol lo / rol hi
-//   unpack: lda hi / cmp #$80 / ror hi / ror lo, then the sign into the top
-.const SMALL_INT_0 = $0001   // the word of 0
-.const SMALL_INT_1 = $0003   // the word of 1
+//   pack:   sec / rol lo / rol hi, twice
+//   unpack: lda hi / cmp #$80 / ror hi / ror lo, twice, then the sign
+.const SMALL_INT_0 = $0003   // the word of 0
+.const SMALL_INT_1 = $0007   // the word of 1
+// A short string's word: its two 7-bit characters above the tag 01, the
+// first one on top. 0 = no character there.
+.function short_str(c1, c2) { .return (c1 << 9) | (c2 << 2) | 1 }
+// SS_BUF — where a deref puts the bytes of a short string (handle.asm):
+// eight places of 4 bytes (O_LEN word, two characters) used in turn, so the
+// pointers of the last eight derefs stay good. SS_NEXT = the offset of the
+// last one used. DF_KEY = dict_find's key as a word. Unused KERNAL
+// workspace; nothing here lives across a yield.
+.const SS_NEXT  = $02D8
+.const DF_KEY   = $02DA      // word
+.const SS_BUF   = $02E0      // ..$02FF
 // RES_ANCHOR — the zero-page address that, read as a handle, has
 // RESERVED_HEAD for its H_NEXT. The RESERVED list's links are all written
 // through "the handle before": with the anchor standing in for the handle

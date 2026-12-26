@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import pytest
 
-from conftest import B0, ERROR_CODE_ZP, RV, W0, run_src
+from conftest import short, B0, ERROR_CODE_ZP, RV, W0, run_src
 from test_int_parse import _read_int
 from test_str import place_str
 from test_int_add import H_PTR, H_TYPE, O_HEADER, O_LEN, SIZEOF_HANDLE
@@ -42,7 +42,7 @@ REF_FIRST = 8
 
 
 def SMALL(n: int) -> int:
-    return (2 * n + 1) & 0xFFFF
+    return (4 * n + 3) & 0xFFFF
 
 DISK_BUF = 0x0200
 KERNAL_ST = 0x90
@@ -449,20 +449,23 @@ def test_save_flat_int(hd):
     """A small INT is its REF — the value word — and no record. A wide one:
     REF 0 (the next record), TYPE, the 4 value bytes, the end: no number, no
     length."""
-    assert _saved(hd, 'SAVE("FILE", 42)') == bytes([85, 0, 0])
-    assert _saved(hd, 'SAVE("FILE", 0)') == bytes([1, 0, 0])
-    assert _saved(hd, 'SAVE("FILE", -2)') == bytes([0xFD, 0xFF, 0])
-    assert _saved(hd, 'SAVE("FILE", 16383)') == bytes([0xFF, 0x7F, 0])
-    assert _saved(hd, 'SAVE("FILE", -16384)') == bytes([0x01, 0x80, 0])
-    assert _saved(hd, 'SAVE("FILE", 16384)') == bytes([0, 0, SS_TYPE_INT, 0, 0x40, 0, 0, 0])
-    assert _saved(hd, 'SAVE("FILE", -16385)') == bytes([0, 0, SS_TYPE_INT, 0xFF, 0xBF, 0xFF, 0xFF, 0])
+    assert _saved(hd, 'SAVE("FILE", 42)') == bytes([171, 0, 0])
+    assert _saved(hd, 'SAVE("FILE", 0)') == bytes([3, 0, 0])
+    assert _saved(hd, 'SAVE("FILE", -2)') == bytes([0xFB, 0xFF, 0])
+    assert _saved(hd, 'SAVE("FILE", 8191)') == bytes([0xFF, 0x7F, 0])
+    assert _saved(hd, 'SAVE("FILE", -8192)') == bytes([0x03, 0x80, 0])
+    assert _saved(hd, 'SAVE("FILE", 8192)') == bytes([0, 0, SS_TYPE_INT, 0, 0x20, 0, 0, 0])
+    assert _saved(hd, 'SAVE("FILE", -8193)') == bytes([0, 0, SS_TYPE_INT, 0xFF, 0xDF, 0xFF, 0xFF, 0])
     assert _saved(hd, 'SAVE("FILE", 100000)') == bytes([0, 0, SS_TYPE_INT, 0xA0, 0x86, 1, 0, 0])
 
 
 def test_save_flat_string(hd):
     blob = _saved(hd, 'SAVE("FILE", "abc")')
     assert blob == bytes([0, 0, SS_TYPE_STR, 3, 0]) + b"abc" + b"\x00"
-    assert _saved(hd, 'SAVE("FILE", "")') == bytes([0, 0, SS_TYPE_STR, 0, 0, 0])
+    # Up to two 7-bit characters: the value word, no record.
+    assert _saved(hd, 'SAVE("FILE", "")') == bytes([1, 0, 0])
+    assert _saved(hd, 'SAVE("FILE", "AB")') == short("AB").to_bytes(2, "little") + bytes(1)
+    assert _saved(hd, 'SAVE("FILE", CHR(200))') == bytes([0, 0, SS_TYPE_STR, 1, 0, 200, 0])
 
 
 @pytest.mark.parametrize("value, ref", [("NONE", REF_NONE), ("FALSE", REF_FALSE), ("TRUE", REF_TRUE)])
@@ -492,7 +495,7 @@ def test_save_list_of_small_ints(hd):
     root, records = parse_stream(_saved(hd, 'SAVE("FILE", [1, 2, 3, -1, 0, 127, 128])'))
     assert root == REF_NEW
     assert records == [{"TYPE": SS_TYPE_LIST,
-                        "refs": [SMALL(128), SMALL(127), SMALL(0), SMALL(-1), 7, 5, 3]}]
+                        "refs": [SMALL(128), SMALL(127), SMALL(0), SMALL(-1), SMALL(3), SMALL(2), SMALL(1)]}]
 
 
 def test_save_shared_subobject_dedup(hd):
@@ -530,20 +533,20 @@ def test_save_nested_list(hd):
 
 
 def test_save_tuple_and_dict(hd):
-    root, records = _save_and_parse(hd, 'SAVE("FILE", (10, ["K": 20]))')
+    root, records = _save_and_parse(hd, 'SAVE("FILE", (10, ["KEY": 20]))')
     # A dict's record holds its slots — key, value, key, value … — like any
     # other container's: no record of a pair in between.
     assert [r["TYPE"] for r in records] == [SS_TYPE_TUPLE, SS_TYPE_DICT, SS_TYPE_STR]
     assert records[0]["refs"] == [SMALL(10), 10]        # 10, and the dict: REF 10
     assert records[1]["refs"] == [12, SMALL(20)]        # the entry: key 12, value 20
-    assert records[2]["data"] == b"K"
-    root, records = _save_and_parse(hd, 'SAVE("FILE", (70000, ["K": 80000]))')
+    assert records[2]["data"] == b"KEY"
+    root, records = _save_and_parse(hd, 'SAVE("FILE", (70000, ["KEY": 80000]))')
     assert [r["TYPE"] for r in records] == [
         SS_TYPE_TUPLE, SS_TYPE_DICT, SS_TYPE_INT, SS_TYPE_INT, SS_TYPE_STR]
     assert records[0]["refs"] == [12, 10]               # 70000 is 12, the dict 10
     assert records[1]["refs"] == [16, 14]               # the entry: key 16, value 14
     assert _int_payload(records[3]["data"]) == 80000
-    assert records[4]["data"] == b"K"
+    assert records[4]["data"] == b"KEY"
 
 
 def test_save_string_past_a_page(hd):
@@ -553,7 +556,7 @@ def test_save_string_past_a_page(hd):
 
 def test_save_overwrites_existing(hd):
     hd.kernal_mock.files[b"FILE"] = b"\xAA" * 50
-    assert _saved(hd, 'SAVE("FILE", 42)') == bytes([85, 0, 0])
+    assert _saved(hd, 'SAVE("FILE", 42)') == bytes([171, 0, 0])
 
 
 def _count_calls_panic(h, src: str, label: str, max_steps=2_000_000) -> int:
@@ -952,9 +955,9 @@ def test_load_hand_made_stream(hd):
 
 
 @pytest.mark.parametrize("stream, want", [
-    (bytes([85, 0, 0]), ["42 TRUE TRUE"]),                             # the object itself
-    (bytes([0xFD, 0xFF, 0]), ["-2 TRUE FALSE"]),
-    (bytes([1, 0, 0]), ["0 TRUE FALSE"]),
+    (bytes([171, 0, 0]), ["42 TRUE TRUE"]),                             # the object itself
+    (bytes([0xFB, 0xFF, 0]), ["-2 TRUE FALSE"]),
+    (bytes([3, 0, 0]), ["0 TRUE FALSE"]),
     # An INT record takes any value: the old format wrote every integer so.
     (bytes([0, 0]) + INT7 + b"\x00", ["7 TRUE FALSE"]),
     (bytes([0, 0, SS_TYPE_INT, 0xA0, 0x86, 1, 0, 0]), ["100000 TRUE FALSE"]),
@@ -965,15 +968,15 @@ def test_load_an_int_stream(hd, stream, want):
 
 
 def test_load_small_ints_in_a_hand_made_stream(hd):
-    """[42, -1, 0, x, 16383, -16384] with x a record: the odd REFs are the
+    """[42, -1, 0, x, 8191, -8192] with x a record: the odd REFs are the
     values, children last to first."""
     stream = bytes([0, 0,
-                    SS_TYPE_LIST, 6, 0,   0x01, 0x80,  0xFF, 0x7F,  0, 0,  1, 0,  0xFF, 0xFF,  85, 0,
+                    SS_TYPE_LIST, 6, 0,   0x03, 0x80,  0xFF, 0x7F,  0, 0,  3, 0,  0xFF, 0xFF,  171, 0,
                     SS_TYPE_INT, 0xA0, 0x86, 1, 0,
                     0])
     hd.kernal_mock.files[b"T"] = stream
     assert out(hd, 'M=LOAD("T")\nPRINT M\nPRINT M[0]+M[1], M[3]+M[4], M[0] IS 42\n') == [
-        "[42,-1,0,100000,16383,-16384]", "41 116383 TRUE"]
+        "[42,-1,0,100000,8191,-8192]", "41 108191 TRUE"]
 
 
 def test_load_under_gc_pressure(hd):

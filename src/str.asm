@@ -52,6 +52,15 @@ str_char:
     sta B0
     // fall through
 str_alloc_1_b0:
+    lda B0
+    beq !+
+    bmi !+
+    asl                          // a short string: the word c << 9 | 1
+    sta RV+1
+    lda #1
+    sta RV
+    rts
+!:
     lda #1
     sta ALLOC_SIZE
     lda #0
@@ -62,6 +71,89 @@ str_alloc_1_b0:
     ldy #0
     sta (W2),y
     rts
+
+// -----------------------------------------------------------------------------
+// str_norm — RV = the string RV (an object just made) as a short string, if
+// it is one. The object is garbage then. For the makers that know the length
+// only afterwards; the others ask str_short before they allocate.
+//   clobbers: A, Y, GC_DEST. X is kept.
+// str_short_buf — the short string of the ALLOC_SIZE bytes in OUT_BUF: C = 1
+// and RV, or C = 0. clobbers: A, Y, GC_DEST.
+// -----------------------------------------------------------------------------
+str_norm:
+    ldy #H_PTR
+    lda (RV),y
+    sta GC_DEST
+    iny
+    lda (RV),y
+    sta GC_DEST+1
+    ldy #O_LEN+1
+    lda (GC_DEST),y
+    bne _snm_rts
+    dey
+    lda (GC_DEST),y
+    cmp #3
+    bcs _snm_rts
+    pha
+    clc
+    lda GC_DEST
+    adc #O_HEADER
+    sta GC_DEST
+    bcc !+
+    inc GC_DEST+1
+!:
+    lda RV
+    sta ALLOC_SIZE               // (str_short may leave half a word in RV)
+    lda RV+1
+    sta ALLOC_SIZE+1
+    pla
+    jsr str_short
+    bcs _snm_rts
+    lda ALLOC_SIZE
+    sta RV
+    lda ALLOC_SIZE+1
+    sta RV+1
+_snm_rts:
+    rts
+
+str_short_buf:
+    lda ALLOC_SIZE+1
+    bne _snm_no
+    lda #<OUT_BUF
+    sta GC_DEST
+    lda #>OUT_BUF
+    sta GC_DEST+1
+    lda ALLOC_SIZE
+    jmp str_short
+_snm_no:
+    clc
+    rts
+
+// -----------------------------------------------------------------------------
+// str_box_rs — the source of a lexer: a short string on RS top becomes an
+// object there (the lexer keeps pointers into the payload).
+//   clobbers: A, X, Y, W0, W2, W3, RV, GC_DEST. May collect.
+// -----------------------------------------------------------------------------
+str_box_rs:
+    ldy #0
+    lda (RSP),y
+    lsr
+    bcc _snm_rts
+    jsr rs_peek_w0
+    jsr deref_W0_to_W2           // W2 = the bytes in SS_BUF: nothing moves them
+    sta ALLOC_SIZE
+    stx ALLOC_SIZE+1
+    sta W3
+    stx W3+1
+    ldx #TYPE_STR
+    jsr seq_new                  // RV; GC_DEST = its payload
+    ldy #0
+    lda RV
+    sta (RSP),y
+    iny
+    lda RV+1
+    sta (RSP),y
+    jmp mem_copy_down
 
 // -----------------------------------------------------------------------------
 // One substring search, for FIND, IN, SPLIT, REPLACE, STARTSWITH and ENDSWITH.

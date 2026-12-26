@@ -88,7 +88,7 @@ def test_int_parse_dec_returns_type_int(h):
     h.call("int_parse", a=2, x=0)
     handle = h.read_word(RV)
     assert h.type_of(handle) == TYPE_INT
-    assert handle == 2 * 42 + 1               # a small INT: the word itself
+    assert handle == 4 * 42 + 3               # a small INT: the word itself
 
 
 # --- int_parse_hex ----------------------------------------------------------
@@ -183,18 +183,18 @@ def test_int_parse_first_digit_costs_no_multiply(h):
 
 
 @pytest.mark.parametrize("text,value", [
-    ("16383", 16383), ("16384", 16384), ("0X3FFF", 16383), ("0X4000", 16384),
-    ("0B11111111111111", 16383), ("0B100000000000000", 16384), ("4294967295", -1),
+    ("8191", 8191), ("8192", 8192), ("0X1FFF", 8191), ("0X2000", 8192),
+    ("0B1111111111111", 8191), ("0B10000000000000", 8192), ("4294967295", -1),
 ])
 def test_int_parse_picks_the_form_by_the_value(h, text, value):
-    """Up to 16383 the result is the value word, past it a handle — and a
+    """Up to 8191 the result is the value word, past it a handle — and a
     literal that wraps to -1 is the small -1."""
     bits = 4 if text[:2] == "0X" else 1 if text[:2] == "0B" else 0
     length = _stage_span(h, text)
     h.call("int_parse", a=length, x=bits)
     word = h.read_word(RV)
     assert h.int_of(word) == value
-    if -16384 <= value <= 16383:
+    if -8192 <= value <= 8191:
         assert word == h.int_word(value)
     else:
         assert word & 1 == 0 and h.type_of(word) == TYPE_INT

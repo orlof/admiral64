@@ -178,11 +178,14 @@ Whatever holds a value — a register (`W0`, `RV`), an RS entry, a slot of a lis
 |---|---|
 | `0` | Nothing: an empty slot, the end of a list |
 | even, non-zero | The address of a **handle** (below). Every handle is at an even address: the table is carved in 8-byte steps from an even ceiling, the statics are `.align 2`, and `.errorif`s hold both |
-| odd | A **small INT**: `2n + 1` for n = -16384..16383 (0 is `$0001`, 1 is `$0003`, -1 is `$FFFF`). No handle, no allocation, nothing for the collector to see |
+| odd, low bits `11` | A **small INT**: `4n + 3` for n = -8192..8191 (0 is `$0003`, 1 is `$0007`, -1 is `$FFFF`). No handle, no allocation, nothing for the collector to see |
+| odd, low bits `01` | A **short string**: 0..2 characters of `$01-$7F`, `(c1 << 9) \| (c2 << 2) \| 1`, 0 = no character (`""` is `$0001`). The unsigned order of the words is the order of the strings |
 
-Nothing may read through a value word before it knows the word is a handle. The type is asked with `w0_type` / `w1_type` / `rv_type` (handle.asm: an odd word is `TYPE_INT`, anything else `(Wn),H_TYPE`; C and X survive), never with a bare `ldy #H_TYPE / lda (W0),y`; a routine that knows it holds an object — it just allocated it, or checked its type — reads through it as before. The words `$0001..$00FF` are the integers 0..127: a zero high byte does not mean "no value" — test the whole word.
+Nothing may read through a value word before it knows the word is a handle. The type is asked with `w0_type` / `w1_type` / `rv_type` (handle.asm: an odd word is `TYPE_INT` or `TYPE_STR` by bit 1, anything else `(Wn),H_TYPE`; C and X survive), never with a bare `ldy #H_TYPE / lda (W0),y`; a routine that knows it holds an object — it just allocated it, or checked its type — reads through it as before. The words `$0001..$00FF` are `""` and the integers 0..63: a zero high byte does not mean "no value" — test the whole word.
 
-A small INT is its own identity: `5 IS 5` is `TRUE` and `ID(5)` is 11. The form is decided by the value alone, in one place (`alloc_int_x`), so equal small integers are always the same word; an integer outside the range is an object as before and `70000 IS 70000` is `FALSE`. `PLANS/small-ints.md` has the design and its measurements.
+A small INT is its own identity: `5 IS 5` is `TRUE` and `ID(5)` is 23. The form is decided by the value alone, in one place (`alloc_int_x`), so equal small integers are always the same word; an integer outside the range is an object as before and `70000 IS 70000` is `FALSE`. `PLANS/small-ints.md` has the design and its measurements.
+
+The same holds for strings (`PLANS/short-strings.md`): whatever makes a string — a literal, a slice, `+`, `CHR`, `STR`, a method — hands back the word when the text fits (`str_short`, `str_norm`), and every reader takes either form, since a `TYPE_STR` handle may hold a short text (a record `LOAD` read, EDIT's buffer). A reader gets at the bytes with `deref_W0_to_W2` / `deref_W1_to_W3`, which unpack a word into the next of eight places in `SS_BUF` (`$02E0-$02FF`): **that pointer is good for the next seven derefs only**, is read-only, and does not survive a yield. Text that must be an object — a source being lexed, a lazy `TYPE_NAME` — is boxed (`str_box_rs`, `_span_str_box`). `dict_find` compares a stored short key with the first two characters of the key searched for (`DF_KEY`) as words.
 
 ### Handle (8 bytes)
 
@@ -208,8 +211,8 @@ A small INT is its own identity: `5 IS 5` is `TRUE` and `ID(5)` is 11. The form 
 
 | Tag | Value | Representation |
 |---|---|---|
-| `TYPE_INT` | `$20` | 32-bit two's complement. -16384..16383: no handle at all, the value word is `2n + 1` ("Value words"). Wider: **inline in the handle**, no data block |
-| `TYPE_STR` | `$21` | Raw bytes (PETSCII by convention). Callable: a string is a function body |
+| `TYPE_INT` | `$20` | 32-bit two's complement. -8192..8191: no handle at all, the value word is `4n + 3` ("Value words"). Wider: **inline in the handle**, no data block |
+| `TYPE_STR` | `$21` | Raw bytes (PETSCII by convention). 0..2 characters of `$01-$7F`: no handle, the text is in the value word ("Value words"). Callable: a string is a function body |
 | `TYPE_BOOL` | `$22` | The statics `TRUE` / `FALSE`; one payload byte |
 | `TYPE_NONE` | `$23` | The static `NONE` |
 | `TYPE_TUPLE` | `$24` | N handle words. Immutable, no methods |
@@ -634,12 +637,12 @@ body:  INT    4 bytes               FLOAT   5 bytes
                            (a dict: its slots, 2 an entry — value, key, …)
 
 REF (2 bytes):  0 = the object of the next record nothing has referred to yet
-                odd = a small INT: the value word itself (2n + 1), no record
+                odd = a small INT or a short string: the value word itself, no record
                 2, 4, 6 = NONE, FALSE, TRUE
                 2n = entry n - 1 of the list: the first record's object is 8
 ```
 
-A REF is a value word in which a list index stands where the handle would: odd words are the same integers on disk as in memory. Both sides keep the same list — `NONE`, `FALSE`, `TRUE`, then every object in the order of its first REF — and an even REF `2n` is entry `n - 1` of it. Records carry no number, the singletons need no record and come back as the statics, and no REF can point forward. `SAVE` writes an INT record only for an integer outside the small range; `LOAD` takes any value in one. A stream of one STR or CODE record (what the build tools write) has no REF but the leading 0, so it is the same bytes as before small INTs; a stream with containers or integers saved by an older kernel is not readable (its REFs 1..3 are small INTs now).
+A REF is a value word in which a list index stands where the handle would: odd words are the same integers and short strings on disk as in memory. Both sides keep the same list — `NONE`, `FALSE`, `TRUE`, then every object in the order of its first REF — and an even REF `2n` is entry `n - 1` of it. Records carry no number, the singletons need no record and come back as the statics, and no REF can point forward. `SAVE` writes an INT record only for an integer outside the small range; `LOAD` takes any value in one. A stream of one STR or CODE record (what the build tools write) has no REF but the leading 0, so it is the same bytes as before small INTs; a stream with containers or integers saved by an older kernel is not readable (its REFs 1..3 are small INTs now).
 
 - **`LOAD`** indexes the list. A REF 0 appends an inline-INT placeholder (`alloc_int_zbox`: a handle, whatever the value); the object's record later gives that same handle its value, or a payload and its type (`_dld_morph`, through `heap_realloc`), so earlier references hold. O(N). A record nothing refers to, a REF past the list, a REF 0 whose record never comes, an unknown type or a stream that ends early is `ERR_DISK`.
 - **`SAVE`** runs two passes, because the file is opened save-and-replace and a panic in mid-stream would leave half a file in place of the old one. `_dsv_collect` builds the list — the only allocation — looking every child up by its handle (`_dk_find`, linear: O(N²) compares, about 16 s of CPU for 1000 objects). `_dsv_emit` then writes the stream holding raw pointers into the list; a first REF is recognised without a search (it is the list's next unreferenced entry), so only a second or later REF to an object is looked up.
@@ -651,7 +654,7 @@ A REF is a value word in which a list index stands where the handle would: odd w
 A plugin is a `TYPE_CODE` object: machine code loaded from disk (`EDIT`, `SORT`, the graphics primitives) or built at run time with `CODE()`. `EXTENSIONS.md` is the full contract; the architecture in brief:
 
 - **One fixed interface.** Plugins call the kernel only through the jump table at `$0820` and read five words from `$0810` — the addresses of `NONE`, `TRUE`, `FALSE` and the value words of 0 and 1. The table is append-only.
-- **Arguments are value words.** A payload gets what the caller wrote: a handle, or the odd word of a small INT. It takes an integer with `SYS_ARG_INT` (slot 51: the word in an argument register becomes the low 16 bits, either form accepted, nothing allocated) and tests bit 0 before it reads a type through anything else.
+- **Arguments are value words.** A payload gets what the caller wrote: a handle, or the odd word of a small INT or a short string. It takes an integer with `SYS_ARG_INT` (slot 51: the word in an argument register becomes the low 16 bits, either form accepted, nothing allocated) and tests bit 0 before it reads a type through anything else.
 - **Never pinned.** The payload is position-independent and may move while it runs. `LH` holds the plugin's *handle*; the trampolines (`sys_lcall`, `sys_ljmp`, …) derive the current base from it on every use. Slots that can allocate are reached through `SYS_GATE`, which keeps a payload-relative return address on the stack. A trampoline moves nothing on the HW stack: the caller's A, X, Y and P wait in zero page (`PIC_A`…), the return address is rewritten where it lies and the way out is an `rts` — a call and its return cost ~250 cycles, a gated call ~240 on top of the slot's own.
 - **State.** Mutable state lives in a locals block on FS addressed through `SB`; long-lived heap objects are parked in `KROOTS` slots 1–3.
 - **Build.** `tools/build_plugin.py` assembles each plugin at three base addresses and fails on any byte that depends on the load address, and rejects a bare `jsr` to a gated slot.

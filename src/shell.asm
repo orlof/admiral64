@@ -133,16 +133,7 @@ _sr_sh:
     rts
 
 // "SH" — the shell's name (shell_run looks it up, shell_main imports it).
-    .align 2
-STR_SH_NAME:
-    .word STR_SH_NAME_OBJ
-    .word 4
-    .word 0
-    .byte TYPE_STR
-    .byte 0
-STR_SH_NAME_OBJ:
-    .word 2
-    .text "SH"
+.label STR_SH_NAME = short_str($53, $48)
 
 // -----------------------------------------------------------------------------
 // task_ground — the running task as its shell starts: both stacks empty but

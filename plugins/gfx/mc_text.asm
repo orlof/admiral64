@@ -105,22 +105,24 @@ MC_TEXT:
 !:
 
         // STR deref (same shape as HIRES_TEXT).
-        ldy #0
-        lda (W3),y
-        sta W2
-        iny
-        lda (W3),y
-        sta W2+1
-        ldy #0
-        lda (W2),y
+        // W3 = the string's value word: the kernel derefs it (a short one has no
+        // object). W0, the bitmap base, waits on the HW stack.
+        lda W0
+        pha
+        lda W0+1
+        pha
+        lda W3
+        sta W0
+        lda W3+1
+        sta W0+1
+        jsr SYS_DEREF_W0_TO_W2       // W2 = the bytes, A:X = their count
+        // Long strings are truncated to the length's low byte — a screen row
+        // is only 40 columns anyway.
         sta B1
-        lda W2
-        clc
-        adc #2
-        sta W2
-        bcc !+
-        inc W2+1
-!:
+        pla
+        sta W0+1
+        pla
+        sta W0
 
         sei
         lda $01

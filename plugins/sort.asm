@@ -69,7 +69,11 @@ _dir_done:
     sta W0+1
     lda W0                            // an argument is a value word: an odd
     lsr                               // one is a small INT, not a handle
+    bcc !+
+    lsr                               // odd: a short string (01) or an INT (11)
+    bcc _sort_str
     bcs _sort_type
+!:
     ldy #H_TYPE
     lda (W0),y
     cmp #TYPE_STR

@@ -85,9 +85,11 @@
 //   in:   RS top = source TYPE_STR handle. NOT consumed: the caller keeps it on
 //         RS as the GC root for as long as the lexer reads it.
 //   out:  LEX_* state set; the first token is lexed.
-// Leaf. Clobbers A, X, Y.
+// A short string there becomes an object first (str_box_rs: may collect).
+// Clobbers A, X, Y, W0, W2, W3, RV, GC_DEST.
 // -----------------------------------------------------------------------------
 lexer_init:
+    jsr str_box_rs               // (the pointers below need an object)
     ldy #1
     lda (RSP),y
     sta LEX_SRC_HANDLE+1
@@ -824,6 +826,29 @@ lexer_get_token_as_string:
     lda LEX_TOKEN_END+1
     sbc LEX_TOKEN_START+1
     sta ALLOC_SIZE+1
+    bne _lgts_alloc
+    lda ALLOC_SIZE
+    cmp #3
+    bcs _lgts_alloc
+    // Two characters at most: a short string, unless it is an escape.
+    ldy LEX_TOKEN_START
+    sty GC_DEST
+    ldy LEX_TOKEN_START+1
+    sty GC_DEST+1
+    jsr str_short
+    bcc _lgts_alloc
+    ldx LEX_TOKEN_KIND
+    cpx #TK_STR
+    bne _lgts_short
+    ldy ALLOC_SIZE
+    beq _lgts_short
+    ldy #0
+    lda (LEX_TOKEN_START),y
+    cmp #$5C                     // (one cannot start at the second)
+    beq _lgts_alloc
+_lgts_short:
+    rts
+_lgts_alloc:
     jsr str_alloc                // RV = the string, O_LEN = the span length
 
     // GC_DEST = its payload.
@@ -911,6 +936,8 @@ _lgts_done:
     iny
     lda ALLOC_SIZE+1
     sta (GC_DEST),y
+    jmp str_norm                 // (escapes: it may have become a short one)
+_lgts_rts:
     rts
 
 // _lgts_get — A = the next source byte; RV2 += 1. Keeps X.

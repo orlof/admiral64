@@ -181,7 +181,8 @@ def test_shell_executes_lines(hd, shell_record):
 
 
 def test_shell_variables_persist_across_lines(hd, shell_record):
-    _run_shell(hd, shell_record, b"V = 8\rPRINT V\r\x00")
+    # (the queue wraps: a longer run fills the heap with HIST)
+    _run_shell(hd, shell_record, b"V = 8\rPRINT V\r\x00", steps=10_000_000)
     flat = bytes(h for r in range(8) for h in _screen_text(hd, r))
     assert 0x38 in flat                       # '8'
 
@@ -353,7 +354,7 @@ def test_boot_starts_a_shell_on_each_console(hd, shell_record):
 def test_the_second_shell_takes_the_keys_when_its_console_is_shown(hd, shell_record):
     from conftest import con_rows, mem, poke
     poke(hd, "CON_VIS", 1)                      # as after F7
-    _run_shell(hd, shell_record, b"V = 7\rPRINT V\r\x00")
+    _run_shell(hd, shell_record, b"V = 7\rPRINT V\r\x00", steps=10_000_000)
     assert mem(hd, "CON_ON") == 1
     flat = bytes(h for r in range(8) for h in _screen_text(hd, r))
     assert 0x37 in flat                         # '7', printed by task 1 on the screen

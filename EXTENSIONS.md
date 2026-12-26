@@ -29,8 +29,8 @@ from disk. `TYPE_CODE` records saved under an older framing fail with
   payload's first byte and jumps to it.
 - **`arg1..arg6`** — 0 to 6 positional arguments. Each argument's **value
   word** is placed in one of the ZP registers below: a handle address (even),
-  or — for an integer -16384..16383 — the odd word `2n + 1`, which is the
-  value itself and no address (see "Reading arguments").
+  or — for an integer -8192..8191 or a string of 0..2
+  characters — an odd word, which is the value itself and no address (see "Reading arguments").
 - **Returns** — end with `clc; rts` and the 16-bit value in `W0` (zero-
   extended to a non-negative integer 0..65535), or `sec; rts` with a value
   word in `W0` — a handle address, or an argument handed straight back — to
@@ -74,9 +74,10 @@ BASIC FP workspace (`$57-$70`) are load-bearing. Staying inside `W`/`B`/`A`/`X`/
 ### Reading arguments
 
 Each arg slot holds the argument's **value word**. A value word is a handle
-address — always even — or a *small INT*: an integer -16384..16383 is the odd
-word `2n + 1` and has no handle at all (0 is `$0001`, 1 is `$0003`, -1 is
-`$FFFF`). **Never read through a slot before you know it is a handle**: the
+address — always even — or a *small INT*: an integer -8192..8191 is the odd
+word `4n + 3` and has no handle at all (0 is `$0003`, 1 is `$0007`, -1 is
+`$FFFF`) — or a *short string*: 0..2 characters of `$01-$7F` are the odd word
+`(c1 << 9) | (c2 << 2) | 1`. Bit 1 tells the two apart. **Never read through a slot before you know it is a handle**: the
 odd words point into zero page.
 
 - **Integer** — call `SYS_ARG_INT` (`$08B9`, slot 51 of the jump table) with
@@ -96,7 +97,9 @@ odd words point into zero page.
   `(slot),y`. A blob written that way must be changed: its slots now hold odd
   words for most integers.)
 
-- **String** (or list/dict/tuple) — a handle (test bit 0 of the slot's low byte
+- **String** — either form: `SYS_DEREF_W0_TO_W2` gives a pointer to the bytes
+  and the length of both (read-only; good until the eighth deref after it).
+- **A longer string** (or list/dict/tuple) — a handle (test bit 0 of the slot's low byte
   if the caller may pass anything). The handle's first two bytes are a pointer
   to the heap object; the object's payload starts `O_HEADER` (2) bytes in, with
   a 16-bit length at offset 0:
@@ -477,13 +480,13 @@ with, is kept in the table and does nothing.)
    `plugins/sort.asm`.
 5. **A value word is not always a handle.** An argument, a list / tuple /
    dict slot and anything a kernel slot returns in `RV` is a value word: 0
-   (empty), an even handle address, or an odd word — a small INT, `2n + 1`
-   for -16384..16383, with no object behind it. Test bit 0 before reading a
+   (empty), an even handle address, or an odd word — a small INT, `4n + 3`
+   for -8192..8191, or a short string, with no object behind it. Test bit 0 before reading a
    type through a word (`plugins/sort.asm`, `plugins/edit.asm`), take an
    integer argument with `SYS_ARG_INT`, and leave everything else to the
    kernel: `SYS_VAL_CMP`, `SYS_VAL_TRUTHY` and the container slots take
    either form. `SYSD_INT0` / `SYSD_INT1` hold the value words of 0 and 1
-   (`$0001`, `$0003`), `SYS_ALLOC_INLINE_INT` returns the small form
+   (`$0003`, `$0007`), `SYS_ALLOC_INLINE_INT` returns the small form
    whenever the value fits.
 
 Build: `python3 tools/build_plugin.py plugins/foo.asm build/plugin_foo.bin`

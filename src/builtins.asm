@@ -1003,6 +1003,12 @@ _bin_edit:
 
     // The line as a fresh TYPE_STR (the allocation may collect: FS stays).
     sta ALLOC_SIZE
+    ldy FSP
+    sty GC_DEST
+    ldy FSP+1
+    sty GC_DEST+1
+    jsr str_short                    // two characters at most: no object
+    bcs _bin_copy_done
     lda #0
     sta ALLOC_SIZE+1
     jsr str_alloc                    // RV = new STR
@@ -1419,7 +1425,9 @@ _bsr_next:
     pha
     jsr rs_peek_w0                    // new
     jsr out_bytes                     // (clobbers W1, W2, B0, B1)
-    pla
+    rs_peek_at(W1, 1)
+    jsr deref_W1_to_W3                // old again: a short one's bytes do not
+    pla                               // outlive many derefs (SS_BUF)
     sta W2+1
     pla
     sta W2

@@ -4,7 +4,7 @@
 //   out: RV = a - b.
 //
 // Two small INTs are subtracted as their words (int_add):
-// (2a + 1) - (2b + 1) + 1 = 2(a - b) + 1; V sends the pair the long way.
+// (4a + 3) - (4b + 3) + 3 = 4(a - b) + 3; V sends the pair the long way.
 // -----------------------------------------------------------------------------
 
 #importonce
@@ -17,14 +17,15 @@ int_sub:
     ldy #2
     lda (RSP),y                  // a's low byte
     ldy #0
-    and (RSP),y                  // ... and b's: bit 0 = both small
-    lsr
-    bcc _isub_long
+    and (RSP),y                  // ... and b's: 11 = both small INTs
+    and #3
+    cmp #3
+    bne _isub_long
     ldy #2                       // (C = 1)
     lda (RSP),y
     ldy #0
     sbc (RSP),y
-    ora #1                       // even + 1
+    ora #3                       // a multiple of 4, + 3
     tax
     ldy #3
     lda (RSP),y

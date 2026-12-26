@@ -405,7 +405,7 @@ def test_lazy_name_survives_a_compaction(h):
            'F="AA=1\\NBB=AA+1\\NCCC,DDDD=BB,AA\\NAA+=40\\NRETURN AA+BB+CCC+DDDD"\n'
            'G=0\n'
            'PRINT F()\n')
-    lazy = h.sym["_nn_lazy"]
+    lazy = h.sym["_span_str_box"]         # (_nn_lazy: always an object)
     str_alloc = h.sym["str_alloc"]
     m = h.mpu
     site = next(a for a in range(lazy, lazy + 60)
@@ -440,7 +440,7 @@ def test_lazy_name_survives_a_compaction(h):
         m.step()
     else:
         raise TimeoutError
-    assert hits >= 6 and moved >= 1
+    assert hits >= 4 and moved >= 1
     assert [t for t in map(_text, screen_rows(h)) if t] == ["46"]
 
 

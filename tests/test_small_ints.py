@@ -1,5 +1,5 @@
-"""Small INTs (PLANS/small-ints.md): an integer -16384..16383 is the odd value
-word 2n + 1 — no handle, no allocation — and every other value word is 0 or
+"""Small INTs (PLANS/small-ints.md): an integer -8192..8191 is the odd value
+word 4n + 3 — no handle, no allocation — and every other value word is 0 or
 an even handle address.
 
   - the makers pick the form by the value, and a small one costs nothing
@@ -20,7 +20,7 @@ from __future__ import annotations
 import pytest
 
 from conftest import (B0, B3, ERROR_CODE_ZP, FREE_HEAD_ZP, NEXT_HANDLE_ZP, RESERVED_HEAD_ZP,
-                      RV, TYPE_INT, W0, W1, W2, W3, screen_rows, small)
+                      RV, TYPE_INT, W0, W1, W2, W3, screen_rows, short, small)
 from test_names import _count, _fresh
 from test_regressions import _text, err, out
 from test_str import place_str
@@ -29,10 +29,10 @@ from test_val_eq import run_val_eq
 
 ERR_TYPE, ERR_INDEX, ERR_DIV_ZERO = 0x05, 0x0C, 0x02
 GC_COUNTER, GC_END = 0x48, 0x0A
-LO, HI = -16384, 16383
+LO, HI = -8192, 8191
 H_NEXT, H_FLAGS = 4, 7
 
-EDGES = [-70000, -16385, -16384, -16383, -129, -128, -1, 0, 1, 127, 128, 16383, 16384, 70000]
+EDGES = [-70000, -8193, -8192, -8191, -129, -128, -1, 0, 1, 127, 128, 8191, 8192, 70000]
 
 
 def wrap(v: int) -> int:
@@ -72,7 +72,7 @@ def test_alloc_int_a_sa_ax(h):
         assert h.read_word(RV) == small(a)
         h.call("alloc_int_sa", a=a)
         assert h.read_word(RV) == small(a - 256 if a >= 128 else a)
-    for v in [0, 1, 255, 256, 0x3FFF, 0x4000, 0x4001, 0x7FFF, 0x8000, 0xFFFF]:
+    for v in [0, 1, 255, 256, 0x1FFF, 0x2000, 0x2001, 0x3FFF, 0x4000, 0x7FFF, 0x8000, 0xFFFF]:
         h.call("alloc_int_ax", a=v & 0xFF, x=v >> 8)
         w = h.read_word(RV)
         assert h.int_of(w) == v
@@ -125,7 +125,7 @@ def test_every_handle_is_even_in_the_text_configuration(hfp):
     h = hfp
     assert h.handle_top & 1 == 0
     out(h, 'L=[]\nFOR I=0 TO 60: L.APPEND([I+70000,STR(I),(I,1.5)])\nL=0\nX=MEM()\n'
-           'D=["A":1,"B":[1,2]]\nPRINT ID(D)%2,ID("A")%2,ID(70000)%2,ID(1.5)%2,ID(NONE)%2,ID(TRUE)%2\n')
+           'D=["A":1,"B":[1,2]]\nPRINT ID(D)%2,ID("ABC")%2,ID(70000)%2,ID(1.5)%2,ID(NONE)%2,ID(TRUE)%2\n')
     assert [t for t in map(_text, screen_rows(h)) if t] == ["0 0 0 0 0 0"]
     hs = _handles(h)
     assert len(hs) > 100 and all(x & 1 == 0 for x in hs)
@@ -146,9 +146,10 @@ def test_every_handle_is_even_in_the_graphics_configuration(built):
 
 def test_the_statics_are_even(h):
     for name in ("NONE", "TRUE", "FALSE", "INT_MAX", "FLOAT_ONE", "STR_TRUE", "STR_FALSE",
-                 "STR_NONE", "STR_CODE", "BUILTIN_FN", "STR_PARENT", "STR_SYS", "STR_ME",
-                 "STR_SH_NAME"):
+                 "STR_NONE", "STR_CODE", "BUILTIN_FN", "STR_SYS"):
         assert h.sym[name] & 1 == 0, name
+    assert [h.sym[n] for n in ("STR_PARENT", "STR_ME", "STR_SH_NAME")] == [
+        short("^"), short("ME"), short("SH")]            # value words
     assert "INT_0" not in h.sym and "INT_1" not in h.sym      # value words now
 
 
@@ -257,21 +258,21 @@ def test_operators_at_the_edges_against_a_model(h, a):
 
 
 @pytest.mark.parametrize("src, want", [
-    ("PRINT 1<<13, 1<<14, (1<<13) IS 8192, (1<<14) IS 16384\n", ["8192 16384 TRUE FALSE"]),
-    ("PRINT 16384>>1, (16384>>1) IS 8192, (-16385)>>1, 70000>>3\n", ["8192 TRUE -8193 8750"]),
-    ("PRINT 2**13, 2**14, (2**14-1) IS 16383, (-2)**15, 0**0\n", ["8192 16384 TRUE -32768 1"]),
-    ("PRINT 128*128, 128*127 IS 16256, 16384-1 IS 16383, -16385+1 IS -16384\n",
-     ["16384 TRUE TRUE TRUE"]),
-    ("PRINT 70000-60000 IS 10000, 70000-70000 IS 0, ABS(-16384), ABS(-16384) IS 16384\n",
-     ["TRUE TRUE 16384 FALSE"]),
-    ("PRINT -(-16384), -(-16383) IS 16383, +5 IS 5, -0 IS 0\n", ["16384 TRUE TRUE TRUE"]),
-    ("PRINT 16383+1, 16383+1 IS 16384, -16384-1, 16383*2, -16384*2\n",
-     ["16384 FALSE -16385 32766 -32768"]),
+    ("PRINT 1<<12, 1<<13, (1<<12) IS 4096, (1<<13) IS 8192\n", ["4096 8192 TRUE FALSE"]),
+    ("PRINT 8192>>1, (8192>>1) IS 4096, (-8193)>>1, 70000>>4\n", ["4096 TRUE -4097 4375"]),
+    ("PRINT 2**12, 2**13, (2**13-1) IS 8191, (-2)**15, 0**0\n", ["4096 8192 TRUE -32768 1"]),
+    ("PRINT 128*64, 64*127 IS 8128, 8192-1 IS 8191, -8193+1 IS -8192\n",
+     ["8192 TRUE TRUE TRUE"]),
+    ("PRINT 70000-65000 IS 5000, 70000-70000 IS 0, ABS(-8192), ABS(-8192) IS 8192\n",
+     ["TRUE TRUE 8192 FALSE"]),
+    ("PRINT -(-8192), -(-8191) IS 8191, +5 IS 5, -0 IS 0\n", ["8192 TRUE TRUE TRUE"]),
+    ("PRINT 8191+1, 8191+1 IS 8192, -8192-1, 8191*2, -8192*2\n",
+     ["8192 FALSE -8193 16382 -16384"]),
     ("PRINT 2147483647+1, -2147483647-2, 65536*65536\n", ["-2147483648 2147483647 0"]),
-    ("X=16380\nX+=3\nPRINT X IS 16383\nX+=1\nPRINT X, X IS 16384\nX-=1\nPRINT X IS 16383\n",
-     ["TRUE", "16384 FALSE", "TRUE"]),
-    ("X=-16380\nX-=4\nPRINT X IS -16384\nX-=1\nPRINT X\nX+=1\nPRINT X IS -16384\n",
-     ["TRUE", "-16385", "TRUE"]),
+    ("X=8188\nX+=3\nPRINT X IS 8191\nX+=1\nPRINT X, X IS 8192\nX-=1\nPRINT X IS 8191\n",
+     ["TRUE", "8192 FALSE", "TRUE"]),
+    ("X=-8188\nX-=4\nPRINT X IS -8192\nX-=1\nPRINT X\nX+=1\nPRINT X IS -8192\n",
+     ["TRUE", "-8193", "TRUE"]),
     ("PRINT 7//2, -7//2, 7%-3, -7%3, 7/2, 1/1 IS 1\n", ["3 -4 -2 2 3 TRUE"]),
     ("PRINT 5+1.5, 1.5+5, 5*0.5, 5==5.0, 5<5.5, 0==0.0, -1<0.0\n",
      ["6.5 6.5 2.5 TRUE TRUE TRUE TRUE"]),
@@ -318,8 +319,8 @@ def test_the_collector_leaves_page_zero_alone(h):
     lst = h.alloc_list(130)
     h.rs_push(lst)
     payload = h.read_word(lst) + 2
-    for i in range(128):
-        h.write_word(payload + 2 * i, 2 * i + 1)
+    for i in range(64):
+        h.write_word(payload + 2 * i, 4 * i + 3)
     far = h.alloc_str(3)
     h.write_word(payload + 2 * 128, far)
     h.write_word(payload + 2 * 129, small(-1))
@@ -335,7 +336,7 @@ def test_the_collector_leaves_page_zero_alone(h):
     h.call("gc_sweep", max_steps=1_000_000)
     h.call("gc_compact", max_steps=1_000_000)
     payload = h.read_word(lst) + 2
-    assert [h.read_word(payload + 2 * i) for i in range(128)] == [2 * i + 1 for i in range(128)]
+    assert [h.read_word(payload + 2 * i) for i in range(64)] == [4 * i + 3 for i in range(64)]
     assert h.read_word(payload + 2 * 128) == far and h.read_word(payload + 2 * 129) == 0xFFFF
 
 
@@ -368,16 +369,16 @@ def _out_collecting(h, src, max_steps=120_000_000):
 @pytest.mark.parametrize("src, want", [
     # Small and wide INTs side by side in every container, on RS while a
     # literal is built, in names; garbage in between.
-    ('L=[0,1,70000,127,128,-1,80000,16383,-16384]\nG="X"*300\nG=0\n'
+    ('L=[0,1,70000,127,128,-1,80000,8191,-8192]\nG="X"*300\nG=0\n'
      'T=(0,L[2]+1,1,"A"+STR(L[3]))\nD=[0:1,70000:0,1:L,"K":0]\n'
      'S=0\nFOR X IN L: S+=X\nPRINT S\nPRINT T\nPRINT D[0],D[70000],D[1][4],D["K"]\n'
      'PRINT L[0:5]\nPRINT L[5:]\n',
      ["150254", "(0,70001,1,'A127')", "1 0 128 0", "[0,1,70000,127,128]",
-      "[-1,80000,16383,-16384]"]),
+      "[-1,80000,8191,-8192]"]),
     # Arithmetic that crosses the edge both ways while everything moves.
-    ('A=16380\nL=[]\nFOR I=0 TO 7:\n A+=1\n L.APPEND(A)\n L.APPEND(STR(A))\nPRINT L[0],L[6],L[8],L[14]\n'
-     'FOR I=0 TO 7: A-=1\nPRINT A, A IS 16380\n',
-     ["16381 16384 16385 16388", "16380 TRUE"]),
+    ('A=8188\nL=[]\nFOR I=0 TO 7:\n A+=1\n L.APPEND(A)\n L.APPEND(STR(A))\nPRINT L[0],L[6],L[8],L[14]\n'
+     'FOR I=0 TO 7: A-=1\nPRINT A, A IS 8188\n',
+     ["8189 8192 8193 8196", "8188 TRUE"]),
     ('D=[:]\nFOR I=-3 TO 3: D[I*20000]=I\nD["A"]=0\nPRINT D.KEYS()[0:4]\nPRINT D.KEYS()[4:]\nPRINT D.VALUES()\n'
      'DEL D[0]\nPRINT LEN(D),-20000 IN D,0 IN D,D[60000]\n',
      ["[-60000,-40000,-20000,0]", "[20000,40000,60000,'A']", "[-3,-2,-1,0,1,2,3,0]",
@@ -395,10 +396,10 @@ def test_under_a_collection_at_every_allocation(h, src, want):
     ("X=5\nY=X\nZ=2+3\nPRINT X IS Y, X IS Z, [5][0] IS X, LEN(\"ABCDE\") IS X\n",
      ["TRUE TRUE TRUE TRUE"]),
     ("X=70000\nY=X\nZ=69999+1\nPRINT X IS Y, X IS Z, X==Z\n", ["TRUE FALSE TRUE"]),
-    # ID is the value word: 2n + 1 for a small INT, a handle's (even) address.
-    ("PRINT ID(0), ID(1), ID(5), ID(127), ID(128), ID(16383), ID(-1), ID(-16384)\n",
-     ["1 3 11 255 257 32767 65535 32769"]),
-    ("X=70000\nPRINT ID(X)==ID(X), ID(X)%2, ID(X)>ID(16383)\n", ["TRUE 0 TRUE"]),
+    # ID is the value word: 4n + 3 for a small INT, a handle's (even) address.
+    ("PRINT ID(0), ID(1), ID(5), ID(127), ID(128), ID(8191), ID(-1), ID(-8192)\n",
+     ["3 7 23 511 515 32767 65535 32771"]),
+    ("X=70000\nPRINT ID(X)==ID(X), ID(X)%2, ID(X)>ID(8191)\n", ["TRUE 0 TRUE"]),
 ])
 def test_is_and_id(hfp, src, want):
     assert out(hfp, src) == want
@@ -407,19 +408,19 @@ def test_is_and_id(hfp, src, want):
 # --- dict keys ----------------------------------------------------------------------------
 
 def test_integer_keys_of_both_forms_are_one_ordered_run(hfp):
-    keys = [5, -3, 0, 127, 128, -128, 16383, 16384, -16384, -16385, 70000, -70000, 1, 255, 256]
+    keys = [5, -3, 0, 127, 128, -128, 8191, 8192, -8192, -8193, 70000, -70000, 1, 255, 256]
     src = "D=[:]\n" + "".join("D[%s]=%d\n" % (lit(k), i) for i, k in enumerate(keys))
     src += 'D["A"]=99\nD[2.5]=98\n'
     src += "K=D.KEYS()\nPRINT LEN(D)\nFOR I=0 TO 7: PRINT K[I],\nPRINT\nFOR I=8 TO 16: PRINT K[I],\nPRINT\n"
     order = sorted(keys + [2.5])
-    for k in (0, -3, 16384, -16385, 16383, 127):
+    for k in (0, -3, 8192, -8193, 8191, 127):
         src += "PRINT D[%s],\n" % lit(k)
     src += "PRINT\nPRINT D[1.0], D[TRUE], D[FALSE], 127 IN D, 126 IN D, 70000 IN D, 70001 IN D\n"
     rows = out(hfp, src, max_steps=60_000_000)
     assert rows[0] == "17"
     assert rows[1] == "".join(str(k) for k in order[:8])
     assert rows[2] == "".join(str(k) for k in order[8:]) + "A"
-    assert rows[3] == "".join(str(keys.index(k)) for k in (0, -3, 16384, -16385, 16383, 127))
+    assert rows[3] == "".join(str(keys.index(k)) for k in (0, -3, 8192, -8193, 8191, 127))
     assert rows[4] == "%d %d %d TRUE FALSE TRUE FALSE" % (keys.index(1), keys.index(1), keys.index(0))
 
 
@@ -441,12 +442,12 @@ def test_a_key_is_found_by_either_form(h):
 # --- the counting loop across the edge ------------------------------------------------------
 
 @pytest.mark.parametrize("src, want", [
-    ("FOR I=16381 TO 16386: PRINT I,\nPRINT\nPRINT I, I IS 16387\n",
-     ["163811638216383163841638516386", "16387 FALSE"]),
-    ("FOR I=-16382 TO -16386 STEP -1: PRINT I,\nPRINT\nPRINT I\n",
-     ["-16382-16383-16384-16385-16386", "-16387"]),
-    ("FOR I=16386 TO 16381 STEP -2: PRINT I,\nPRINT\nPRINT I IS 16380\n",
-     ["163861638416382", "TRUE"]),
+    ("FOR I=8189 TO 8194: PRINT I,\nPRINT\nPRINT I, I IS 8195\n",
+     ["818981908191819281938194", "8195 FALSE"]),
+    ("FOR I=-8190 TO -8194 STEP -1: PRINT I,\nPRINT\nPRINT I\n",
+     ["-8190-8191-8192-8193-8194", "-8195"]),
+    ("FOR I=8194 TO 8189 STEP -2: PRINT I,\nPRINT\nPRINT I IS 8188\n",
+     ["819481928190", "TRUE"]),
     ("FOR I=0 TO 40000 STEP 20000: PRINT I,\nPRINT\nFOR I=40000 TO 0 STEP -20000: PRINT I,\n",
      ["02000040000", "40000200000"]),
     ("FOR I=0 TO 3 STEP TRUE: PRINT I,\nPRINT\nFOR I=3 TO 0 STEP -1: PRINT I,\n", ["0123", "3210"]),
@@ -488,13 +489,13 @@ def test_a_pattern_does_not_take_an_int(h):
     ('L=[3,1,2]\nL.INSERT(0,9)\nL.INSERT(-1,8)\nPRINT L, L.POP(), L.POP() IS 8\n'
      'POKE(704,7)\nPRINT PEEK(704), PEEK(704) IS 7\n',
      ["[9,3,1,8,2] 2 TRUE", "7 TRUE"]),
-    ('PRINT [0,1,-1,127,128,16383,-16384,16384,-16385]\nPRINT (0,), [0:0], STR(-16384), STR(0)\n',
-     ["[0,1,-1,127,128,16383,-16384,16384,-1638", "5]", "(0,) [0:0] -16384 0"]),
+    ('PRINT [0,1,-1,127,128,8191,-8192,8192,-8193]\nPRINT (0,), [0:0], STR(-8192), STR(0)\n',
+     ["[0,1,-1,127,128,8191,-8192,8192,-8193]", "(0,) [0:0] -8192 0"]),
     ('IF 0: PRINT "T"\nELSE: PRINT "F"\nIF 1: PRINT "T"\nW=3\nWHILE W: W-=1\nPRINT W IS 0\n',
      ["F", "T", "TRUE"]),
     ('L=[5,6]\nL[0]=L[1]+2\nL[1]+=L[0]\nA,B=L\nA,B=B,A\nPRINT L,A,B,A IS 14\n', ["[8,14] 14 8 TRUE"]),
-    ('F="RETURN N*2"\nG="RETURN N"\nPRINT F(N=21), G(N=0) IS 0, F(N=8192), F(N=8191) IS 16382\n',
-     ["42 TRUE 16384 TRUE"]),
+    ('F="RETURN N*2"\nG="RETURN N"\nPRINT F(N=21), G(N=0) IS 0, F(N=4096), F(N=4095) IS 8190\n',
+     ["42 TRUE 8192 TRUE"]),
     ('PRINT 5.5//1 IS 5, RND(1) IS 0, 3 IN [1.0,3.0], 3.0 IN [3], [1,2]==[1.0,2.0]\n',
      ["FALSE TRUE TRUE TRUE TRUE"]),
 ])
@@ -553,8 +554,8 @@ def test_small_pairs_do_not_unpack(h, built):
     def enters(src):
         return _count(_fresh(built), src, ["int_enter2"])["int_enter2"]
     assert enters("X=5\nY=X+3\nY=X-3\nY=X+X-X\nY+=1\nY-=1\n") == 0
-    assert enters("X=16383\nY=X+1\n") == 1
-    assert enters("X=-16384\nY=X-1\n") == 1
+    assert enters("X=8191\nY=X+1\n") == 1
+    assert enters("X=-8192\nY=X-1\n") == 1
     assert enters("X=70000\nY=X+1\nY=1-X\n") == 2
     assert enters("X=5\nY=X+TRUE\n") == 1
 
@@ -562,9 +563,9 @@ def test_small_pairs_do_not_unpack(h, built):
 # --- SAVE / LOAD ------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("value", [
-    "[0,1,-1,127,128,16383,-16384,16384,-16385,70000,[5,5],\"A\"]",
+    "[0,1,-1,127,128,8191,-8192,8192,-8193,70000,[5,5],\"A\"]",
     "(0,(1,(127,128)),[0:0,1:1,-1:70000])",
-    "[5:[5:5]]", "0", "5", "-1", "16383", "-16384", "16384", "[0]*300",
+    "[5:[5:5]]", "0", "5", "-1", "8191", "-8192", "8192", "[0]*300",
 ])
 def test_save_load_round_trip(hd, value):
     src = ('L=%s\nSAVE("T",L)\nM=LOAD("T")\nPRINT M==L, TYPE(M)==TYPE(L), STR(M)==STR(L)\n' % value)
@@ -572,8 +573,8 @@ def test_save_load_round_trip(hd, value):
 
 
 def test_loaded_small_ints_are_words(hd):
-    src = ('SAVE("T",[0,5,16383,-16384,16384,70000])\nM=LOAD("T")\n'
-           'PRINT M[0] IS 0, M[1] IS 5, M[2] IS 16383, M[3] IS -16384, M[4] IS 16384, M[1]+M[5]\n')
+    src = ('SAVE("T",[0,5,8191,-8192,8192,70000])\nM=LOAD("T")\n'
+           'PRINT M[0] IS 0, M[1] IS 5, M[2] IS 8191, M[3] IS -8192, M[4] IS 8192, M[1]+M[5]\n')
     assert out(hd, src) == ["TRUE TRUE TRUE TRUE FALSE 70005"]
 
 

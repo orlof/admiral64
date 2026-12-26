@@ -541,8 +541,7 @@ _sfor_loop:
     bcc _sfor_end
     beq _sfor_end                   // len <= index: done
 !:
-    ldy #H_TYPE
-    lda (W0),y
+    jsr w0_type
     cmp #TYPE_STR
     bne _sfor_elem
     // A string: the byte at the index as a fresh 1-char string.
@@ -1179,7 +1178,8 @@ num_pair:
     lda W0
     and W1
     and #1
-    bne !+                            // two small INTs (Z = 0): the usual pair
+    bne !+                            // no handle (Z = 0): two small INTs, the usual
+                                      // pair (a short string: ERR_TYPE there)
     jsr w0_type
     cmp #TYPE_FLOAT
     beq !+
@@ -1316,8 +1316,9 @@ led_plus:
     ldy #2
     lda (RSP),y
     and RV
-    lsr
-    bcc !+
+    and #3
+    cmp #3
+    bne !+
     jmp int_add                       // two small INTs: nothing to dispatch
 !:
     jsr rv_type
@@ -2749,7 +2750,7 @@ _nn_as_attr_new:
 _nn_lazy:
     // A TYPE_NAME object with the span's bytes: `eval` reads the name
     // through it, `assign` binds it.
-    jsr _span_str
+    jsr _span_str_box
     ldy #H_TYPE
     lda #TYPE_NAME
     sta (RV),y
@@ -2778,7 +2779,19 @@ _name_span:
 // The allocation may compact the heap and move the source, so the span's
 // place is kept as its distance back from the current token, which the gc
 // hook rebases.
+// _span_str_box — the same, always an object.
 _span_str:
+    lda B1
+    bne _span_str_box
+    lda B0
+    cmp #3
+    bcs _span_str_box
+    ldx W2
+    stx GC_DEST
+    ldx W2+1
+    stx GC_DEST+1
+    jmp str_short                // (a name's characters all have a code)
+_span_str_box:
     sec
     lda LEX_TOKEN_START
     sbc W2

@@ -68,10 +68,10 @@ def test_code_call_five_args_no_crash(h):
 def test_code_call_six_args_reach_b4_b5(h):
     # Arg 6 lands in B4:B5 ($1C:$1D): the sixth and last argument slot.
     # LDA B4 ; STA W0 ; LDA B5 ; STA W0+1 ; CLC ; RTS → returns arg 6's value
-    # word as a number: 13 for the small INT 6, a handle's address for 70000.
+    # word as a number: 27 for the small INT 6, a handle's address for 70000.
     code = "\\XA5\\X1C\\X85\\X10\\XA5\\X1D\\X85\\X11\\X18\\X60"
     src = 'F = CODE("' + code + '")\nF(1, 2, 3, 4, 5, 6)'
-    assert _eval_int(h, src) == 13
+    assert _eval_int(h, src) == 27
     src = 'F = CODE("' + code + '")\nF(1, 2, 3, 4, 5, 70000)'
     assert _eval_int(h, src) >= h.heap_base and _eval_int(h, src) % 2 == 0
 
@@ -101,9 +101,8 @@ def _eval_str_bytes(h, src: str, max_steps: int = 3_000_000) -> bytes:
     h.write_bytes(h.read_word(handle) + 2, payload)
     h.rs_push(handle)
     h.call("parser_eval", max_steps=max_steps)
-    rv = h.read_word(h.read_word(0x0E))   # RV → handle → H_PTR
-    length = h.read_word(rv)
-    return bytes(h.mpu.memory[rv + 2: rv + 2 + length])
+    from test_str import read_str
+    return bytes(read_str(h, h.read_word(0x0E)))
 
 
 def test_str_of_code_returns_static(h):

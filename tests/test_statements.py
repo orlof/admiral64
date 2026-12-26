@@ -195,9 +195,9 @@ def test_return_allocates_nothing(h, built):
     n3 = _count(_fresh(built), f + "F(X=V)\nF(X=V)\nF(X=V)\nF(X=V)\n", ["alloc"])
     per_call = (n3["alloc"] - n0["alloc"]) / 3
     # a call allocates its scope dict, the pair and the name of X: nothing for RETURN
-    n_none = _count(_fresh(built), 'F="X"\nV=7\nF(X=V)\nF(X=V)\nF(X=V)\nF(X=V)\n', ["alloc"])
-    n_none0 = _count(_fresh(built), 'F="X"\nV=7\nF(X=V)\n', ["alloc"])
-    assert per_call == (n_none["alloc"] - n_none0["alloc"]) / 3
+    n_none = _count(_fresh(built), 'F="X  "\nV=7\nF(X=V)\nF(X=V)\nF(X=V)\nF(X=V)\n', ["alloc"])
+    n_none0 = _count(_fresh(built), 'F="X  "\nV=7\nF(X=V)\n', ["alloc"])
+    assert per_call == (n_none["alloc"] - n_none0["alloc"]) / 3 == 1
 
 
 # --- FOR ----------------------------------------------------------------------

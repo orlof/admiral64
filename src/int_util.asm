@@ -31,7 +31,7 @@
 
 // int_load_a — the integer value of the value word in W0 → B0..B3
 //   (little-endian). int_load_b — the same for W1 → B4..B7.
-//   A small INT (an odd word, 2n + 1) is unpacked and sign-extended; an INT
+//   A small INT (4n + 3) is unpacked and sign-extended; an INT
 //   handle gives its four bytes — whatever the value: a boxed INT that would
 //   fit a word is read like any other; TRUE / FALSE count as 1 / 0 (a BOOL
 //   is a number in arithmetic); anything else is ERR_TYPE. Every integer
@@ -70,9 +70,11 @@ int_load_b:
     bpl !-
     rts
 
-// A small INT: the word shifted right as a signed 16-bit number is the
+// A small INT: the word shifted right twice as a signed 16-bit number is the
 // value's low word, its sign the high one.
 _ila_small:
+    lsr
+    bcc _il_type                 // a short string
     lda W0+1
     cmp #$80                     // C = the sign
     ror
@@ -80,9 +82,17 @@ _ila_small:
     lda W0
     ror
     sta B0
+    lda B1
+    cmp #$80
+    ror B1
+    ror B0
     ldy #B0
     bne _il_ext                  // (always)
+_il_type:
+    jmp panic_type
 _ilb_small:
+    lsr
+    bcc _il_type
     lda W1+1
     cmp #$80
     ror
@@ -90,6 +100,10 @@ _ilb_small:
     lda W1
     ror
     sta B4
+    lda B5
+    cmp #$80
+    ror B5
+    ror B4
     ldy #B4
 _il_ext:
     lda $0001,y
@@ -196,6 +210,8 @@ int_index_w1_b5b6:
     lda W1
     lsr
     bcc _iix_handle
+    lsr
+    bcc _iix_type                // a short string
     lda W1+1                     // a small INT: unpack, then its sign twice
     cmp #$80
     ror
@@ -203,6 +219,10 @@ int_index_w1_b5b6:
     lda W1
     ror
     sta B5
+    lda B6
+    cmp #$80
+    ror B6
+    ror B5
     lda B6
     ora #$7F
     bmi !+
@@ -215,6 +235,7 @@ _iix_handle:
     lda (W1),y
     cmp #TYPE_INT
     beq !+
+_iix_type:
     jmp panic_type
 !:
     ldy #0
@@ -272,11 +293,17 @@ arg_int_x:
     lda $00,x
     lsr
     bcc _aix_handle
-    lda $01,x                    // small: the word >> 1, arithmetically
+    lsr
+    bcc _aix_type                // a short string
+    lda $01,x                    // small: the word >> 2, arithmetically
     cmp #$80
     ror $01,x
     ror $00,x
-    bcs _aix_out                 // (always: bit 0 was set)
+    lda $01,x
+    cmp #$80
+    ror $01,x
+    ror $00,x
+    bcs _aix_out                 // (always: bit 1 was set)
 _aix_handle:
     lda $00,x
     sta RV

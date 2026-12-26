@@ -377,14 +377,14 @@ def test_str_concat_past_byte_cap(h):
 
 def test_str_concat_byte_at_join(h):
     """The byte right at the join boundary holds the second operand's first byte."""
-    src = '("a" * 200 + "b" * 100)[200]'
+    src = 'ORD(("a" * 200 + "b" * 100)[200])'
     assert tp._eval(h, src) == 0x62   # 'b'
 
 
 def test_str_index_past_127(h):
     """Indexing a 300-char string at position 200 returns the right byte."""
     # "0123456789" * 30: pos 200 → 200 % 10 = 0 → '0' = 0x30
-    src = '("0123456789" * 30)[200]'
+    src = 'ORD(("0123456789" * 30)[200])'
     assert tp._eval(h, src) == 0x30
 
 

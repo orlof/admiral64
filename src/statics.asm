@@ -162,16 +162,7 @@ BUILTIN_FN:
 // against this string's byte. Not an identifier, so no program name can
 // bind, read or shadow it ("_", the shell's last result, is an ordinary
 // name).
-    .align 2
-STR_PARENT:
-    .word STR_PARENT_OBJ
-    .word 3                  // O_HEADER + 1
-    .word 0
-    .byte TYPE_STR
-    .byte 0
-STR_PARENT_OBJ:
-    .word 1
-    .byte $5E                 // "^"
+.label STR_PARENT = short_str($5E, 0)
 
 // System dict name: SYS["SYS"] = SYS, so the name SYS resolves in every
 // scope through the implicit SYS lookup (scope_find).
@@ -189,17 +180,8 @@ STR_SYS_OBJ:
 // Receiver-binding key: `ME`. led_lparen's str-call binds `ME` to the
 // method's receiver dict when called via attribute access (`obj.method(...)`).
 // Mirrors Admiral's STR_ME (parser.dasm16:2046).
-    .align 2
-STR_ME:
-    .word STR_ME_OBJ
-    .word 4                  // O_HEADER + 2
-    .word 0
-    .byte TYPE_STR
-    .byte 0
-STR_ME_OBJ:
-    .word 2
-    .byte $4D, $45            // "ME"
+.label STR_ME = short_str($4D, $45)
 
 // Every handle is at an even address: an odd value word is a small INT
 // (defs.asm, "Value words").
-.errorif ((INT_MAX | TRUE | FALSE | NONE | FLOAT_ONE | STR_TRUE | STR_FALSE | STR_NONE | STR_CODE | BUILTIN_FN | STR_PARENT | STR_SYS | STR_ME) & 1) != 0, "a static handle is at an odd address"
+.errorif ((INT_MAX | TRUE | FALSE | NONE | FLOAT_ONE | STR_TRUE | STR_FALSE | STR_NONE | STR_CODE | BUILTIN_FN | STR_SYS) & 1) != 0, "a static handle is at an odd address"
