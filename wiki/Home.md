@@ -3,6 +3,8 @@
 Admiral is a Python-like programming environment for the Commodore 64. It takes the place of BASIC V2: programs are written, run and saved on
 the machine itself.
 
+**Video:** [what Admiral is, why it was made and how it works](https://youtu.be/J8n5YP8rCRU) (8 min)
+
 ![The Admiral shell](images/shell.png)
 
 I know that this project is of no practical use. For me it has been a beloved hobby for 15 years: it has given me an endless supply of new things to
