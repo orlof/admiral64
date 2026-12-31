@@ -1,0 +1,15 @@
+halt pushi8 pushk pushf pop
+ldg stg loopg
+ldl stl loopl
+res jf jt cjss cjsk
+jfk jtk jmp jback ptskip pfalse pnone pop3
+add sub addk mul div floordiv mod
+band bor bxor shl shr neg inv
+range forr call ret print prx
+peek poke sys ticks random fn abs int
+pushs mk unpack getitem setitem slice dup dup2
+iter rlist lapp in meth printe
+len chr ord str input list tuple bytearray float
+save load dir dos
+setup popblk jnexc reraise raise excstr dset delitem rsetitem lapp0 rev
+error lib callm exec xend mkfun dflt files peekr ldo sto

@@ -1,0 +1,7 @@
+poke(0xd020, 5)
+print(peek(0xd020) % 16)
+heap(0xa100)
+poke(0xa000, 77)
+print(peek(0xa000))
+heap(0x3000)
+print(1 // 0)

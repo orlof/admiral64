@@ -1,0 +1,11 @@
+sym == != <= >= << >> // < > | ^ & + - * / %
+sym = ( ) [ ] , : . ;
+kw if while for def try elif else pass break continue return global nonlocal raise del
+kw and or not in is as except
+kw True False None Exception TypeError NameError ValueError IndexError KeyError ZeroDivisionError OverflowError MemoryError RecursionError OSError KeyboardInterrupt SyntaxError
+kw print range peek poke sys ticks random sin cos tan atan exp log sqrt abs int
+kw len chr ord str input list tuple bytearray float
+kw save load dir files dos err
+kw cls color at key joy wait heap reset
+kw min max sum sorted enumerate
+meth append pop insert remove index sort reverse find split join upper lower keys values items get
