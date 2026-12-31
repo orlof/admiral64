@@ -5,6 +5,11 @@ the machine itself.
 
 ![The Admiral shell](images/shell.png)
 
+I know that this project is of no practical use. For me it has been a beloved hobby for 15 years: it has given me an endless supply of new things to
+learn, and it has deepened my respect for the pioneers of the 1980s.
+
+*Teppo Koskinen*
+
 ## For users
 
 | Page | Contents |
