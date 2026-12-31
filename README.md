@@ -3,6 +3,8 @@
 **A Python-like programming environment for the Commodore 64.** Admiral takes the place of BASIC V2: programs are written, compiled, run and saved on
 the machine itself. The system is 6510 machine code, and the target is a standard PAL C64 with a disk drive.
 
+**Video:** [what Admiral is, why it was made and how it works](https://youtu.be/J8n5YP8rCRU) (8 min)
+
 | ![Shell](wiki/images/shell.png) | ![Editor](wiki/images/editor.png) | ![Multicolor graphics](wiki/images/mcdemo.png) |
 |:---:|:---:|:---:|
 | shell | editor | multicolor graphics |
